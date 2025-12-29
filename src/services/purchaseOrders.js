@@ -86,7 +86,7 @@ export const createPurchaseOrder = async (poData, items, userId, branchId) => {
     }, 0);
 
     // Use Dexie transaction for atomic operation
-    return await db.transaction('rw', db.purchase_orders, db.purchase_order_items, async () => {
+    return await db.transaction('rw', db.purchase_orders, db.purchase_order_items, db.audit_logs, async () => {
       // Create PO header
       const poId = generateId();
       await db.purchase_orders.add({
@@ -273,7 +273,7 @@ export const updatePurchaseOrder = async (poId, updates, items, userId, branchId
       throw new Error('Only draft purchase orders can be edited');
     }
 
-    return await db.transaction('rw', db.purchase_orders, db.purchase_order_items, async () => {
+    return await db.transaction('rw', db.purchase_orders, db.purchase_order_items, db.audit_logs, async () => {
       // Calculate new totals if items provided
       let totalEstimatedCost = existingPO.total_estimated_cost;
       if (items) {

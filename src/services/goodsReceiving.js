@@ -83,7 +83,7 @@ export const createGoodsReceiptDraft = async (grnData, items, userId, branchId) 
     }, 0);
 
     // Use Dexie transaction for atomic operation
-    return await db.transaction('rw', db.goods_receipts, db.goods_receipt_items, async () => {
+    return await db.transaction('rw', db.goods_receipts, db.goods_receipt_items, db.audit_logs, async () => {
       // Create GRN header
       const grnId = generateId();
       await db.goods_receipts.add({
@@ -178,6 +178,7 @@ export const postGoodsReceipt = async (grnId, userId, branchId) => {
       db.stock_movements,
       db.purchase_order_items,
       db.purchase_orders,
+      db.audit_logs,
       async () => {
         // Process each received item
         for (const item of items) {
@@ -448,7 +449,7 @@ export const updateGoodsReceiptDraft = async (grnId, updates, items, userId, bra
       throw new Error('Only draft goods receipts can be edited');
     }
 
-    return await db.transaction('rw', db.goods_receipts, db.goods_receipt_items, async () => {
+    return await db.transaction('rw', db.goods_receipts, db.goods_receipt_items, db.audit_logs, async () => {
       // Calculate new totals if items provided
       let totalReceivedCost = existingGRN.total_received_cost;
       if (items) {

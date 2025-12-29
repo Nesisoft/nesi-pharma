@@ -129,7 +129,7 @@ export const createSupplierInvoice = async (invoiceData, items, userId, branchId
     const discountAmount = invoiceData.discountAmount || 0;
     const totalAmount = subtotal + taxAmount - discountAmount;
 
-    return await db.transaction('rw', db.supplier_invoices, db.supplier_invoice_items, async () => {
+    return await db.transaction('rw', db.supplier_invoices, db.supplier_invoice_items, db.audit_logs, async () => {
       const invoiceId = generateId();
 
       // Create invoice header
@@ -267,7 +267,7 @@ export const postSupplierInvoice = async (invoiceId, userId, branchId) => {
       throw new Error('Only draft invoices can be posted');
     }
 
-    return await db.transaction('rw', db.supplier_invoices, db.supplier_accounts, async () => {
+    return await db.transaction('rw', db.supplier_invoices, db.supplier_accounts, db.audit_logs, async () => {
       // Update invoice status
       await db.supplier_invoices.update(invoiceId, {
         status: INVOICE_STATUS.POSTED,
@@ -369,7 +369,7 @@ export const recordPayment = async (paymentData, userId, branchId) => {
 
     const paymentReference = await generatePaymentReference(organizationId);
 
-    return await db.transaction('rw', db.supplier_payments, db.supplier_invoices, db.supplier_accounts, async () => {
+    return await db.transaction('rw', db.supplier_payments, db.supplier_invoices, db.supplier_accounts, db.audit_logs, async () => {
       const paymentId = generateId();
 
       // Create payment record
@@ -622,7 +622,7 @@ export const updateSupplierInvoice = async (invoiceId, updates, items, userId, b
       throw new Error('Only draft invoices can be edited');
     }
 
-    return await db.transaction('rw', db.supplier_invoices, db.supplier_invoice_items, async () => {
+    return await db.transaction('rw', db.supplier_invoices, db.supplier_invoice_items, db.audit_logs, async () => {
       let subtotal = existing.subtotal;
 
       if (items) {
@@ -736,7 +736,7 @@ export const voidSupplierInvoice = async (invoiceId, reason, userId, branchId) =
       throw new Error('Cannot void invoice with payments. Reverse payments first.');
     }
 
-    return await db.transaction('rw', db.supplier_invoices, db.supplier_accounts, async () => {
+    return await db.transaction('rw', db.supplier_invoices, db.supplier_accounts, db.audit_logs, async () => {
       // Update invoice
       await db.supplier_invoices.update(invoiceId, {
         status: INVOICE_STATUS.VOIDED,
