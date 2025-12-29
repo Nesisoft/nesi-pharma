@@ -10,6 +10,8 @@ import { Reports } from './pages/Reports';
 import { Customers } from './pages/Customers';
 import { Prescriptions } from './pages/Prescriptions';
 import { Suppliers } from './pages/Suppliers';
+import { PurchaseOrders } from './pages/PurchaseOrders';
+import { GoodsReceiving } from './pages/GoodsReceiving';
 import { Users } from './pages/Users';
 import { CashReconciliation } from './pages/CashReconciliation';
 import { ExpiryAlerts } from './pages/ExpiryAlerts';
@@ -115,6 +117,22 @@ export const router = createBrowserRouter([
     element: (
       <ProtectedRoute>
         <Suppliers />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/purchase-orders',
+    element: (
+      <ProtectedRoute>
+        <PurchaseOrders />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/goods-receiving',
+    element: (
+      <ProtectedRoute>
+        <GoodsReceiving />
       </ProtectedRoute>
     ),
   },

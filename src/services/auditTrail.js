@@ -18,6 +18,8 @@ export const ENTITY_TYPES = {
   SETTINGS: 'settings',
   STOCK_ADJUSTMENT: 'stock_adjustment',
   CASH_SESSION: 'cash_session',
+  PURCHASE_ORDER: 'purchase_order',
+  GOODS_RECEIPT: 'goods_receipt',
 };
 
 // Action types
@@ -58,6 +60,8 @@ export const ENTITY_LABELS = {
   [ENTITY_TYPES.PRESCRIPTION]: 'Prescription',
   [ENTITY_TYPES.SETTINGS]: 'Settings',
   [ENTITY_TYPES.STOCK_ADJUSTMENT]: 'Stock Adjustment',
+  [ENTITY_TYPES.PURCHASE_ORDER]: 'Purchase Order',
+  [ENTITY_TYPES.GOODS_RECEIPT]: 'Goods Receipt',
   [ENTITY_TYPES.CASH_SESSION]: 'Cash Session',
 };
 

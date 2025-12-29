@@ -16,6 +16,8 @@ import {
   AlertTriangle,
   TrendingDown,
   ClipboardList,
+  PackageCheck,
+  ShoppingBag,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useFeature } from '@/hooks/useFeature';
@@ -40,6 +42,8 @@ export const Sidebar = ({ isOpen }) => {
     { id: 'products', label: 'Products', icon: Package, path: '/products', alwaysShow: true },
     { id: 'inventory', label: 'Inventory', icon: FileText, path: '/inventory', alwaysShow: true },
     { id: 'suppliers', label: 'Suppliers', icon: Truck, path: '/suppliers', alwaysShow: false, feature: hasSuppliers },
+    { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingBag, path: '/purchase-orders', alwaysShow: true },
+    { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: true },
     { id: 'customers', label: 'Customers', icon: Users, path: '/customers', alwaysShow: false, feature: hasCustomers },
     { id: 'prescriptions', label: 'Prescriptions', icon: Pill, path: '/prescriptions', alwaysShow: false, feature: hasPrescriptions },
     { id: 'reports', label: 'Reports', icon: BarChart3, path: '/reports', alwaysShow: true },
