@@ -36,6 +36,7 @@ export const Sidebar = ({ isOpen }) => {
   const { isEnabled: hasExpiryAlerts } = useFeature(FEATURES.MODULES.EXPIRY_ALERTS);
   const { isEnabled: hasLowStockAlerts } = useFeature(FEATURES.MODULES.LOW_STOCK_ALERTS);
   const { isEnabled: hasPurchaseOrders } = useFeature(FEATURES.MODULES.PURCHASE_ORDERS);
+  const { isEnabled: hasGoodsReceiving } = useFeature(FEATURES.MODULES.GOODS_RECEIVING);
   const { isEnabled: hasSupplierInvoicing } = useFeature(FEATURES.MODULES.SUPPLIER_INVOICING);
 
   const menuItems = [
@@ -56,7 +57,7 @@ export const Sidebar = ({ isOpen }) => {
   const procurementItems = [
     { id: 'suppliers', label: 'Suppliers', icon: Truck, path: '/suppliers', alwaysShow: false, feature: hasSuppliers },
     { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingBag, path: '/purchase-orders', alwaysShow: false, feature: hasPurchaseOrders },
-    { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: false }, // Always show - core inventory function
+    { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: false, feature: hasGoodsReceiving },
     { id: 'supplier-invoices', label: 'Supplier Invoices', icon: FileSpreadsheet, path: '/supplier-invoices', alwaysShow: false, feature: hasSupplierInvoicing },
   ];
 
