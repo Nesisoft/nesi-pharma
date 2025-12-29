@@ -21,6 +21,8 @@ import { Notifications } from './pages/Notifications';
 import { Login } from './pages/Login';
 import { TermsOfService } from './pages/TermsOfService';
 import { PrivacyPolicy } from './pages/PrivacyPolicy';
+import { PurchaseOrders } from './pages/PurchaseOrders';
+import { GoodsReceiving } from './pages/GoodsReceiving';
 
 // Protected Route wrapper
 const ProtectedRoute = ({ children }) => {
@@ -115,6 +117,22 @@ export const router = createBrowserRouter([
     element: (
       <ProtectedRoute>
         <Suppliers />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/purchase-orders',
+    element: (
+      <ProtectedRoute>
+        <PurchaseOrders />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/goods-receiving',
+    element: (
+      <ProtectedRoute>
+        <GoodsReceiving />
       </ProtectedRoute>
     ),
   },
