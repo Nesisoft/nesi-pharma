@@ -56,7 +56,7 @@ export const Sidebar = ({ isOpen }) => {
   const procurementItems = [
     { id: 'suppliers', label: 'Suppliers', icon: Truck, path: '/suppliers', alwaysShow: false, feature: hasSuppliers },
     { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingBag, path: '/purchase-orders', alwaysShow: false, feature: hasPurchaseOrders },
-    { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: true }, // Always show - core inventory function
+    { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: false }, // Always show - core inventory function
     { id: 'supplier-invoices', label: 'Supplier Invoices', icon: FileSpreadsheet, path: '/supplier-invoices', alwaysShow: false, feature: hasSupplierInvoicing },
   ];
 
