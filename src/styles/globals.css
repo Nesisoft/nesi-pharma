@@ -1,0 +1,183 @@
+@import "tailwindcss";
+
+/* Dark mode configuration for Tailwind v4 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* CSS Custom Properties for theming */
+:root {
+	/* Light mode colors */
+	--color-bg-primary: #ffffff;
+	--color-bg-secondary: #f8fafc;
+	--color-bg-tertiary: #f1f5f9;
+	--color-bg-hover: #e2e8f0;
+
+	--color-text-primary: #0f172a;
+	--color-text-secondary: #475569;
+	--color-text-tertiary: #64748b;
+	--color-text-muted: #94a3b8;
+
+	--color-border: #e2e8f0;
+	--color-border-hover: #cbd5e1;
+
+	--color-card: #ffffff;
+	--color-card-hover: #f8fafc;
+
+	--color-input-bg: #ffffff;
+	--color-input-border: #e2e8f0;
+
+	/* Sidebar */
+	--color-sidebar-bg: #1e293b;
+	--color-sidebar-text: #e2e8f0;
+	--color-sidebar-hover: #334155;
+	--color-sidebar-active: #3b82f6;
+}
+
+/* Dark mode colors */
+.dark {
+	--color-bg-primary: #0f172a;
+	--color-bg-secondary: #1e293b;
+	--color-bg-tertiary: #334155;
+	--color-bg-hover: #475569;
+
+	--color-text-primary: #f1f5f9;
+	--color-text-secondary: #cbd5e1;
+	--color-text-tertiary: #94a3b8;
+	--color-text-muted: #64748b;
+
+	--color-border: #334155;
+	--color-border-hover: #475569;
+
+	--color-card: #1e293b;
+	--color-card-hover: #334155;
+
+	--color-input-bg: #1e293b;
+	--color-input-border: #475569;
+
+	/* Sidebar in dark mode */
+	--color-sidebar-bg: #0f172a;
+	--color-sidebar-text: #e2e8f0;
+	--color-sidebar-hover: #1e293b;
+	--color-sidebar-active: #3b82f6;
+}
+
+/* Apply theme colors */
+body {
+	background-color: var(--color-bg-secondary);
+	color: var(--color-text-primary);
+}
+
+/* Custom scrollbar styles */
+::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+
+::-webkit-scrollbar-track {
+	background: var(--color-bg-tertiary);
+	border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+	background: var(--color-text-muted);
+	border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+	background: var(--color-text-tertiary);
+}
+
+/* Dark mode scrollbar */
+.dark ::-webkit-scrollbar-track {
+	background: #1e293b;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+	background: #475569;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+	background: #64748b;
+}
+
+/* Smooth transitions */
+* {
+	transition-property: color, background-color, border-color,
+		text-decoration-color, fill, stroke;
+	transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+	transition-duration: 150ms;
+}
+
+/* Loading animation */
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.animate-spin {
+	animation: spin 1s linear infinite;
+}
+
+/* Fade in animation */
+@keyframes fadeIn {
+	from {
+		opacity: 0;
+		transform: translateY(10px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.fade-in {
+	animation: fadeIn 0.3s ease-out;
+}
+
+/* Print styles */
+@media print {
+	.no-print {
+		display: none !important;
+	}
+
+	body {
+		print-color-adjust: exact;
+		-webkit-print-color-adjust: exact;
+	}
+}
+
+/* Dark mode utility classes for common patterns */
+.dark-card {
+	background-color: var(--color-card);
+	border-color: var(--color-border);
+}
+
+.dark-input {
+	background-color: var(--color-input-bg);
+	border-color: var(--color-input-border);
+	color: var(--color-text-primary);
+}
+
+.dark-text-primary {
+	color: var(--color-text-primary);
+}
+
+.dark-text-secondary {
+	color: var(--color-text-secondary);
+}
+
+.dark-text-muted {
+	color: var(--color-text-muted);
+}
+
+.dark-bg-primary {
+	background-color: var(--color-bg-primary);
+}
+
+.dark-bg-secondary {
+	background-color: var(--color-bg-secondary);
+}
+
+.dark-border {
+	border-color: var(--color-border);
+}

@@ -1,0 +1,409 @@
+import db, { generateId, now } from './database/db';
+import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
+
+/**
+ * Returns & Refunds Service
+ * Handles all return and refund processing operations
+ */
+
+// Refund reason options
+export const REFUND_REASONS = {
+  DAMAGED_PRODUCT: 'damaged_product',
+  WRONG_PRODUCT: 'wrong_product',
+  EXPIRED_PRODUCT: 'expired_product',
+  CUSTOMER_REQUEST: 'customer_request',
+  OVERCHARGE: 'overcharge',
+  OTHER: 'other',
+};
+
+export const REFUND_REASON_LABELS = {
+  [REFUND_REASONS.DAMAGED_PRODUCT]: 'Damaged Product',
+  [REFUND_REASONS.WRONG_PRODUCT]: 'Wrong Product Dispensed',
+  [REFUND_REASONS.EXPIRED_PRODUCT]: 'Expired Product',
+  [REFUND_REASONS.CUSTOMER_REQUEST]: 'Customer Request',
+  [REFUND_REASONS.OVERCHARGE]: 'Overcharge/Pricing Error',
+  [REFUND_REASONS.OTHER]: 'Other',
+};
+
+// Get sale details for refund processing
+export const getSaleForRefund = async (saleId) => {
+  try {
+    const sale = await db.sales.get(saleId);
+    if (!sale) {
+      throw new Error('Sale not found');
+    }
+
+    if (sale.status === 'refunded') {
+      throw new Error('This sale has already been fully refunded');
+    }
+
+    // Get sale items with product details
+    const saleItems = await db.sale_items
+      .where('sale_id')
+      .equals(saleId)
+      .toArray();
+
+    const itemsWithDetails = await Promise.all(
+      saleItems.map(async (item) => {
+        const product = await db.products.get(item.product_id);
+
+        // Check if item has been previously partially refunded
+        const previousRefunds = await db.return_items
+          ?.where('sale_item_id')
+          .equals(item.id)
+          .toArray() || [];
+
+        const previouslyReturnedQty = previousRefunds.reduce(
+          (sum, r) => sum + (r.quantity_returned || 0),
+          0
+        );
+
+        return {
+          ...item,
+          product_name: product?.name || 'Unknown Product',
+          product_generic: product?.generic_name || '',
+          max_returnable: item.quantity - previouslyReturnedQty,
+          previously_returned: previouslyReturnedQty,
+        };
+      })
+    );
+
+    return {
+      ...sale,
+      items: itemsWithDetails.filter(item => item.max_returnable > 0),
+    };
+  } catch (error) {
+    console.error('Error getting sale for refund:', error);
+    throw error;
+  }
+};
+
+// Process a refund (full or partial)
+export const processRefund = async (refundData) => {
+  try {
+    const {
+      saleId,
+      branchId,
+      userId,
+      items, // Array of { saleItemId, quantityToReturn, restoreInventory }
+      reason,
+      notes,
+      refundMethod, // cash, store_credit, original_method
+    } = refundData;
+
+    // Validate
+    if (!saleId) throw new Error('Sale ID is required');
+    if (!items || items.length === 0) throw new Error('No items selected for refund');
+    if (!reason) throw new Error('Refund reason is required');
+
+    const sale = await db.sales.get(saleId);
+    if (!sale) throw new Error('Sale not found');
+    if (sale.status === 'refunded') throw new Error('Sale already fully refunded');
+
+    // Calculate refund amount and process items
+    let totalRefundAmount = 0;
+    const returnItems = [];
+
+    for (const refundItem of items) {
+      const saleItem = await db.sale_items.get(refundItem.saleItemId);
+      if (!saleItem) {
+        throw new Error(`Sale item not found: ${refundItem.saleItemId}`);
+      }
+
+      // Validate quantity
+      if (refundItem.quantityToReturn <= 0) continue;
+      if (refundItem.quantityToReturn > saleItem.quantity) {
+        throw new Error('Cannot return more than was sold');
+      }
+
+      // Calculate refund for this item
+      const unitPrice = saleItem.unit_price || 0;
+      const itemRefundAmount = unitPrice * refundItem.quantityToReturn;
+      totalRefundAmount += itemRefundAmount;
+
+      // Create return item record
+      const returnItem = {
+        id: generateId(),
+        sale_id: saleId,
+        sale_item_id: saleItem.id,
+        product_id: saleItem.product_id,
+        batch_number: saleItem.batch_number,
+        quantity_returned: refundItem.quantityToReturn,
+        unit_price: unitPrice,
+        refund_amount: itemRefundAmount,
+        restore_inventory: refundItem.restoreInventory !== false,
+        created_at: now(),
+      };
+
+      returnItems.push(returnItem);
+
+      // Restore inventory if requested
+      if (refundItem.restoreInventory !== false) {
+        const inventory = await db.inventory
+          .where('branch_id')
+          .equals(branchId)
+          .filter(inv =>
+            inv.product_id === saleItem.product_id &&
+            inv.batch_number === saleItem.batch_number
+          )
+          .first();
+
+        if (inventory) {
+          await db.inventory.update(inventory.id, {
+            quantity_in_stock: inventory.quantity_in_stock + refundItem.quantityToReturn,
+            updated_at: now(),
+          });
+        }
+      }
+    }
+
+    // Create the return/refund record
+    const returnRecord = {
+      id: generateId(),
+      return_number: `RET-${Date.now()}`,
+      sale_id: saleId,
+      sale_number: sale.sale_number,
+      branch_id: branchId,
+      return_date: now(),
+      total_refund_amount: totalRefundAmount,
+      refund_reason: reason,
+      refund_method: refundMethod || 'cash',
+      notes: notes?.trim() || null,
+      processed_by: userId,
+      created_at: now(),
+    };
+
+    // Add return record to database
+    await db.returns.add(returnRecord);
+
+    // Add return items
+    for (const item of returnItems) {
+      await db.return_items.add({
+        ...item,
+        return_id: returnRecord.id,
+      });
+    }
+
+    // Check if all items have been returned (full refund)
+    const allSaleItems = await db.sale_items
+      .where('sale_id')
+      .equals(saleId)
+      .toArray();
+
+    const allReturnItems = await db.return_items
+      ?.where('sale_id')
+      .equals(saleId)
+      .toArray() || [];
+
+    const totalSoldQty = allSaleItems.reduce((sum, i) => sum + i.quantity, 0);
+    const totalReturnedQty = allReturnItems.reduce((sum, i) => sum + i.quantity_returned, 0);
+
+    // Update sale status if fully refunded
+    if (totalReturnedQty >= totalSoldQty) {
+      await db.sales.update(saleId, {
+        status: 'refunded',
+        updated_at: now(),
+      });
+    }
+
+    // Log refund/return processing
+    const user = await db.users.get(userId);
+    await logAuditEvent({
+      organizationId: user?.organization_id,
+      branchId,
+      userId,
+      entityType: ENTITY_TYPES.RETURN,
+      entityId: returnRecord.id,
+      action: ACTION_TYPES.REFUND,
+      description: `Processed ${totalReturnedQty >= totalSoldQty ? 'full' : 'partial'} refund for sale ${sale.sale_number} - GHS ${totalRefundAmount.toFixed(2)} (${REFUND_REASON_LABELS[reason] || reason})`,
+      metadata: {
+        returnNumber: returnRecord.return_number,
+        saleNumber: sale.sale_number,
+        totalRefundAmount,
+        refundReason: REFUND_REASON_LABELS[reason] || reason,
+        refundMethod,
+        itemCount: items.length,
+        totalQuantityReturned: items.reduce((sum, i) => sum + i.quantityToReturn, 0),
+        isFullRefund: totalReturnedQty >= totalSoldQty,
+        notes,
+      },
+    });
+
+    return {
+      returnRecord,
+      returnItems,
+      totalRefundAmount,
+      isFullRefund: totalReturnedQty >= totalSoldQty,
+    };
+  } catch (error) {
+    console.error('Error processing refund:', error);
+    throw error;
+  }
+};
+
+// Get all returns for a branch
+export const getReturns = async (branchId, options = {}) => {
+  try {
+    const { startDate, endDate, searchTerm } = options;
+
+    let returns = await db.returns
+      .where('branch_id')
+      .equals(branchId)
+      .toArray();
+
+    // Filter by date range
+    if (startDate) {
+      returns = returns.filter(r => new Date(r.return_date) >= new Date(startDate));
+    }
+    if (endDate) {
+      returns = returns.filter(r => new Date(r.return_date) <= new Date(endDate));
+    }
+
+    // Filter by search term (return number or sale number)
+    if (searchTerm) {
+      const search = searchTerm.toLowerCase();
+      returns = returns.filter(r =>
+        r.return_number?.toLowerCase().includes(search) ||
+        r.sale_number?.toLowerCase().includes(search)
+      );
+    }
+
+    // Sort by date, most recent first
+    returns.sort((a, b) => new Date(b.return_date) - new Date(a.return_date));
+
+    // Enrich with user info
+    const enrichedReturns = await Promise.all(
+      returns.map(async (ret) => {
+        const user = await db.users.get(ret.processed_by);
+        return {
+          ...ret,
+          processed_by_name: user?.full_name || 'Unknown',
+        };
+      })
+    );
+
+    return enrichedReturns;
+  } catch (error) {
+    console.error('Error getting returns:', error);
+    throw error;
+  }
+};
+
+// Get return details with items
+export const getReturnDetails = async (returnId) => {
+  try {
+    const returnRecord = await db.returns.get(returnId);
+    if (!returnRecord) {
+      throw new Error('Return not found');
+    }
+
+    const returnItems = await db.return_items
+      .where('return_id')
+      .equals(returnId)
+      .toArray();
+
+    // Enrich items with product details
+    const enrichedItems = await Promise.all(
+      returnItems.map(async (item) => {
+        const product = await db.products.get(item.product_id);
+        return {
+          ...item,
+          product_name: product?.name || 'Unknown Product',
+          product_generic: product?.generic_name || '',
+        };
+      })
+    );
+
+    const user = await db.users.get(returnRecord.processed_by);
+
+    return {
+      ...returnRecord,
+      items: enrichedItems,
+      processed_by_name: user?.full_name || 'Unknown',
+    };
+  } catch (error) {
+    console.error('Error getting return details:', error);
+    throw error;
+  }
+};
+
+// Get returns summary stats
+export const getReturnsSummary = async (branchId, period = 'today') => {
+  try {
+    let returns = await db.returns
+      .where('branch_id')
+      .equals(branchId)
+      .toArray();
+
+    // Filter by period
+    const now_date = new Date();
+    let startDate;
+
+    switch (period) {
+      case 'today':
+        startDate = new Date(now_date.setHours(0, 0, 0, 0));
+        break;
+      case 'week':
+        startDate = new Date(now_date.setDate(now_date.getDate() - 7));
+        break;
+      case 'month':
+        startDate = new Date(now_date.setMonth(now_date.getMonth() - 1));
+        break;
+      default:
+        startDate = null;
+    }
+
+    if (startDate) {
+      returns = returns.filter(r => new Date(r.return_date) >= startDate);
+    }
+
+    const totalReturns = returns.length;
+    const totalRefundAmount = returns.reduce((sum, r) => sum + (r.total_refund_amount || 0), 0);
+
+    // Group by reason
+    const reasonBreakdown = {};
+    for (const ret of returns) {
+      const reason = ret.refund_reason || 'other';
+      if (!reasonBreakdown[reason]) {
+        reasonBreakdown[reason] = { count: 0, amount: 0 };
+      }
+      reasonBreakdown[reason].count++;
+      reasonBreakdown[reason].amount += ret.total_refund_amount || 0;
+    }
+
+    return {
+      totalReturns,
+      totalRefundAmount,
+      reasonBreakdown,
+    };
+  } catch (error) {
+    console.error('Error getting returns summary:', error);
+    throw error;
+  }
+};
+
+// Check if a sale has any returns
+export const getSaleReturns = async (saleId) => {
+  try {
+    const returns = await db.returns
+      .where('sale_id')
+      .equals(saleId)
+      .toArray();
+
+    return returns;
+  } catch (error) {
+    console.error('Error getting sale returns:', error);
+    throw error;
+  }
+};
+
+export default {
+  REFUND_REASONS,
+  REFUND_REASON_LABELS,
+  getSaleForRefund,
+  processRefund,
+  getReturns,
+  getReturnDetails,
+  getReturnsSummary,
+  getSaleReturns,
+};

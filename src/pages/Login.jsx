@@ -1,0 +1,129 @@
+import React, { useState } from 'react';
+import { Input, Button, Alert } from '@/components/common';
+import { Package, Lock, User } from 'lucide-react';
+import { useAuth } from '@/hooks/useAuth';
+import { useNavigate } from 'react-router-dom';
+import { useFormValidation } from '@/hooks/useFormValidation';
+import { CommonSchemas } from '@/utils/validation';
+
+export const Login = () => {
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const { login } = useAuth();
+  const navigate = useNavigate();
+
+  // Login form validation
+  const loginValidation = useFormValidation(
+    {
+      username: '',
+      password: '',
+    },
+    CommonSchemas.login,
+    async (formValues) => {
+      setError('');
+      setLoading(true);
+
+      try {
+        await login(formValues.username, formValues.password);
+        navigate('/');
+      } catch (err) {
+        setError(err.message || 'Login failed. Please check your credentials.');
+      } finally {
+        setLoading(false);
+      }
+    }
+  );
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-slate-100 flex items-center justify-center p-4">
+      <div className="w-full max-w-md">
+        <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-8">
+          {/* Logo */}
+          <div className="flex justify-center mb-8">
+            <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center">
+              <Package className="w-10 h-10 text-white" />
+            </div>
+          </div>
+
+          {/* Title */}
+          <div className="text-center mb-8">
+            <h1 className="text-3xl font-bold text-slate-900 dark:text-white">PharmaPMS</h1>
+            <p className="text-slate-600 dark:text-slate-300 mt-2">Pharmacy Management System</p>
+          </div>
+
+          {/* Error Alert */}
+          {error && (
+            <div className="mb-6">
+              <Alert type="error" message={error} />
+            </div>
+          )}
+
+          {/* Login Form */}
+          <form onSubmit={loginValidation.handleSubmit} className="space-y-4">
+            <Input
+              label="Username"
+              type="text"
+              placeholder="Enter your username"
+              icon={User}
+              {...loginValidation.getFieldProps('username')}
+              required
+            />
+
+            <Input
+              label="Password"
+              type="password"
+              placeholder="Enter your password"
+              icon={Lock}
+              {...loginValidation.getFieldProps('password')}
+              required
+            />
+
+            <div className="flex items-center justify-between">
+              <label className="flex items-center">
+                <input
+                  type="checkbox"
+                  className="w-4 h-4 text-blue-600 rounded focus:ring-2 focus:ring-blue-500"
+                />
+                <span className="ml-2 text-sm text-slate-600 dark:text-slate-300">Remember me</span>
+              </label>
+              <button
+                type="button"
+                className="text-sm text-blue-600 hover:text-blue-700 font-medium"
+              >
+                Forgot password?
+              </button>
+            </div>
+
+            <Button
+              type="submit"
+              variant="primary"
+              fullWidth
+              disabled={loading || loginValidation.isSubmitting}
+            >
+              {loading || loginValidation.isSubmitting ? 'Signing in...' : 'Sign In'}
+            </Button>
+          </form>
+
+      {/* Help Text */}
+      {/* <div className="mt-6 text-center text-sm text-slate-600 dark:text-slate-300">
+        <p>Default credentials:</p>
+        <p className="font-mono mt-1">Username: <strong>admin</strong> | Password: <strong>admin123</strong></p>
+      </div> */}
+    </div>
+
+    {/* Footer */}
+    <div className="text-center mt-6 text-sm text-slate-600 dark:text-slate-300">
+      <p>© 2024 PharmaPMS. All rights reserved.</p>
+      <div className="mt-2 space-x-4">
+        <a href="/terms-of-service" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">
+          Terms of Service
+        </a>
+        <span className="text-slate-400">•</span>
+        <a href="/privacy-policy" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">
+          Privacy Policy
+        </a>
+      </div>
+    </div>
+  </div>
+</div>);
+};

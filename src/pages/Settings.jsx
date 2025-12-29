@@ -1,0 +1,1608 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
+import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X } from 'lucide-react';
+import db, { generateId, now } from '@/services/database/db';
+import { useAuth } from '@/hooks/useAuth';
+import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig } from '@/config/features';
+import {
+  isGoogleConfigured,
+  initializeGoogleApi,
+  isGoogleSignedIn,
+  signOutGoogle,
+  createLocalBackup,
+  restoreFromLocalBackup,
+  uploadToGoogleDrive,
+  listGoogleDriveBackups,
+  restoreFromGoogleDrive,
+  deleteGoogleDriveBackup,
+  getBackupStats,
+} from '@/services/backup';
+import {
+  getCurrentLicense,
+  activateLicense,
+  deactivateLicense,
+  getAllTiers,
+  getLicenseHistory,
+  generateDemoLicenses,
+} from '@/services/license';
+import {
+  getNotificationSettings,
+  updateNotificationSettings,
+  requestNotificationPermission,
+} from '@/services/notifications';
+import toast from 'react-hot-toast';
+
+export const Settings = () => {
+  const { user, organizationId } = useAuth();
+  const [activeTab, setActiveTab] = useState('pharmacy');
+  const [loading, setLoading] = useState(false);
+
+  // Pharmacy Settings
+  const [pharmacyData, setPharmacyData] = useState({
+    name: '',
+    address: '',
+    phone: '',
+    email: '',
+    tax_number: '',
+  });
+
+  // System Settings
+  const [systemSettings, setSystemSettings] = useState({
+    currency: 'GHS',
+    tax_rate: '0.00',
+    low_stock_threshold: '10',
+    expiry_alert_days: '90',
+    receipt_header: '',
+    receipt_footer: '',
+    require_cash_session: false,
+  });
+
+  // Feature Settings
+  const [features, setFeatures] = useState({});
+  const [currentTier, setCurrentTier] = useState('basic');
+
+  // Backup Settings
+  const [backupStats, setBackupStats] = useState(null);
+  const [googleSignedIn, setGoogleSignedIn] = useState(false);
+  const [googleInitialized, setGoogleInitialized] = useState(false);
+  const [googleInitializing, setGoogleInitializing] = useState(false);
+  const [driveBackups, setDriveBackups] = useState([]);
+  const [loadingDriveBackups, setLoadingDriveBackups] = useState(false);
+  const [backupInProgress, setBackupInProgress] = useState(false);
+  const [restoreInProgress, setRestoreInProgress] = useState(false);
+  const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
+  const [selectedBackup, setSelectedBackup] = useState(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [backupToDelete, setBackupToDelete] = useState(null);
+  const fileInputRef = useRef(null);
+
+  // License Settings
+  const [licenseInfo, setLicenseInfo] = useState(null);
+  const [licenseKey, setLicenseKey] = useState('');
+  const [licenseHistory, setLicenseHistory] = useState([]);
+  const [activatingLicense, setActivatingLicense] = useState(false);
+  const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
+  const [showDemoKeys, setShowDemoKeys] = useState(false);
+  const [demoKeys, setDemoKeys] = useState(null);
+  const allTiers = getAllTiers();
+
+  // Notification Settings
+  const [notificationSettings, setNotificationSettings] = useState({
+    enabled: true,
+    stockAlerts: { enabled: true, criticalThreshold: 25 },
+    expiryAlerts: { enabled: true, warningDays: 30, criticalDays: 7 },
+    cashSessionAlerts: { enabled: true, longSessionHours: 8, criticalSessionHours: 12 },
+    actionConfirmations: { enabled: true },
+  });
+  const [notificationPermission, setNotificationPermission] = useState(
+    typeof Notification !== 'undefined' ? Notification.permission : 'denied'
+  );
+
+  useEffect(() => {
+    if (organizationId) {
+      loadSettings();
+    }
+    // Load notification settings
+    const notifSettings = getNotificationSettings();
+    setNotificationSettings(notifSettings);
+  }, [organizationId]);
+
+  const loadSettings = async () => {
+    if (!organizationId) return;
+
+    try {
+      // Load pharmacy info
+      const org = await db.organizations.get(organizationId);
+      if (org) {
+        setPharmacyData({
+          name: org.name || '',
+          address: org.address || '',
+          phone: org.phone || '',
+          email: org.email || '',
+          tax_number: org.tax_number || '',
+        });
+        setCurrentTier(org.subscription_tier || 'basic');
+      }
+
+      // Load system settings
+      const settings = await db.system_settings
+        .where('organization_id')
+        .equals(organizationId)
+        .toArray();
+
+      const settingsObj = {};
+      settings.forEach(s => {
+        settingsObj[s.setting_key] = s.setting_value;
+      });
+      setSystemSettings(prev => ({ ...prev, ...settingsObj }));
+
+      // Load feature config
+      const featureConfig = await getFeatureConfig(organizationId);
+      setFeatures(featureConfig);
+    } catch (error) {
+      console.error('Error loading settings:', error);
+      toast.error('Failed to load settings');
+    }
+  };
+
+  const handlePharmacyChange = (e) => {
+    setPharmacyData({ ...pharmacyData, [e.target.name]: e.target.value });
+  };
+
+  const handleSystemChange = (e) => {
+    setSystemSettings({ ...systemSettings, [e.target.name]: e.target.value });
+  };
+
+  const handleFeatureToggle = (featureKey) => {
+    setFeatures({ ...features, [featureKey]: !features[featureKey] });
+  };
+
+  const savePharmacySettings = async () => {
+    setLoading(true);
+    try {
+      await db.organizations.update(organizationId, {
+        ...pharmacyData,
+        updated_at: now(),
+      });
+      toast.success('Pharmacy settings saved successfully');
+    } catch (error) {
+      console.error('Error saving pharmacy settings:', error);
+      toast.error('Failed to save settings');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveSystemSettings = async () => {
+    setLoading(true);
+    try {
+      for (const [key, value] of Object.entries(systemSettings)) {
+        const existing = await db.system_settings
+          .where({ organization_id: organizationId, setting_key: key })
+          .first();
+
+        if (existing) {
+          await db.system_settings.update(existing.id, {
+            setting_value: typeof value === 'boolean' ? String(value) : value,
+            updated_at: now(),
+          });
+        } else {
+          // Create new setting if it doesn't exist
+          await db.system_settings.add({
+            id: generateId(),
+            organization_id: organizationId,
+            setting_key: key,
+            setting_value: typeof value === 'boolean' ? String(value) : value,
+            setting_type: typeof value === 'boolean' ? 'boolean' : 'string',
+            created_at: now(),
+            updated_at: now(),
+          });
+        }
+      }
+      toast.success('System settings saved successfully');
+    } catch (error) {
+      console.error('Error saving system settings:', error);
+      toast.error('Failed to save settings');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveFeatureSettings = async () => {
+    setLoading(true);
+    try {
+      await updateFeatureConfig(organizationId, features);
+      toast.success('Feature settings saved successfully. Please refresh the page.');
+    } catch (error) {
+      console.error('Error saving feature settings:', error);
+      toast.error('Failed to save settings');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Backup Functions
+  const loadBackupStats = async () => {
+    try {
+      const stats = await getBackupStats();
+      setBackupStats(stats);
+    } catch (error) {
+      console.error('Error loading backup stats:', error);
+    }
+  };
+
+  const handleInitializeGoogle = async () => {
+    setGoogleInitializing(true);
+    try {
+      await initializeGoogleApi();
+      setGoogleInitialized(true);
+      setGoogleSignedIn(isGoogleSignedIn());
+      if (isGoogleSignedIn()) {
+        loadDriveBackups();
+      }
+      toast.success('Google Drive connected successfully');
+    } catch (error) {
+      console.error('Error initializing Google API:', error);
+      toast.error(error.message || 'Failed to connect to Google Drive');
+    } finally {
+      setGoogleInitializing(false);
+    }
+  };
+
+  const handleGoogleSignOut = () => {
+    signOutGoogle();
+    setGoogleSignedIn(false);
+    setDriveBackups([]);
+    toast.success('Signed out from Google Drive');
+  };
+
+  const loadDriveBackups = async () => {
+    setLoadingDriveBackups(true);
+    try {
+      const backups = await listGoogleDriveBackups();
+      setDriveBackups(backups);
+    } catch (error) {
+      console.error('Error loading Drive backups:', error);
+      toast.error('Failed to load backups from Google Drive');
+    } finally {
+      setLoadingDriveBackups(false);
+    }
+  };
+
+  const handleLocalBackup = async () => {
+    setBackupInProgress(true);
+    try {
+      const result = await createLocalBackup();
+      toast.success(`Backup created: ${result.filename}`);
+    } catch (error) {
+      console.error('Error creating local backup:', error);
+      toast.error('Failed to create backup');
+    } finally {
+      setBackupInProgress(false);
+    }
+  };
+
+  const handleLocalRestore = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setRestoreInProgress(true);
+    try {
+      const result = await restoreFromLocalBackup(file);
+      toast.success(`Restored ${result.tables} tables successfully. Please refresh the page.`);
+    } catch (error) {
+      console.error('Error restoring backup:', error);
+      toast.error(error.message || 'Failed to restore backup');
+    } finally {
+      setRestoreInProgress(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleDriveBackup = async () => {
+    setBackupInProgress(true);
+    try {
+      const result = await uploadToGoogleDrive();
+      toast.success(`Backup uploaded: ${result.filename}`);
+      loadDriveBackups();
+    } catch (error) {
+      console.error('Error uploading to Drive:', error);
+      toast.error('Failed to upload backup to Google Drive');
+    } finally {
+      setBackupInProgress(false);
+    }
+  };
+
+  const handleDriveRestore = async () => {
+    if (!selectedBackup) return;
+
+    setRestoreInProgress(true);
+    setShowRestoreConfirm(false);
+    try {
+      const result = await restoreFromGoogleDrive(selectedBackup.id);
+      toast.success(`Restored ${result.tables} tables successfully. Please refresh the page.`);
+    } catch (error) {
+      console.error('Error restoring from Drive:', error);
+      toast.error('Failed to restore backup from Google Drive');
+    } finally {
+      setRestoreInProgress(false);
+      setSelectedBackup(null);
+    }
+  };
+
+  const handleDeleteDriveBackup = async () => {
+    if (!backupToDelete) return;
+
+    try {
+      await deleteGoogleDriveBackup(backupToDelete.id);
+      toast.success('Backup deleted');
+      setDriveBackups(prev => prev.filter(b => b.id !== backupToDelete.id));
+    } catch (error) {
+      console.error('Error deleting backup:', error);
+      toast.error('Failed to delete backup');
+    } finally {
+      setShowDeleteConfirm(false);
+      setBackupToDelete(null);
+    }
+  };
+
+  const formatBytes = (bytes) => {
+    if (!bytes) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  };
+
+  const formatDate = (dateString) => {
+    return new Date(dateString).toLocaleString();
+  };
+
+  // License Functions
+  const loadLicenseInfo = async () => {
+    try {
+      const info = await getCurrentLicense(organizationId);
+      setLicenseInfo(info);
+      const history = await getLicenseHistory(organizationId);
+      setLicenseHistory(history);
+    } catch (error) {
+      console.error('Error loading license info:', error);
+    }
+  };
+
+  const handleActivateLicense = async () => {
+    if (!licenseKey.trim()) {
+      toast.error('Please enter a license key');
+      return;
+    }
+
+    setActivatingLicense(true);
+    try {
+      const result = await activateLicense(organizationId, licenseKey);
+      toast.success(`License activated! Tier: ${result.tierName}. Refreshing app...`);
+      setLicenseKey('');
+
+      // Reload the page after a short delay to allow toast to be seen and features to update
+      setTimeout(() => {
+        window.location.reload();
+      }, 1500);
+    } catch (error) {
+      console.error('Error activating license:', error);
+      toast.error(error.message || 'Failed to activate license');
+      setActivatingLicense(false);
+    }
+  };
+
+  const handleDeactivateLicense = async () => {
+    try {
+      await deactivateLicense(organizationId);
+      toast.success('License deactivated. Reverted to Basic tier. Refreshing app...');
+      setShowDeactivateConfirm(false);
+
+      // Reload the page after a short delay to allow toast to be seen and features to update
+      setTimeout(() => {
+        window.location.reload();
+      }, 1500);
+    } catch (error) {
+      console.error('Error deactivating license:', error);
+      toast.error(error.message || 'Failed to deactivate license');
+    }
+  };
+
+  const handleGenerateDemoKeys = () => {
+    const keys = generateDemoLicenses();
+    setDemoKeys(keys);
+    setShowDemoKeys(true);
+  };
+
+  const getTierIcon = (tier) => {
+    switch (tier) {
+      case 'enterprise': return Crown;
+      case 'professional': return Zap;
+      case 'standard': return Star;
+      default: return Key;
+    }
+  };
+
+  const getTierColor = (tier) => {
+    switch (tier) {
+      case 'enterprise': return 'text-purple-600 bg-purple-100';
+      case 'professional': return 'text-amber-600 bg-amber-100';
+      case 'standard': return 'text-blue-600 bg-blue-100';
+      default: return 'text-slate-600 dark:text-slate-300 bg-slate-100';
+    }
+  };
+
+  const tabs = [
+    { id: 'pharmacy', label: 'Pharmacy Info', icon: Building },
+    { id: 'system', label: 'System', icon: Database },
+    { id: 'features', label: 'Features', icon: Palette },
+    { id: 'license', label: 'License', icon: Key },
+    { id: 'backup', label: 'Backup & Restore', icon: HardDrive },
+    { id: 'notifications', label: 'Notifications', icon: Bell },
+  ];
+
+  const featureList = [
+    {
+      key: FEATURES.MODULES.CUSTOMERS,
+      label: 'Customer Management',
+      description: 'Track customer information and purchase history',
+    },
+    {
+      key: FEATURES.MODULES.PRESCRIPTIONS,
+      label: 'Prescription Management',
+      description: 'Manage prescriptions and dispensing records',
+    },
+    {
+      key: FEATURES.MODULES.SUPPLIERS,
+      label: 'Supplier Management',
+      description: 'Track supplier information and purchase orders',
+    },
+    {
+      key: FEATURES.MODULES.BARCODE_SCANNING,
+      label: 'Barcode Scanning',
+      description: 'Enable barcode scanner support for products',
+    },
+    {
+      key: FEATURES.MODULES.ADVANCED_REPORTS,
+      label: 'Advanced Reporting',
+      description: 'Detailed reports, trends, and forecasting',
+      premium: true,
+    },
+    {
+      key: FEATURES.MODULES.AUDIT_LOG,
+      label: 'Audit Logging',
+      description: 'Track all user actions for security and compliance',
+      premium: true,
+    },
+  ];
+
+  return (
+    <div>
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Settings</h1>
+        <p className="text-slate-600 dark:text-slate-300 mt-1">Configure your pharmacy management system</p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+        {/* Sidebar */}
+        <div className="lg:col-span-1">
+          <Card>
+            <nav className="space-y-1">
+              {tabs.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`w-full flex items-center px-4 py-3 rounded-lg transition-colors ${
+                      activeTab === tab.id
+                        ? 'bg-blue-50 text-blue-600'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 mr-3" />
+                    <span className="font-medium">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </Card>
+        </div>
+
+        {/* Content */}
+        <div className="lg:col-span-3">
+          {activeTab === 'pharmacy' && (
+            <Card title="Pharmacy Information" subtitle="Update your pharmacy details">
+              <div className="space-y-4">
+                <Input
+                  label="Pharmacy Name"
+                  name="name"
+                  value={pharmacyData.name}
+                  onChange={handlePharmacyChange}
+                />
+                <Input
+                  label="Address"
+                  name="address"
+                  value={pharmacyData.address}
+                  onChange={handlePharmacyChange}
+                />
+                <div className="grid grid-cols-2 gap-4">
+                  <Input
+                    label="Phone"
+                    name="phone"
+                    value={pharmacyData.phone}
+                    onChange={handlePharmacyChange}
+                  />
+                  <Input
+                    label="Email"
+                    name="email"
+                    type="email"
+                    value={pharmacyData.email}
+                    onChange={handlePharmacyChange}
+                  />
+                </div>
+                <Input
+                  label="Tax/VAT Number"
+                  name="tax_number"
+                  value={pharmacyData.tax_number}
+                  onChange={handlePharmacyChange}
+                />
+                <div className="flex justify-end pt-4">
+                  <Button
+                    variant="primary"
+                    icon={Save}
+                    onClick={savePharmacySettings}
+                    disabled={loading}
+                  >
+                    {loading ? 'Saving...' : 'Save Changes'}
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {activeTab === 'system' && (
+            <Card title="System Settings" subtitle="Configure system defaults">
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-4">
+                  <Input
+                    label="Currency"
+                    name="currency"
+                    value={systemSettings.currency}
+                    onChange={handleSystemChange}
+                  />
+                  <Input
+                    label="Tax Rate (%)"
+                    name="tax_rate"
+                    type="number"
+                    step="0.01"
+                    value={systemSettings.tax_rate}
+                    onChange={handleSystemChange}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <Input
+                    label="Low Stock Threshold"
+                    name="low_stock_threshold"
+                    type="number"
+                    value={systemSettings.low_stock_threshold}
+                    onChange={handleSystemChange}
+                  />
+                  <Input
+                    label="Expiry Alert Days"
+                    name="expiry_alert_days"
+                    type="number"
+                    value={systemSettings.expiry_alert_days}
+                    onChange={handleSystemChange}
+                  />
+                </div>
+
+                {/* Cash Session Requirement Toggle */}
+                <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                        Require Cash Session for POS
+                      </label>
+                      <p className="text-sm text-slate-500 mt-1">
+                        When enabled, users must open a cash session before they can process sales in POS
+                      </p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={systemSettings.require_cash_session === true || systemSettings.require_cash_session === 'true'}
+                        onChange={(e) => setSystemSettings({ ...systemSettings, require_cash_session: e.target.checked })}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white dark:bg-slate-800 after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+                    </label>
+                  </div>
+                </div>
+
+                <Input
+                  label="Receipt Header"
+                  name="receipt_header"
+                  value={systemSettings.receipt_header}
+                  onChange={handleSystemChange}
+                  placeholder="Thank you for your patronage"
+                />
+                <Input
+                  label="Receipt Footer"
+                  name="receipt_footer"
+                  value={systemSettings.receipt_footer}
+                  onChange={handleSystemChange}
+                  placeholder="Health is Wealth"
+                />
+                <div className="flex justify-end pt-4">
+                  <Button
+                    variant="primary"
+                    icon={Save}
+                    onClick={saveSystemSettings}
+                    disabled={loading}
+                  >
+                    {loading ? 'Saving...' : 'Save Changes'}
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {activeTab === 'features' && (
+            <Card
+              title="Feature Configuration"
+              subtitle={
+                <span className="inline-flex items-center space-x-2">
+                  <span>Current Plan:</span>
+                  <Badge variant="primary" className="capitalize">{currentTier}</Badge>
+                </span>
+              }
+            >
+              <div className="space-y-4">
+                <Alert
+                  type="info"
+                  message="Enable or disable features based on your pharmacy's needs. Some features require a higher tier subscription."
+                />
+
+                {featureList.map((feature) => (
+                  <div
+                    key={feature.key}
+                    className="flex items-start justify-between p-4 border border-slate-200 dark:border-slate-700 rounded-lg hover:border-blue-300 transition-colors"
+                  >
+                    <div className="flex-1">
+                      <div className="flex items-center space-x-2">
+                        <h4 className="font-medium text-slate-900 dark:text-white">{feature.label}</h4>
+                        {feature.premium && (
+                          <Badge variant="warning" size="sm">Premium</Badge>
+                        )}
+                      </div>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{feature.description}</p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer ml-4">
+                      <input
+                        type="checkbox"
+                        checked={features[feature.key] || false}
+                        onChange={() => handleFeatureToggle(feature.key)}
+                        disabled={feature.premium && currentTier === 'basic'}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white dark:bg-slate-800 after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600 peer-disabled:opacity-50 peer-disabled:cursor-not-allowed"></div>
+                    </label>
+                  </div>
+                ))}
+
+                <div className="flex justify-end pt-4">
+                  <Button
+                    variant="primary"
+                    icon={Save}
+                    onClick={saveFeatureSettings}
+                    disabled={loading}
+                  >
+                    {loading ? 'Saving...' : 'Save Changes'}
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {activeTab === 'license' && (
+            <div className="space-y-6">
+              {/* Current License Status */}
+              <Card title="License Status" subtitle="Your current subscription">
+                <div className="space-y-4">
+                  {!licenseInfo ? (
+                    <div className="text-center py-4">
+                      <Button variant="secondary" onClick={loadLicenseInfo}>
+                        Load License Info
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      {/* License Badge */}
+                      <div className={`bg-slate-50 dark:bg-slate-800 flex items-center justify-between p-4 rounded-lg ${licenseInfo.active ? 'bg-green-50 border border-green-200' : 'bg-slate-50 border border-slate-200'}`}>
+                        <div className="flex items-center space-x-4">
+                          <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${getTierColor(licenseInfo.tier)}`}>
+                            {React.createElement(getTierIcon(licenseInfo.tier), { className: 'w-6 h-6' })}
+                          </div>
+                          <div>
+                            <h4 className="font-semibold text-lg text-slate-900 dark:text-white">{licenseInfo.tierName}</h4>
+                            <p className="text-sm text-slate-600 dark:text-slate-300">
+                              {licenseInfo.active ? (
+                                <>
+                                  <span className="text-green-600 font-medium">Active</span>
+                                  {licenseInfo.expiresAt && (
+                                    <span className="text-slate-500"> • Expires: {new Date(licenseInfo.expiresAt).toLocaleDateString()}</span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-slate-500">Free tier - No license</span>
+                              )}
+                            </p>
+                          </div>
+                        </div>
+                        {licenseInfo.active && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setShowDeactivateConfirm(true)}
+                            className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                          >
+                            Deactivate
+                          </Button>
+                        )}
+                      </div>
+
+                      {/* License Key Display */}
+                      {licenseInfo.licenseKey && (
+                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                          <p className="text-sm text-slate-600 dark:text-slate-300 mb-1">License Key</p>
+                          <p className="font-mono text-slate-900 dark:text-white">{licenseInfo.licenseKey}</p>
+                        </div>
+                      )}
+
+                      {/* Usage Limits */}
+                      <div className="grid grid-cols-3 gap-4">
+                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
+                          <p className="text-2xl font-bold text-slate-900 dark:text-white">
+                            {licenseInfo.limits.users === -1 ? '∞' : licenseInfo.limits.users}
+                          </p>
+                          <p className="text-sm text-slate-600 dark:text-slate-300">Users</p>
+                        </div>
+                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
+                          <p className="text-2xl font-bold text-slate-900 dark:text-white">
+                            {licenseInfo.limits.branches === -1 ? '∞' : licenseInfo.limits.branches}
+                          </p>
+                          <p className="text-sm text-slate-600 dark:text-slate-300">Branches</p>
+                        </div>
+                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
+                          <p className="text-2xl font-bold text-slate-900 dark:text-white">
+                            {licenseInfo.limits.products === -1 ? '∞' : licenseInfo.limits.products.toLocaleString()}
+                          </p>
+                          <p className="text-sm text-slate-600 dark:text-slate-300">Products</p>
+                        </div>
+                      </div>
+
+                      {licenseInfo.isExpired && (
+                        <Alert
+                          type="error"
+                          message="Your license has expired. Please renew to continue using premium features."
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              </Card>
+
+              {/* Activate License */}
+              <Card title="Activate License" subtitle="Enter a license key to unlock features">
+                <div className="space-y-4">
+                  <div className="flex gap-3">
+                    <div className="flex-1">
+                      <Input
+                        placeholder="XXXX-XXXX-XXXX-XXXX-XX"
+                        value={licenseKey}
+                        onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
+                        className="font-mono"
+                      />
+                    </div>
+                    <Button
+                      variant="primary"
+                      icon={Key}
+                      onClick={handleActivateLicense}
+                      disabled={activatingLicense || !licenseKey.trim()}
+                    >
+                      {activatingLicense ? 'Activating...' : 'Activate'}
+                    </Button>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm text-slate-500">
+                      Need a license key? Contact sales or visit our website.
+                    </p>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleGenerateDemoKeys}
+                    >
+                      Generate Demo Keys
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+
+              {/* Available Plans */}
+              <Card title="Available Plans" subtitle="Compare features across tiers">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {allTiers.map((tier) => {
+                    const TierIcon = getTierIcon(tier.id);
+                    const isCurrentTier = licenseInfo?.tier === tier.id;
+                    return (
+                      <div
+                        key={tier.id}
+                        className={`bg-slate-50 dark:bg-slate-800 p-4 rounded-lg border-2 transition-all ${
+                          isCurrentTier
+                            ? 'border-blue-500 bg-blue-50'
+                            : 'border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center space-x-2 mb-3">
+                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${getTierColor(tier.id)}`}>
+                            <TierIcon className="w-4 h-4" />
+                          </div>
+                          <h4 className="font-semibold text-slate-900 dark:text-white">{tier.name}</h4>
+                        </div>
+                        <p className="text-sm text-slate-600 dark:text-slate-300 mb-3">{tier.description}</p>
+                        <p className="text-lg font-bold text-slate-900 dark:text-white mb-3">
+                          {typeof tier.price === 'number'
+                            ? tier.price === 0
+                              ? 'Free'
+                              : `$${tier.price}/mo`
+                            : tier.price}
+                        </p>
+                        <div className="space-y-2">
+                          <div className="flex items-center text-sm">
+                            <Check className="w-4 h-4 text-green-500 mr-2" />
+                            <span>{tier.limits.users === -1 ? 'Unlimited' : tier.limits.users} users</span>
+                          </div>
+                          <div className="flex items-center text-sm">
+                            <Check className="w-4 h-4 text-green-500 mr-2" />
+                            <span>{tier.limits.branches === -1 ? 'Unlimited' : tier.limits.branches} branches</span>
+                          </div>
+                          <div className="flex items-center text-sm">
+                            <Check className="w-4 h-4 text-green-500 mr-2" />
+                            <span>{tier.limits.products === -1 ? 'Unlimited' : tier.limits.products.toLocaleString()} products</span>
+                          </div>
+                        </div>
+                        {isCurrentTier && (
+                          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700">
+                            <Badge variant="primary" size="sm">Current Plan</Badge>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+
+              {/* License History */}
+              {licenseHistory.length > 0 && (
+                <Card title="License History" subtitle="Previous license activations">
+                  <div className="divide-y divide-slate-100">
+                    {licenseHistory.map((license) => (
+                      <div key={license.id} className="py-3 flex items-center justify-between">
+                        <div>
+                          <p className="font-medium text-slate-900 dark:text-white">{license.tierName}</p>
+                          <p className="text-sm text-slate-500">
+                            {license.licenseKey} • {license.status}
+                          </p>
+                        </div>
+                        <div className="text-right text-sm text-slate-500">
+                          <p>Activated: {license.activatedAt ? new Date(license.activatedAt).toLocaleDateString() : '-'}</p>
+                          {license.expiresAt && (
+                            <p>Expires: {new Date(license.expiresAt).toLocaleDateString()}</p>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'backup' && (
+            <div className="space-y-6">
+              {/* Local Backup Card */}
+              <Card title="Local Backup" subtitle="Create and restore backups on your device">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                    <div className="flex items-center space-x-4">
+                      <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
+                        <HardDrive className="w-6 h-6 text-blue-600" />
+                      </div>
+                      <div>
+                        <h4 className="font-medium text-slate-900 dark:text-white">Download Backup</h4>
+                        <p className="text-sm text-slate-600 dark:text-slate-300">Save a complete backup to your device</p>
+                      </div>
+                    </div>
+                    <Button
+                      variant="primary"
+                      icon={Download}
+                      onClick={handleLocalBackup}
+                      disabled={backupInProgress}
+                    >
+                      {backupInProgress ? 'Creating...' : 'Download'}
+                    </Button>
+                  </div>
+
+                  <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                    <div className="flex items-center space-x-4">
+                      <div className="w-12 h-12 bg-amber-100 rounded-lg flex items-center justify-center">
+                        <Upload className="w-6 h-6 text-amber-600" />
+                      </div>
+                      <div>
+                        <h4 className="font-medium text-slate-900 dark:text-white">Restore Backup</h4>
+                        <p className="text-sm text-slate-600 dark:text-slate-300">Restore data from a backup file</p>
+                      </div>
+                    </div>
+                    <div>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".json"
+                        onChange={handleLocalRestore}
+                        className="hidden"
+                        id="backup-file-input"
+                      />
+                      <Button
+                        variant="secondary"
+                        icon={Upload}
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={restoreInProgress}
+                      >
+                        {restoreInProgress ? 'Restoring...' : 'Choose File'}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <Alert
+                    type="warning"
+                    message="Restoring a backup will replace all current data. Make sure to create a backup first."
+                  />
+                </div>
+              </Card>
+
+              {/* Google Drive Backup Card */}
+              <Card title="Google Drive Backup" subtitle="Sync your backups to Google Drive">
+                <div className="space-y-4">
+                  {!isGoogleConfigured() ? (
+                    <Alert
+                      type="info"
+                      message="Google Drive integration requires API credentials. Please set VITE_GOOGLE_CLIENT_ID and VITE_GOOGLE_API_KEY in your environment variables."
+                    />
+                  ) : !googleInitialized ? (
+                    <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                      <div className="flex items-center space-x-4">
+                        <div className="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center">
+                          <Cloud className="w-6 h-6 text-green-600" />
+                        </div>
+                        <div>
+                          <h4 className="font-medium text-slate-900 dark:text-white">Connect Google Drive</h4>
+                          <p className="text-sm text-slate-600 dark:text-slate-300">Sign in to backup to Google Drive</p>
+                        </div>
+                      </div>
+                      <Button
+                        variant="primary"
+                        icon={googleInitializing ? Loader2 : Cloud}
+                        onClick={handleInitializeGoogle}
+                        disabled={googleInitializing}
+                      >
+                        {googleInitializing ? 'Connecting...' : 'Connect'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Connected Status */}
+                      <div className="flex items-center justify-between p-4 bg-green-50 rounded-lg border border-green-200">
+                        <div className="flex items-center space-x-3">
+                          <CheckCircle className="w-5 h-5 text-green-600" />
+                          <span className="font-medium text-green-800">Connected to Google Drive</span>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={LogOut}
+                          onClick={handleGoogleSignOut}
+                        >
+                          Disconnect
+                        </Button>
+                      </div>
+
+                      {/* Backup to Drive */}
+                      <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <div className="flex items-center space-x-4">
+                          <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
+                            <Upload className="w-6 h-6 text-blue-600" />
+                          </div>
+                          <div>
+                            <h4 className="font-medium text-slate-900 dark:text-white">Backup to Drive</h4>
+                            <p className="text-sm text-slate-600 dark:text-slate-300">Upload current data to Google Drive</p>
+                          </div>
+                        </div>
+                        <Button
+                          variant="primary"
+                          icon={backupInProgress ? Loader2 : Upload}
+                          onClick={handleDriveBackup}
+                          disabled={backupInProgress}
+                        >
+                          {backupInProgress ? 'Uploading...' : 'Backup Now'}
+                        </Button>
+                      </div>
+
+                      {/* Drive Backups List */}
+                      <div className="border border-slate-200 dark:border-slate-700 rounded-lg">
+                        <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-700">
+                          <h4 className="font-medium text-slate-900 dark:text-white">Cloud Backups</h4>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            icon={RefreshCw}
+                            onClick={loadDriveBackups}
+                            disabled={loadingDriveBackups}
+                          >
+                            Refresh
+                          </Button>
+                        </div>
+                        <div className="max-h-64 overflow-y-auto">
+                          {loadingDriveBackups ? (
+                            <div className="p-8 text-center">
+                              <Loader2 className="w-6 h-6 text-slate-400 animate-spin mx-auto" />
+                              <p className="text-sm text-slate-500 mt-2">Loading backups...</p>
+                            </div>
+                          ) : driveBackups.length === 0 ? (
+                            <div className="p-8 text-center">
+                              <Cloud className="w-8 h-8 text-slate-300 mx-auto" />
+                              <p className="text-sm text-slate-500 mt-2">No backups found</p>
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-slate-100">
+                              {driveBackups.map((backup) => (
+                                <div
+                                  key={backup.id}
+                                  className="flex items-center justify-between p-4 hover:bg-slate-50 dark:bg-slate-800"
+                                >
+                                  <div>
+                                    <p className="font-medium text-slate-900 dark:text-white">{backup.name}</p>
+                                    <p className="text-sm text-slate-500">
+                                      {formatDate(backup.createdTime)} • {formatBytes(parseInt(backup.size || 0))}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center space-x-2">
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      icon={Download}
+                                      onClick={() => {
+                                        setSelectedBackup(backup);
+                                        setShowRestoreConfirm(true);
+                                      }}
+                                    >
+                                      Restore
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      icon={Trash2}
+                                      onClick={() => {
+                                        setBackupToDelete(backup);
+                                        setShowDeleteConfirm(true);
+                                      }}
+                                      className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </Card>
+
+              {/* Backup Info Card */}
+              <Card title="Database Information" subtitle="Current database statistics">
+                <div className="space-y-4">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={RefreshCw}
+                    onClick={loadBackupStats}
+                  >
+                    Load Statistics
+                  </Button>
+
+                  {backupStats && (
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-4">
+                      <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <p className="text-sm text-slate-600 dark:text-slate-300">Total Records</p>
+                        <p className="text-2xl font-bold text-slate-900 dark:text-white">{backupStats.totalRecords.toLocaleString()}</p>
+                      </div>
+                      <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <p className="text-sm text-slate-600 dark:text-slate-300">Tables</p>
+                        <p className="text-2xl font-bold text-slate-900 dark:text-white">{Object.keys(backupStats.tableStats).length}</p>
+                      </div>
+                      <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <p className="text-sm text-slate-600 dark:text-slate-300">Estimated Size</p>
+                        <p className="text-2xl font-bold text-slate-900 dark:text-white">{formatBytes(backupStats.estimatedSize)}</p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {activeTab === 'notifications' && (
+            <Card title="Notification Preferences" subtitle="Manage your alert settings">
+              <div className="space-y-6">
+                {/* Browser Permission */}
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-3">Browser Notifications</h3>
+                  <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-sm font-medium text-slate-900 dark:text-white">
+                          Permission Status: <span className={`font-semibold ${notificationPermission === 'granted' ? 'text-green-600' : 'text-red-600'}`}>
+                            {notificationPermission.charAt(0).toUpperCase() + notificationPermission.slice(1)}
+                          </span>
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                          {notificationPermission === 'granted' ? 'You will receive browser notifications' : 'Click to enable browser notifications'}
+                        </p>
+                      </div>
+                      {notificationPermission !== 'granted' && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={async () => {
+                            const granted = await requestNotificationPermission();
+                            setNotificationPermission(granted ? 'granted' : 'denied');
+                            if (granted) {
+                              toast.success('Notifications enabled successfully');
+                            }
+                          }}
+                        >
+                          Enable
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Master Toggle */}
+                <div className="flex items-center justify-between py-3 border-b border-slate-200 dark:border-slate-700">
+                  <div>
+                    <p className="font-medium text-slate-900 dark:text-white">Enable All Notifications</p>
+                    <p className="text-sm text-slate-600 dark:text-slate-400">Master switch for all notification types</p>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="sr-only peer"
+                      checked={notificationSettings.enabled}
+                      onChange={(e) => {
+                        const newSettings = { ...notificationSettings, enabled: e.target.checked };
+                        setNotificationSettings(newSettings);
+                        updateNotificationSettings(newSettings);
+                        toast.success(e.target.checked ? 'Notifications enabled' : 'Notifications disabled');
+                      }}
+                    />
+                    <div className="w-11 h-6 bg-slate-300 dark:bg-slate-600 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-blue-600"></div>
+                  </label>
+                </div>
+
+                {/* Stock Alerts */}
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Stock Alerts</h3>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="sr-only peer"
+                        checked={notificationSettings.stockAlerts.enabled}
+                        onChange={(e) => {
+                          const newSettings = {
+                            ...notificationSettings,
+                            stockAlerts: { ...notificationSettings.stockAlerts, enabled: e.target.checked }
+                          };
+                          setNotificationSettings(newSettings);
+                          updateNotificationSettings(newSettings);
+                        }}
+                      />
+                      <div className="w-11 h-6 bg-slate-300 dark:bg-slate-600 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-blue-600"></div>
+                    </label>
+                  </div>
+                  <div className="ml-4 space-y-3">
+                    <div>
+                      <label className="text-sm text-slate-700 dark:text-slate-300">
+                        Critical Threshold (% of reorder level)
+                      </label>
+                      <Input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={notificationSettings.stockAlerts.criticalThreshold}
+                        onChange={(e) => {
+                          const newSettings = {
+                            ...notificationSettings,
+                            stockAlerts: { ...notificationSettings.stockAlerts, criticalThreshold: parseInt(e.target.value) }
+                          };
+                          setNotificationSettings(newSettings);
+                          updateNotificationSettings(newSettings);
+                        }}
+                      />
+                      <p className="text-xs text-slate-500 mt-1">Alert when stock falls below this % of reorder level</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Expiry Alerts */}
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Expiry Alerts</h3>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="sr-only peer"
+                        checked={notificationSettings.expiryAlerts.enabled}
+                        onChange={(e) => {
+                          const newSettings = {
+                            ...notificationSettings,
+                            expiryAlerts: { ...notificationSettings.expiryAlerts, enabled: e.target.checked }
+                          };
+                          setNotificationSettings(newSettings);
+                          updateNotificationSettings(newSettings);
+                        }}
+                      />
+                      <div className="w-11 h-6 bg-slate-300 dark:bg-slate-600 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-blue-600"></div>
+                    </label>
+                  </div>
+                  <div className="ml-4 space-y-3">
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="text-sm text-slate-700 dark:text-slate-300">Warning (days)</label>
+                        <Input
+                          type="number"
+                          min="1"
+                          value={notificationSettings.expiryAlerts.warningDays}
+                          onChange={(e) => {
+                            const newSettings = {
+                              ...notificationSettings,
+                              expiryAlerts: { ...notificationSettings.expiryAlerts, warningDays: parseInt(e.target.value) }
+                            };
+                            setNotificationSettings(newSettings);
+                            updateNotificationSettings(newSettings);
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-sm text-slate-700 dark:text-slate-300">Critical (days)</label>
+                        <Input
+                          type="number"
+                          min="1"
+                          value={notificationSettings.expiryAlerts.criticalDays}
+                          onChange={(e) => {
+                            const newSettings = {
+                              ...notificationSettings,
+                              expiryAlerts: { ...notificationSettings.expiryAlerts, criticalDays: parseInt(e.target.value) }
+                            };
+                            setNotificationSettings(newSettings);
+                            updateNotificationSettings(newSettings);
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-500">Alert before products expire</p>
+                  </div>
+                </div>
+
+                {/* Cash Session Alerts */}
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Cash Session Alerts</h3>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="sr-only peer"
+                        checked={notificationSettings.cashSessionAlerts.enabled}
+                        onChange={(e) => {
+                          const newSettings = {
+                            ...notificationSettings,
+                            cashSessionAlerts: { ...notificationSettings.cashSessionAlerts, enabled: e.target.checked }
+                          };
+                          setNotificationSettings(newSettings);
+                          updateNotificationSettings(newSettings);
+                        }}
+                      />
+                      <div className="w-11 h-6 bg-slate-300 dark:bg-slate-600 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-blue-600"></div>
+                    </label>
+                  </div>
+                  <div className="ml-4 space-y-3">
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="text-sm text-slate-700 dark:text-slate-300">Long Session (hours)</label>
+                        <Input
+                          type="number"
+                          min="1"
+                          value={notificationSettings.cashSessionAlerts.longSessionHours}
+                          onChange={(e) => {
+                            const newSettings = {
+                              ...notificationSettings,
+                              cashSessionAlerts: { ...notificationSettings.cashSessionAlerts, longSessionHours: parseInt(e.target.value) }
+                            };
+                            setNotificationSettings(newSettings);
+                            updateNotificationSettings(newSettings);
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-sm text-slate-700 dark:text-slate-300">Critical (hours)</label>
+                        <Input
+                          type="number"
+                          min="1"
+                          value={notificationSettings.cashSessionAlerts.criticalSessionHours}
+                          onChange={(e) => {
+                            const newSettings = {
+                              ...notificationSettings,
+                              cashSessionAlerts: { ...notificationSettings.cashSessionAlerts, criticalSessionHours: parseInt(e.target.value) }
+                            };
+                            setNotificationSettings(newSettings);
+                            updateNotificationSettings(newSettings);
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-500">Alert when cash session is open too long</p>
+                  </div>
+                </div>
+
+                {/* Action Confirmations */}
+                <div className="flex items-center justify-between py-3 border-t border-slate-200 dark:border-slate-700">
+                  <div>
+                    <p className="font-medium text-slate-900 dark:text-white">Action Confirmations</p>
+                    <p className="text-sm text-slate-600 dark:text-slate-400">Show notifications for successful actions</p>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="sr-only peer"
+                      checked={notificationSettings.actionConfirmations.enabled}
+                      onChange={(e) => {
+                        const newSettings = {
+                          ...notificationSettings,
+                          actionConfirmations: { ...notificationSettings.actionConfirmations, enabled: e.target.checked }
+                        };
+                        setNotificationSettings(newSettings);
+                        updateNotificationSettings(newSettings);
+                      }}
+                    />
+                    <div className="w-11 h-6 bg-slate-300 dark:bg-slate-600 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-blue-600"></div>
+                  </label>
+                </div>
+
+                <Alert
+                  type="info"
+                  message="Notification checks run automatically every hour. You can also manually trigger checks from the notification icon in the header."
+                />
+              </div>
+            </Card>
+          )}
+        </div>
+      </div>
+
+      {/* Restore Confirmation Modal */}
+      <Modal
+        isOpen={showRestoreConfirm}
+        onClose={() => {
+          setShowRestoreConfirm(false);
+          setSelectedBackup(null);
+        }}
+        title="Confirm Restore"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start space-x-3">
+            <div className="w-10 h-10 bg-amber-100 rounded-full flex items-center justify-center flex-shrink-0">
+              <AlertCircle className="w-5 h-5 text-amber-600" />
+            </div>
+            <div>
+              <p className="text-slate-700 dark:text-slate-300">
+                Are you sure you want to restore from this backup?
+              </p>
+              {selectedBackup && (
+                <p className="text-sm text-slate-500 mt-1">
+                  {selectedBackup.name} ({formatDate(selectedBackup.createdTime)})
+                </p>
+              )}
+              <p className="text-sm text-red-600 mt-2">
+                This will replace all current data and cannot be undone.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end space-x-3">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowRestoreConfirm(false);
+                setSelectedBackup(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleDriveRestore}
+              disabled={restoreInProgress}
+            >
+              {restoreInProgress ? 'Restoring...' : 'Restore'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        isOpen={showDeleteConfirm}
+        onClose={() => {
+          setShowDeleteConfirm(false);
+          setBackupToDelete(null);
+        }}
+        title="Delete Backup"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start space-x-3">
+            <div className="w-10 h-10 bg-red-100 rounded-full flex items-center justify-center flex-shrink-0">
+              <Trash2 className="w-5 h-5 text-red-600" />
+            </div>
+            <div>
+              <p className="text-slate-700 dark:text-slate-300">
+                Are you sure you want to delete this backup?
+              </p>
+              {backupToDelete && (
+                <p className="text-sm text-slate-500 mt-1">
+                  {backupToDelete.name}
+                </p>
+              )}
+              <p className="text-sm text-red-600 mt-2">
+                This action cannot be undone.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end space-x-3">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowDeleteConfirm(false);
+                setBackupToDelete(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleDeleteDriveBackup}
+            >
+              Delete
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Deactivate License Modal */}
+      <Modal
+        isOpen={showDeactivateConfirm}
+        onClose={() => setShowDeactivateConfirm(false)}
+        title="Deactivate License"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start space-x-3">
+            <div className="w-10 h-10 bg-amber-100 rounded-full flex items-center justify-center flex-shrink-0">
+              <AlertCircle className="w-5 h-5 text-amber-600" />
+            </div>
+            <div>
+              <p className="text-slate-700 dark:text-slate-300">
+                Are you sure you want to deactivate your license?
+              </p>
+              <p className="text-sm text-slate-500 mt-1">
+                Your account will revert to the Basic (free) tier and you'll lose access to premium features.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end space-x-3">
+            <Button
+              variant="secondary"
+              onClick={() => setShowDeactivateConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleDeactivateLicense}
+            >
+              Deactivate
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Demo Keys Modal */}
+      <Modal
+        isOpen={showDemoKeys}
+        onClose={() => {
+          setShowDemoKeys(false);
+          setDemoKeys(null);
+        }}
+        title="Demo License Keys"
+        size="md"
+      >
+        <div className="space-y-4">
+          <Alert
+            type="info"
+            message="These are demo license keys for testing purposes. In production, keys would be purchased or generated by an admin."
+          />
+          {demoKeys && (
+            <div className="space-y-3">
+              {Object.entries(demoKeys).map(([tier, key]) => {
+                const TierIcon = getTierIcon(tier);
+                return (
+                  <div
+                    key={tier}
+                    className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800 rounded-lg"
+                  >
+                    <div className="flex items-center space-x-3">
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${getTierColor(tier)}`}>
+                        <TierIcon className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-white capitalize">{tier}</p>
+                        <p className="font-mono text-sm text-slate-600 dark:text-slate-300">{key}</p>
+                      </div>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        navigator.clipboard.writeText(key);
+                        toast.success('License key copied!');
+                      }}
+                    >
+                      Copy
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowDemoKeys(false);
+                setDemoKeys(null);
+              }}
+            >
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};
