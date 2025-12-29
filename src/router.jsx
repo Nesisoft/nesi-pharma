@@ -23,6 +23,7 @@ import { TermsOfService } from './pages/TermsOfService';
 import { PrivacyPolicy } from './pages/PrivacyPolicy';
 import { PurchaseOrders } from './pages/PurchaseOrders';
 import { GoodsReceiving } from './pages/GoodsReceiving';
+import { SupplierInvoices } from './pages/SupplierInvoices';
 
 // Protected Route wrapper
 const ProtectedRoute = ({ children }) => {
@@ -133,6 +134,14 @@ export const router = createBrowserRouter([
     element: (
       <ProtectedRoute>
         <GoodsReceiving />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/supplier-invoices',
+    element: (
+      <ProtectedRoute>
+        <SupplierInvoices />
       </ProtectedRoute>
     ),
   },

@@ -20,6 +20,8 @@ export const ENTITY_TYPES = {
   CASH_SESSION: 'cash_session',
   PURCHASE_ORDER: 'purchase_order',
   GOODS_RECEIPT: 'goods_receipt',
+  SUPPLIER_INVOICE: 'supplier_invoice',
+  SUPPLIER_PAYMENT: 'supplier_payment',
 };
 
 // Action types
@@ -37,6 +39,9 @@ export const ACTION_TYPES = {
   APPROVE: 'approve',
   RECEIVE: 'receive',
   CLOSE: 'close',
+  PAY: 'pay',
+  POST: 'post',
+  VOID: 'void',
 };
 
 export const ACTION_LABELS = {
@@ -53,6 +58,9 @@ export const ACTION_LABELS = {
   [ACTION_TYPES.APPROVE]: 'Approved',
   [ACTION_TYPES.RECEIVE]: 'Received',
   [ACTION_TYPES.CLOSE]: 'Closed',
+  [ACTION_TYPES.PAY]: 'Paid',
+  [ACTION_TYPES.POST]: 'Posted',
+  [ACTION_TYPES.VOID]: 'Voided',
 };
 
 export const ENTITY_LABELS = {
@@ -69,6 +77,8 @@ export const ENTITY_LABELS = {
   [ENTITY_TYPES.CASH_SESSION]: 'Cash Session',
   [ENTITY_TYPES.PURCHASE_ORDER]: 'Purchase Order',
   [ENTITY_TYPES.GOODS_RECEIPT]: 'Goods Receipt',
+  [ENTITY_TYPES.SUPPLIER_INVOICE]: 'Supplier Invoice',
+  [ENTITY_TYPES.SUPPLIER_PAYMENT]: 'Supplier Payment',
 };
 
 // Log an audit event

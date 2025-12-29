@@ -18,6 +18,7 @@ import {
   ClipboardList,
   ShoppingBag,
   PackageCheck,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useFeature } from '@/hooks/useFeature';
@@ -35,7 +36,7 @@ export const Sidebar = ({ isOpen }) => {
   const { isEnabled: hasExpiryAlerts } = useFeature(FEATURES.MODULES.EXPIRY_ALERTS);
   const { isEnabled: hasLowStockAlerts } = useFeature(FEATURES.MODULES.LOW_STOCK_ALERTS);
   const { isEnabled: hasPurchaseOrders } = useFeature(FEATURES.MODULES.PURCHASE_ORDERS);
-  const { isEnabled: hasGoodsReceiving } = useFeature(FEATURES.MODULES.GOODS_RECEIVING);
+  const { isEnabled: hasSupplierInvoicing } = useFeature(FEATURES.MODULES.SUPPLIER_INVOICING);
 
   const menuItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/', alwaysShow: true },
@@ -43,9 +44,6 @@ export const Sidebar = ({ isOpen }) => {
     { id: 'sales', label: 'Sales History', icon: Receipt, path: '/sales', alwaysShow: true },
     { id: 'products', label: 'Products', icon: Package, path: '/products', alwaysShow: true },
     { id: 'inventory', label: 'Inventory', icon: FileText, path: '/inventory', alwaysShow: true },
-    { id: 'suppliers', label: 'Suppliers', icon: Truck, path: '/suppliers', alwaysShow: false, feature: hasSuppliers },
-    { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingBag, path: '/purchase-orders', alwaysShow: false, feature: hasPurchaseOrders },
-    { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: false, feature: hasGoodsReceiving },
     { id: 'customers', label: 'Customers', icon: Users, path: '/customers', alwaysShow: false, feature: hasCustomers },
     { id: 'prescriptions', label: 'Prescriptions', icon: Pill, path: '/prescriptions', alwaysShow: false, feature: hasPrescriptions },
     { id: 'reports', label: 'Reports', icon: BarChart3, path: '/reports', alwaysShow: true },
@@ -54,18 +52,48 @@ export const Sidebar = ({ isOpen }) => {
     { id: 'lowstock', label: 'Low Stock Alerts', icon: TrendingDown, path: '/low-stock-alerts', alwaysShow: false, feature: hasLowStockAlerts },
   ];
 
+  // Procurement section - grouped together for better organization
+  const procurementItems = [
+    { id: 'suppliers', label: 'Suppliers', icon: Truck, path: '/suppliers', alwaysShow: false, feature: hasSuppliers },
+    { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingBag, path: '/purchase-orders', alwaysShow: false, feature: hasPurchaseOrders },
+    { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: true }, // Always show - core inventory function
+    { id: 'supplier-invoices', label: 'Supplier Invoices', icon: FileSpreadsheet, path: '/supplier-invoices', alwaysShow: false, feature: hasSupplierInvoicing },
+  ];
+
   const otherItems = [
     { id: 'users', label: 'Users', icon: UsersRound, path: '/users', adminOnly: true },
     { id: 'audit', label: 'Audit Trail', icon: ClipboardList, path: '/audit-trail', adminOnly: true },
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
     { id: 'support', label: 'Support', icon: HelpCircle, path: '/support' },
   ];
-  
+
   const isActive = (path) => {
     if (path === '/') return location.pathname === '/';
     return location.pathname.startsWith(path);
   };
-  
+
+  const renderMenuItems = (items) => {
+    return items.filter(item => item.alwaysShow || item.feature).map((item) => {
+      const Icon = item.icon;
+      return (
+        <button
+          key={item.id}
+          onClick={() => navigate(item.path)}
+          className={`w-full flex items-center px-4 py-3 rounded-lg transition-all duration-200 ${
+            isActive(item.path)
+              ? 'bg-blue-600 text-white'
+              : 'text-slate-300 hover:bg-slate-800'
+          } ${isOpen ? '' : 'justify-center'}`}
+        >
+          <Icon className="w-5 h-5" />
+          {isOpen && <span className="ml-3">{item.label}</span>}
+        </button>
+      );
+    });
+  };
+
+  const visibleProcurementItems = procurementItems.filter(item => item.alwaysShow || item.feature);
+
   return (
     <div className={`bg-slate-900 text-white h-screen fixed left-0 top-0 transition-all duration-300 ${isOpen ? 'w-64' : 'w-20'} z-40 flex flex-col`}>
       <div className="p-6 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
@@ -82,25 +110,19 @@ export const Sidebar = ({ isOpen }) => {
           <p className={`text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3 ${isOpen ? '' : 'text-center'}`}>
             {isOpen ? 'Main Menu' : '•••'}
           </p>
-          {menuItems.filter(item => item.alwaysShow || item.feature).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                onClick={() => navigate(item.path)}
-                className={`w-full flex items-center px-4 py-3 rounded-lg transition-all duration-200 ${
-                  isActive(item.path)
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800'
-                } ${isOpen ? '' : 'justify-center'}`}
-              >
-                <Icon className="w-5 h-5" />
-                {isOpen && <span className="ml-3">{item.label}</span>}
-              </button>
-            );
-          })}
+          {renderMenuItems(menuItems)}
         </div>
-        
+
+        {/* Procurement Section */}
+        {visibleProcurementItems.length > 0 && (
+          <div className="mt-8 space-y-1">
+            <p className={`text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3 ${isOpen ? '' : 'text-center'}`}>
+              {isOpen ? 'Procurement' : '•••'}
+            </p>
+            {renderMenuItems(procurementItems)}
+          </div>
+        )}
+
         <div className="mt-8 space-y-1">
           <p className={`text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3 ${isOpen ? '' : 'text-center'}`}>
             {isOpen ? 'Others' : '•••'}
