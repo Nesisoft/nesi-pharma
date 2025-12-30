@@ -24,3 +24,9 @@ dist-ssr
 *.sw?
 
 .env
+
+# SQLite database files (regenerate from schema.sql)
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
