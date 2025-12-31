@@ -271,9 +271,28 @@ export const removePrescriptionItem = async (itemId) => {
   }
 };
 
-// Dispense prescription items
-export const dispensePrescription = async (prescriptionId, branchId, itemsToDispense) => {
+// Generate dispense sale number
+const generateDispenseSaleNumber = () => {
+  const date = new Date();
+  const year = date.getFullYear().toString().slice(-2);
+  const month = (date.getMonth() + 1).toString().padStart(2, '0');
+  const day = date.getDate().toString().padStart(2, '0');
+  const random = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
+  return `RX-DISP-${year}${month}${day}-${random}`;
+};
+
+// Dispense prescription items and create linked sale
+export const dispensePrescription = async (prescriptionId, branchId, itemsToDispense, userId = null) => {
   try {
+    // Get prescription details for sale creation
+    const prescription = await db.prescriptions.get(prescriptionId);
+    if (!prescription) {
+      throw new Error('Prescription not found');
+    }
+
+    const saleItems = [];
+    let subtotal = 0;
+
     for (const dispenseItem of itemsToDispense) {
       const item = await db.prescription_items.get(dispenseItem.item_id);
       if (!item) continue;
@@ -288,23 +307,101 @@ export const dispensePrescription = async (prescriptionId, branchId, itemsToDisp
         updated_at: now(),
       });
 
-      // Update inventory
+      // Get product details for sale item
+      const product = await db.products.get(item.product_id);
+
+      // Get inventory for price and batch info
       const inventory = await db.inventory
         .where({ branch_id: branchId, product_id: item.product_id })
         .first();
 
       if (inventory) {
+        // Update inventory stock
         await db.inventory.update(inventory.id, {
           quantity_in_stock: Math.max(0, inventory.quantity_in_stock - dispenseItem.quantity),
           updated_at: now(),
         });
+
+        // Prepare sale item data
+        const unitPrice = inventory.selling_price || product?.selling_price || 0;
+        const costPrice = inventory.cost_price || product?.cost_price || 0;
+        const itemSubtotal = dispenseItem.quantity * unitPrice;
+        subtotal += itemSubtotal;
+
+        saleItems.push({
+          product_id: item.product_id,
+          product_name: product?.name || 'Unknown Product',
+          batch_number: inventory.batch_number || null,
+          expiry_date: inventory.expiry_date || null,
+          quantity: dispenseItem.quantity,
+          cost_price: costPrice,
+          unit_price: unitPrice,
+          subtotal: itemSubtotal,
+        });
       }
+    }
+
+    // Create sale record linked to prescription if items were dispensed
+    let saleId = null;
+    if (saleItems.length > 0) {
+      saleId = generateId();
+      const saleNumber = generateDispenseSaleNumber();
+
+      // Create the sale linked to prescription
+      await db.sales.add({
+        id: saleId,
+        branch_id: branchId,
+        sale_number: saleNumber,
+        sale_date: now(),
+        subtotal: subtotal,
+        discount_amount: 0,
+        tax_amount: 0,
+        total_amount: subtotal,
+        payment_method: 'prescription',
+        is_mixed_payment: false,
+        amount_tendered: subtotal,
+        change_amount: 0,
+        status: 'completed',
+        prescription_id: prescriptionId,
+        customer_id: prescription.customer_id || null,
+        notes: `Dispensed from prescription ${prescription.prescription_number}`,
+        created_at: now(),
+        updated_at: now(),
+        created_by: userId,
+      });
+
+      // Create sale items
+      for (const item of saleItems) {
+        await db.sale_items.add({
+          id: generateId(),
+          sale_id: saleId,
+          product_id: item.product_id,
+          batch_number: item.batch_number,
+          expiry_date: item.expiry_date,
+          quantity: item.quantity,
+          cost_price: item.cost_price,
+          unit_price: item.unit_price,
+          discount_amount: 0,
+          subtotal: item.subtotal,
+          created_at: now(),
+        });
+      }
+
+      // Update prescription with sale reference
+      await db.prescriptions.update(prescriptionId, {
+        sale_id: saleId,
+        updated_at: now(),
+      });
     }
 
     // Update prescription status
     await updatePrescriptionStatus(prescriptionId);
 
-    return await getPrescription(prescriptionId);
+    const result = await getPrescription(prescriptionId);
+    return {
+      ...result,
+      sale_id: saleId,
+    };
   } catch (error) {
     console.error('Error dispensing prescription:', error);
     throw error;
@@ -416,6 +513,46 @@ export const getPrescriptionStats = async (organizationId, branchId) => {
   }
 };
 
+// Get sales linked to a prescription
+export const getPrescriptionSales = async (prescriptionId) => {
+  try {
+    const sales = await db.sales
+      .where('prescription_id')
+      .equals(prescriptionId)
+      .toArray();
+
+    // Enrich with sale items
+    const enriched = await Promise.all(
+      sales.map(async (sale) => {
+        const items = await db.sale_items
+          .where('sale_id')
+          .equals(sale.id)
+          .toArray();
+
+        const enrichedItems = await Promise.all(
+          items.map(async (item) => {
+            const product = await db.products.get(item.product_id);
+            return {
+              ...item,
+              product_name: product?.name || 'Unknown Product',
+            };
+          })
+        );
+
+        return {
+          ...sale,
+          items: enrichedItems,
+        };
+      })
+    );
+
+    return enriched;
+  } catch (error) {
+    console.error('Error getting prescription sales:', error);
+    throw error;
+  }
+};
+
 export default {
   getPrescriptions,
   getPrescription,
@@ -427,4 +564,5 @@ export default {
   dispensePrescription,
   cancelPrescription,
   getPrescriptionStats,
+  getPrescriptionSales,
 };

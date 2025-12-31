@@ -441,6 +441,151 @@ export const countActiveSuppliers = async (organizationId) => {
   }
 };
 
+// Get supplier performance metrics
+export const getSupplierPerformance = async (supplierId, branchId) => {
+  try {
+    // Get all goods receipts for this supplier
+    const receipts = await db.goods_receipts
+      .filter(gr => gr.supplier_id === supplierId && (!branchId || gr.branch_id === branchId))
+      .toArray();
+
+    // Get all purchase orders for this supplier
+    const orders = await db.purchase_orders
+      .filter(po => po.supplier_id === supplierId && (!branchId || po.branch_id === branchId))
+      .toArray();
+
+    // Calculate metrics
+    const totalOrders = orders.length;
+    const completedOrders = orders.filter(po => po.status === 'received' || po.status === 'closed').length;
+    const cancelledOrders = orders.filter(po => po.status === 'cancelled').length;
+    const pendingOrders = orders.filter(po => ['draft', 'approved', 'sent', 'partial'].includes(po.status)).length;
+
+    // Calculate order completion rate
+    const completionRate = totalOrders > 0 ? (completedOrders / totalOrders * 100).toFixed(1) : 0;
+
+    // Calculate average delivery time (days between PO approval and GRN posting)
+    let totalDeliveryDays = 0;
+    let deliveryCount = 0;
+    for (const order of orders.filter(po => po.status === 'received' || po.status === 'closed')) {
+      const relatedReceipts = receipts.filter(gr => gr.purchase_order_id === order.id && gr.status === 'posted');
+      if (relatedReceipts.length > 0 && order.approved_at) {
+        const firstReceipt = relatedReceipts.sort((a, b) => new Date(a.posted_at) - new Date(b.posted_at))[0];
+        if (firstReceipt.posted_at) {
+          const days = Math.ceil((new Date(firstReceipt.posted_at) - new Date(order.approved_at)) / (1000 * 60 * 60 * 24));
+          totalDeliveryDays += Math.max(0, days);
+          deliveryCount++;
+        }
+      }
+    }
+    const avgDeliveryDays = deliveryCount > 0 ? (totalDeliveryDays / deliveryCount).toFixed(1) : 'N/A';
+
+    // Get total value of goods received
+    const receiptItems = await db.goods_receipt_items
+      .filter(item => receipts.some(r => r.id === item.goods_receipt_id))
+      .toArray();
+    const totalGoodsValue = receiptItems.reduce((sum, item) => sum + ((item.unit_cost || 0) * (item.quantity_received || 0)), 0);
+
+    // Calculate total orders value
+    const orderItems = await db.purchase_order_items
+      .filter(item => orders.some(o => o.id === item.purchase_order_id))
+      .toArray();
+    const totalOrdersValue = orderItems.reduce((sum, item) => sum + ((item.unit_cost || 0) * (item.quantity || 0)), 0);
+
+    // Get recent activity (last 30 days)
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const recentOrders = orders.filter(po => new Date(po.created_at) >= thirtyDaysAgo).length;
+    const recentReceipts = receipts.filter(gr => new Date(gr.created_at) >= thirtyDaysAgo).length;
+
+    return {
+      totalOrders,
+      completedOrders,
+      cancelledOrders,
+      pendingOrders,
+      completionRate: parseFloat(completionRate),
+      avgDeliveryDays,
+      totalGoodsValue,
+      totalOrdersValue,
+      recentOrders,
+      recentReceipts,
+      totalReceipts: receipts.length,
+    };
+  } catch (error) {
+    console.error('Error getting supplier performance:', error);
+    throw error;
+  }
+};
+
+// Get purchase order history for a supplier
+export const getSupplierPurchaseOrders = async (supplierId, branchId, limit = 20) => {
+  try {
+    let orders = await db.purchase_orders
+      .filter(po => po.supplier_id === supplierId && (!branchId || po.branch_id === branchId))
+      .reverse()
+      .sortBy('created_at');
+
+    orders = orders.slice(0, limit);
+
+    // Enrich with item counts and totals
+    const enrichedOrders = await Promise.all(
+      orders.map(async (order) => {
+        const items = await db.purchase_order_items
+          .where('purchase_order_id')
+          .equals(order.id)
+          .toArray();
+
+        const totalValue = items.reduce((sum, item) => sum + ((item.unit_cost || 0) * (item.quantity || 0)), 0);
+
+        return {
+          ...order,
+          itemCount: items.length,
+          totalValue,
+        };
+      })
+    );
+
+    return enrichedOrders;
+  } catch (error) {
+    console.error('Error getting supplier purchase orders:', error);
+    throw error;
+  }
+};
+
+// Get goods receiving history for a supplier
+export const getSupplierGoodsReceipts = async (supplierId, branchId, limit = 20) => {
+  try {
+    let receipts = await db.goods_receipts
+      .filter(gr => gr.supplier_id === supplierId && (!branchId || gr.branch_id === branchId))
+      .reverse()
+      .sortBy('created_at');
+
+    receipts = receipts.slice(0, limit);
+
+    // Enrich with item counts and totals
+    const enrichedReceipts = await Promise.all(
+      receipts.map(async (receipt) => {
+        const items = await db.goods_receipt_items
+          .where('goods_receipt_id')
+          .equals(receipt.id)
+          .toArray();
+
+        const totalValue = items.reduce((sum, item) => sum + ((item.unit_cost || 0) * (item.quantity_received || 0)), 0);
+
+        return {
+          ...receipt,
+          itemCount: items.length,
+          totalValue,
+        };
+      })
+    );
+
+    return enrichedReceipts;
+  } catch (error) {
+    console.error('Error getting supplier goods receipts:', error);
+    throw error;
+  }
+};
+
 export default {
   getSuppliers,
   getSupplier,
@@ -453,4 +598,7 @@ export default {
   getSupplierStats,
   searchSuppliers,
   countActiveSuppliers,
+  getSupplierPerformance,
+  getSupplierPurchaseOrders,
+  getSupplierGoodsReceipts,
 };

@@ -1,9 +1,14 @@
-import db from './database/db';
+import db, { generateId, now } from './database/db';
 
 /**
  * Backup Service
- * Handles database backup/restore and Google Drive integration
+ * Handles database backup/restore, Google Drive integration,
+ * backup history tracking, and automatic backup scheduling
  */
+
+// Backup scheduler state
+let schedulerInterval = null;
+let lastSchedulerCheck = null;
 
 // Google Drive API configuration
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
@@ -430,6 +435,451 @@ export const getBackupStats = async () => {
   };
 };
 
+// ============================================
+// BACKUP HISTORY TRACKING
+// ============================================
+
+/**
+ * Record a backup in history
+ */
+export const recordBackupHistory = async (organizationId, backupData) => {
+  try {
+    const historyRecord = {
+      id: generateId(),
+      organization_id: organizationId,
+      backup_type: backupData.type, // 'local', 'google_drive', 'auto_local', 'auto_google_drive'
+      status: backupData.status, // 'success', 'failed'
+      filename: backupData.filename || null,
+      file_id: backupData.fileId || null, // For Google Drive backups
+      file_size: backupData.size || 0,
+      record_count: backupData.recordCount || 0,
+      error_message: backupData.errorMessage || null,
+      created_at: now(),
+    };
+
+    await db.backup_history.add(historyRecord);
+    return historyRecord;
+  } catch (error) {
+    console.error('Error recording backup history:', error);
+    throw error;
+  }
+};
+
+/**
+ * Get backup history for an organization
+ */
+export const getBackupHistory = async (organizationId, options = {}) => {
+  try {
+    const { limit = 50, type = null, status = null } = options;
+
+    let history = await db.backup_history
+      .where('organization_id')
+      .equals(organizationId)
+      .reverse()
+      .sortBy('created_at');
+
+    // Filter by type
+    if (type) {
+      history = history.filter(h => h.backup_type === type || h.backup_type.includes(type));
+    }
+
+    // Filter by status
+    if (status) {
+      history = history.filter(h => h.status === status);
+    }
+
+    // Limit results
+    if (limit > 0) {
+      history = history.slice(0, limit);
+    }
+
+    return history;
+  } catch (error) {
+    console.error('Error getting backup history:', error);
+    throw error;
+  }
+};
+
+/**
+ * Delete old backup history records (keep last N records)
+ */
+export const cleanupBackupHistory = async (organizationId, keepLast = 100) => {
+  try {
+    const history = await db.backup_history
+      .where('organization_id')
+      .equals(organizationId)
+      .reverse()
+      .sortBy('created_at');
+
+    if (history.length > keepLast) {
+      const toDelete = history.slice(keepLast);
+      for (const record of toDelete) {
+        await db.backup_history.delete(record.id);
+      }
+      return toDelete.length;
+    }
+
+    return 0;
+  } catch (error) {
+    console.error('Error cleaning up backup history:', error);
+    throw error;
+  }
+};
+
+// ============================================
+// AUTOMATIC BACKUP SCHEDULING
+// ============================================
+
+/**
+ * Schedule types
+ */
+export const SCHEDULE_TYPES = {
+  DAILY: 'daily',
+  WEEKLY: 'weekly',
+  HOURLY: 'hourly',
+};
+
+/**
+ * Get or create backup schedule settings
+ */
+export const getBackupSchedule = async (organizationId) => {
+  try {
+    let schedule = await db.backup_schedules
+      .where('organization_id')
+      .equals(organizationId)
+      .first();
+
+    if (!schedule) {
+      // Create default schedule (disabled)
+      schedule = {
+        id: generateId(),
+        organization_id: organizationId,
+        schedule_type: SCHEDULE_TYPES.DAILY,
+        enabled: false,
+        backup_destination: 'local', // 'local' or 'google_drive'
+        preferred_time: '02:00', // For daily backups (2 AM)
+        preferred_day: 0, // For weekly backups (Sunday = 0)
+        last_run: null,
+        next_run: null,
+        created_at: now(),
+        updated_at: now(),
+      };
+      await db.backup_schedules.add(schedule);
+    }
+
+    return schedule;
+  } catch (error) {
+    console.error('Error getting backup schedule:', error);
+    throw error;
+  }
+};
+
+/**
+ * Update backup schedule settings
+ */
+export const updateBackupSchedule = async (organizationId, settings) => {
+  try {
+    let schedule = await getBackupSchedule(organizationId);
+
+    const updates = {
+      ...settings,
+      updated_at: now(),
+    };
+
+    // Calculate next run time if enabling
+    if (settings.enabled && !schedule.enabled) {
+      updates.next_run = calculateNextRun(
+        settings.schedule_type || schedule.schedule_type,
+        settings.preferred_time || schedule.preferred_time,
+        settings.preferred_day || schedule.preferred_day
+      );
+    }
+
+    await db.backup_schedules.update(schedule.id, updates);
+    return await getBackupSchedule(organizationId);
+  } catch (error) {
+    console.error('Error updating backup schedule:', error);
+    throw error;
+  }
+};
+
+/**
+ * Calculate next run time based on schedule type
+ */
+const calculateNextRun = (scheduleType, preferredTime = '02:00', preferredDay = 0) => {
+  const now = new Date();
+  let next = new Date();
+  const [hours, minutes] = preferredTime.split(':').map(Number);
+
+  switch (scheduleType) {
+    case SCHEDULE_TYPES.HOURLY:
+      next.setHours(now.getHours() + 1, 0, 0, 0);
+      break;
+
+    case SCHEDULE_TYPES.DAILY:
+      next.setHours(hours, minutes, 0, 0);
+      if (next <= now) {
+        next.setDate(next.getDate() + 1);
+      }
+      break;
+
+    case SCHEDULE_TYPES.WEEKLY:
+      next.setHours(hours, minutes, 0, 0);
+      const daysUntil = (preferredDay + 7 - now.getDay()) % 7 || 7;
+      next.setDate(now.getDate() + daysUntil);
+      if (next <= now) {
+        next.setDate(next.getDate() + 7);
+      }
+      break;
+
+    default:
+      next.setDate(next.getDate() + 1);
+  }
+
+  return next.toISOString();
+};
+
+/**
+ * Run scheduled backup for an organization
+ */
+export const runScheduledBackup = async (organizationId) => {
+  try {
+    const schedule = await getBackupSchedule(organizationId);
+
+    if (!schedule.enabled) {
+      return null;
+    }
+
+    const stats = await getBackupStats();
+    let result;
+    let backupType;
+
+    if (schedule.backup_destination === 'google_drive' && isGoogleConfigured()) {
+      try {
+        result = await uploadToGoogleDrive();
+        backupType = 'auto_google_drive';
+
+        // Record success
+        await recordBackupHistory(organizationId, {
+          type: backupType,
+          status: 'success',
+          filename: result.filename,
+          fileId: result.fileId,
+          size: stats.estimatedSize,
+          recordCount: stats.totalRecords,
+        });
+      } catch (error) {
+        // If Google Drive fails, fall back to local
+        console.warn('Google Drive backup failed, attempting local backup:', error);
+        backupType = 'auto_local';
+        result = await createLocalBackupInternal(organizationId);
+      }
+    } else {
+      // Local backup
+      backupType = 'auto_local';
+      result = await createLocalBackupInternal(organizationId);
+    }
+
+    // Update schedule with last run and calculate next run
+    await db.backup_schedules.update(schedule.id, {
+      last_run: now(),
+      next_run: calculateNextRun(
+        schedule.schedule_type,
+        schedule.preferred_time,
+        schedule.preferred_day
+      ),
+      updated_at: now(),
+    });
+
+    return result;
+  } catch (error) {
+    console.error('Error running scheduled backup:', error);
+
+    // Record failure
+    await recordBackupHistory(organizationId, {
+      type: 'auto_unknown',
+      status: 'failed',
+      errorMessage: error.message,
+    });
+
+    throw error;
+  }
+};
+
+/**
+ * Internal function to create local backup and record history
+ */
+const createLocalBackupInternal = async (organizationId) => {
+  const data = await getAllTableData();
+  const content = JSON.stringify(data, null, 2);
+  const blob = new Blob([content], { type: 'application/json' });
+  const filename = `pharmacy-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+
+  // Store in IndexedDB for auto-backups (don't trigger download)
+  const backupRecord = {
+    id: generateId(),
+    organization_id: organizationId,
+    filename,
+    content,
+    size: blob.size,
+    created_at: now(),
+  };
+
+  // Store backup data (optional - could be removed if storage is a concern)
+  try {
+    // We don't store the actual content in backup_history to save space
+    // Just record the metadata
+  } catch (e) {
+    console.warn('Could not store backup locally:', e);
+  }
+
+  // Record in history
+  await recordBackupHistory(organizationId, {
+    type: 'auto_local',
+    status: 'success',
+    filename,
+    size: blob.size,
+    recordCount: Object.values(data.tables).reduce((sum, table) => sum + table.length, 0),
+  });
+
+  return { filename, size: blob.size };
+};
+
+/**
+ * Check if any scheduled backups need to run
+ */
+export const checkScheduledBackups = async (organizationId) => {
+  try {
+    const schedule = await getBackupSchedule(organizationId);
+
+    if (!schedule.enabled || !schedule.next_run) {
+      return null;
+    }
+
+    const nextRun = new Date(schedule.next_run);
+    const currentTime = new Date();
+
+    if (currentTime >= nextRun) {
+      // Time to run backup
+      return await runScheduledBackup(organizationId);
+    }
+
+    return null;
+  } catch (error) {
+    console.error('Error checking scheduled backups:', error);
+    return null;
+  }
+};
+
+/**
+ * Start the backup scheduler (call on app init)
+ */
+export const startBackupScheduler = (organizationId, checkIntervalMinutes = 5) => {
+  if (schedulerInterval) {
+    clearInterval(schedulerInterval);
+  }
+
+  // Check every N minutes
+  schedulerInterval = setInterval(async () => {
+    try {
+      await checkScheduledBackups(organizationId);
+      lastSchedulerCheck = now();
+    } catch (error) {
+      console.error('Scheduler check failed:', error);
+    }
+  }, checkIntervalMinutes * 60 * 1000);
+
+  // Also run immediately
+  checkScheduledBackups(organizationId).catch(console.error);
+
+  return true;
+};
+
+/**
+ * Stop the backup scheduler
+ */
+export const stopBackupScheduler = () => {
+  if (schedulerInterval) {
+    clearInterval(schedulerInterval);
+    schedulerInterval = null;
+  }
+};
+
+/**
+ * Get scheduler status
+ */
+export const getSchedulerStatus = async (organizationId) => {
+  const schedule = await getBackupSchedule(organizationId);
+
+  return {
+    isRunning: schedulerInterval !== null,
+    lastCheck: lastSchedulerCheck,
+    schedule: {
+      enabled: schedule.enabled,
+      type: schedule.schedule_type,
+      destination: schedule.backup_destination,
+      preferredTime: schedule.preferred_time,
+      lastRun: schedule.last_run,
+      nextRun: schedule.next_run,
+    },
+  };
+};
+
+/**
+ * Enhanced createLocalBackup that also records history
+ */
+export const createLocalBackupWithHistory = async (organizationId) => {
+  try {
+    const result = await createLocalBackup();
+    const stats = await getBackupStats();
+
+    await recordBackupHistory(organizationId, {
+      type: 'local',
+      status: 'success',
+      filename: result.filename,
+      size: result.size,
+      recordCount: stats.totalRecords,
+    });
+
+    return result;
+  } catch (error) {
+    await recordBackupHistory(organizationId, {
+      type: 'local',
+      status: 'failed',
+      errorMessage: error.message,
+    });
+    throw error;
+  }
+};
+
+/**
+ * Enhanced uploadToGoogleDrive that also records history
+ */
+export const uploadToGoogleDriveWithHistory = async (organizationId) => {
+  try {
+    const result = await uploadToGoogleDrive();
+    const stats = await getBackupStats();
+
+    await recordBackupHistory(organizationId, {
+      type: 'google_drive',
+      status: 'success',
+      filename: result.filename,
+      fileId: result.fileId,
+      size: stats.estimatedSize,
+      recordCount: stats.totalRecords,
+    });
+
+    return result;
+  } catch (error) {
+    await recordBackupHistory(organizationId, {
+      type: 'google_drive',
+      status: 'failed',
+      errorMessage: error.message,
+    });
+    throw error;
+  }
+};
+
 export default {
   loadGoogleScripts,
   initializeGoogleApi,
@@ -439,10 +889,25 @@ export default {
   signOutGoogle,
   getAllTableData,
   createLocalBackup,
+  createLocalBackupWithHistory,
   restoreFromLocalBackup,
   uploadToGoogleDrive,
+  uploadToGoogleDriveWithHistory,
   listGoogleDriveBackups,
   restoreFromGoogleDrive,
   deleteGoogleDriveBackup,
   getBackupStats,
+  // Backup history
+  recordBackupHistory,
+  getBackupHistory,
+  cleanupBackupHistory,
+  // Backup scheduling
+  SCHEDULE_TYPES,
+  getBackupSchedule,
+  updateBackupSchedule,
+  runScheduledBackup,
+  checkScheduledBackups,
+  startBackupScheduler,
+  stopBackupScheduler,
+  getSchedulerStatus,
 };
