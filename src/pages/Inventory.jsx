@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
-import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan } from 'lucide-react';
+import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, ArrowRight, Clock, ChevronDown, ChevronUp } from 'lucide-react';
 import db, { generateId, now } from '@/services/database/db';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { processAdjustment, ADJUSTMENT_REASONS, ADJUSTMENT_REASON_LABELS, REASON_DIRECTION } from '@/services/stockAdjustment';
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { ValidationRules } from '@/utils/validation';
+import { getFEFORecommendations } from '@/services/reports';
 import toast from 'react-hot-toast';
 
 export const Inventory = () => {
@@ -119,13 +120,36 @@ export const Inventory = () => {
   });
   const [isProcessingAdjustment, setIsProcessingAdjustment] = useState(false);
 
+  // FEFO Recommendations state
+  const [fefoRecommendations, setFefoRecommendations] = useState([]);
+  const [showFefoSection, setShowFefoSection] = useState(true);
+  const [expandedFefoItems, setExpandedFefoItems] = useState({});
+
   useEffect(() => {
     if (branchId && organizationId) {
       loadInventory();
       loadProducts();
       loadSuppliers();
+      loadFefoRecommendations();
     }
   }, [branchId, organizationId]);
+
+  const loadFefoRecommendations = async () => {
+    if (!branchId) return;
+    try {
+      const recommendations = await getFEFORecommendations(branchId);
+      setFefoRecommendations(recommendations);
+    } catch (error) {
+      console.error('Error loading FEFO recommendations:', error);
+    }
+  };
+
+  const toggleFefoItem = (productId) => {
+    setExpandedFefoItems(prev => ({
+      ...prev,
+      [productId]: !prev[productId],
+    }));
+  };
 
   const loadInventory = async () => {
     if (!branchId) return;
@@ -432,6 +456,179 @@ export const Inventory = () => {
           title="Expiring Products"
           message={`${expiringCount} items will expire in the next 90 days.`}
         />
+      )}
+
+      {/* FEFO Recommendations Section */}
+      {fefoRecommendations.length > 0 && (
+        <Card className="mt-6">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-amber-100 dark:bg-amber-900/30 rounded-lg">
+                <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              </div>
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white">
+                  FEFO Recommendations
+                </h3>
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  First Expiry, First Out - Sell these batches first to minimize losses
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowFefoSection(!showFefoSection)}
+              icon={showFefoSection ? ChevronUp : ChevronDown}
+            >
+              {showFefoSection ? 'Hide' : 'Show'}
+            </Button>
+          </div>
+
+          {showFefoSection && (
+            <div className="space-y-3">
+              {fefoRecommendations.slice(0, 5).map((item) => (
+                <div
+                  key={item.productId}
+                  className={`border rounded-lg overflow-hidden ${
+                    item.urgency === 'high'
+                      ? 'border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800'
+                      : item.urgency === 'medium'
+                      ? 'border-amber-200 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-800'
+                      : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700'
+                  }`}
+                >
+                  <div
+                    className="p-4 cursor-pointer"
+                    onClick={() => toggleFefoItem(item.productId)}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2">
+                          <h4 className="font-medium text-slate-900 dark:text-white">
+                            {item.productName}
+                          </h4>
+                          <Badge
+                            variant={
+                              item.urgency === 'high' ? 'danger' :
+                              item.urgency === 'medium' ? 'warning' : 'default'
+                            }
+                            size="sm"
+                          >
+                            {item.urgency === 'high' ? 'Urgent' :
+                             item.urgency === 'medium' ? 'Soon' : 'Normal'}
+                          </Badge>
+                        </div>
+                        {item.genericName && (
+                          <p className="text-sm text-slate-500 dark:text-slate-400">
+                            {item.genericName}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-4">
+                        <div className="text-right">
+                          <p className="text-sm text-slate-500 dark:text-slate-400">Priority Batch</p>
+                          <p className="font-medium text-slate-900 dark:text-white">
+                            {item.priorityBatch.batchNumber}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-sm text-slate-500 dark:text-slate-400">Expires in</p>
+                          <p className={`font-bold ${
+                            item.priorityBatch.daysUntilExpiry <= 30
+                              ? 'text-red-600'
+                              : item.priorityBatch.daysUntilExpiry <= 90
+                              ? 'text-amber-600'
+                              : 'text-green-600'
+                          }`}>
+                            {item.priorityBatch.daysUntilExpiry} days
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-sm text-slate-500 dark:text-slate-400">Qty to sell</p>
+                          <p className="font-bold text-blue-600">
+                            {item.priorityBatch.quantity}
+                          </p>
+                        </div>
+                        {expandedFefoItems[item.productId] ? (
+                          <ChevronUp className="w-5 h-5 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="w-5 h-5 text-slate-400" />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Expanded Details */}
+                  {expandedFefoItems[item.productId] && (
+                    <div className="border-t border-slate-200 dark:border-slate-700 p-4 bg-white dark:bg-slate-900">
+                      <div className="flex items-center gap-2 mb-3">
+                        <ArrowRight className="w-4 h-4 text-green-600" />
+                        <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                          Recommended selling order ({item.totalBatches} batches, {item.totalStock} total units)
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {/* Priority Batch */}
+                        <div className="flex items-center gap-3 p-2 bg-green-50 dark:bg-green-900/20 rounded-lg border border-green-200 dark:border-green-800">
+                          <div className="flex items-center justify-center w-6 h-6 bg-green-600 text-white text-xs font-bold rounded-full">
+                            1
+                          </div>
+                          <div className="flex-1">
+                            <span className="font-medium text-slate-900 dark:text-white">
+                              {item.priorityBatch.batchNumber}
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400 mx-2">|</span>
+                            <span className="text-sm text-slate-600 dark:text-slate-400">
+                              {item.priorityBatch.quantity} units
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <Badge variant="success" size="sm">Sell First</Badge>
+                            <p className="text-xs text-slate-500 mt-1">
+                              Expires: {new Date(item.priorityBatch.expiryDate).toLocaleDateString()}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Other Batches */}
+                        {item.otherBatches.map((batch, idx) => (
+                          <div
+                            key={batch.batchNumber}
+                            className="flex items-center gap-3 p-2 bg-slate-100 dark:bg-slate-800 rounded-lg"
+                          >
+                            <div className="flex items-center justify-center w-6 h-6 bg-slate-400 text-white text-xs font-bold rounded-full">
+                              {idx + 2}
+                            </div>
+                            <div className="flex-1">
+                              <span className="font-medium text-slate-700 dark:text-slate-300">
+                                {batch.batchNumber}
+                              </span>
+                              <span className="text-slate-400 mx-2">|</span>
+                              <span className="text-sm text-slate-500 dark:text-slate-400">
+                                {batch.quantity} units
+                              </span>
+                            </div>
+                            <div className="text-right text-sm text-slate-500">
+                              Expires: {new Date(batch.expiryDate).toLocaleDateString()}
+                              <span className="ml-2">({batch.daysUntilExpiry} days)</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              {fefoRecommendations.length > 5 && (
+                <p className="text-sm text-center text-slate-500 dark:text-slate-400 pt-2">
+                  + {fefoRecommendations.length - 5} more products with multiple batches
+                </p>
+              )}
+            </div>
+          )}
+        </Card>
       )}
 
       <Card className="mt-6">
