@@ -442,6 +442,523 @@ export const getProfitMarginReport = async (branchId, period = 'month') => {
   }
 };
 
+// Sales by Category Report
+export const getSalesByCategoryReport = async (branchId, period = 'month') => {
+  try {
+    const { start, end } = getDateRange(period);
+
+    // Get sales in date range
+    const sales = await db.sales
+      .where('branch_id')
+      .equals(branchId)
+      .filter(sale => sale.sale_date >= start && sale.sale_date <= end && sale.status === 'completed')
+      .toArray();
+
+    const saleIds = sales.map(s => s.id);
+
+    // Get sale items
+    const saleItems = await db.sale_items
+      .filter(item => saleIds.includes(item.sale_id))
+      .toArray();
+
+    // Get all products and categories
+    const productIds = [...new Set(saleItems.map(item => item.product_id))];
+    const products = await db.products
+      .filter(p => productIds.includes(p.id))
+      .toArray();
+
+    const categories = await db.product_categories.toArray();
+    const categoryMap = categories.reduce((acc, c) => {
+      acc[c.id] = c.name;
+      return acc;
+    }, {});
+
+    const productMap = products.reduce((acc, p) => {
+      acc[p.id] = {
+        ...p,
+        categoryName: categoryMap[p.category_id] || 'Uncategorized',
+      };
+      return acc;
+    }, {});
+
+    // Aggregate by category
+    const categorySales = {};
+    for (const item of saleItems) {
+      const product = productMap[item.product_id];
+      const categoryName = product?.categoryName || 'Uncategorized';
+
+      if (!categorySales[categoryName]) {
+        categorySales[categoryName] = {
+          category: categoryName,
+          quantity: 0,
+          revenue: 0,
+          cost: 0,
+          transactions: new Set(),
+          products: new Set(),
+        };
+      }
+
+      categorySales[categoryName].quantity += item.quantity || 0;
+      categorySales[categoryName].revenue += item.subtotal || 0;
+      categorySales[categoryName].cost += (item.cost_price || 0) * (item.quantity || 0);
+      categorySales[categoryName].transactions.add(item.sale_id);
+      categorySales[categoryName].products.add(item.product_id);
+    }
+
+    // Convert Sets to counts and calculate profit
+    const result = Object.values(categorySales)
+      .map(cat => ({
+        category: cat.category,
+        quantity: cat.quantity,
+        revenue: cat.revenue,
+        cost: cat.cost,
+        profit: cat.revenue - cat.cost,
+        profitMargin: cat.revenue > 0 ? ((cat.revenue - cat.cost) / cat.revenue * 100).toFixed(1) : 0,
+        transactionCount: cat.transactions.size,
+        productCount: cat.products.size,
+      }))
+      .sort((a, b) => b.revenue - a.revenue);
+
+    const totalRevenue = result.reduce((sum, cat) => sum + cat.revenue, 0);
+    const totalQuantity = result.reduce((sum, cat) => sum + cat.quantity, 0);
+
+    return {
+      categories: result.map(cat => ({
+        ...cat,
+        revenuePercentage: totalRevenue > 0 ? ((cat.revenue / totalRevenue) * 100).toFixed(1) : 0,
+      })),
+      totalRevenue,
+      totalQuantity,
+      totalCategories: result.length,
+    };
+  } catch (error) {
+    console.error('Error getting sales by category report:', error);
+    throw error;
+  }
+};
+
+// Batch-wise Stock Report
+export const getBatchWiseStockReport = async (branchId) => {
+  try {
+    const inventory = await db.inventory
+      .where('branch_id')
+      .equals(branchId)
+      .filter(inv => inv.is_active === 1)
+      .toArray();
+
+    // Get product details
+    const productIds = [...new Set(inventory.map(inv => inv.product_id))];
+    const products = await db.products
+      .filter(p => productIds.includes(p.id))
+      .toArray();
+
+    const categories = await db.product_categories.toArray();
+    const categoryMap = categories.reduce((acc, c) => {
+      acc[c.id] = c.name;
+      return acc;
+    }, {});
+
+    const productMap = products.reduce((acc, p) => {
+      acc[p.id] = {
+        ...p,
+        categoryName: categoryMap[p.category_id] || 'Uncategorized',
+      };
+      return acc;
+    }, {});
+
+    const now = new Date();
+
+    // Map inventory to batch details
+    const batches = inventory.map(inv => {
+      const product = productMap[inv.product_id];
+      const expiryDate = inv.expiry_date ? new Date(inv.expiry_date) : null;
+      const daysUntilExpiry = expiryDate ? Math.ceil((expiryDate - now) / (1000 * 60 * 60 * 24)) : null;
+
+      let expiryStatus = 'good';
+      if (daysUntilExpiry !== null) {
+        if (daysUntilExpiry < 0) expiryStatus = 'expired';
+        else if (daysUntilExpiry <= 30) expiryStatus = 'critical';
+        else if (daysUntilExpiry <= 90) expiryStatus = 'warning';
+      }
+
+      return {
+        id: inv.id,
+        productId: inv.product_id,
+        productName: product?.name || 'Unknown',
+        genericName: product?.generic_name || '',
+        category: product?.categoryName || 'Uncategorized',
+        batchNumber: inv.batch_number,
+        quantity: inv.quantity_in_stock,
+        costPrice: inv.cost_price || 0,
+        sellingPrice: inv.selling_price || 0,
+        costValue: (inv.cost_price || 0) * inv.quantity_in_stock,
+        retailValue: (inv.selling_price || 0) * inv.quantity_in_stock,
+        expiryDate: inv.expiry_date,
+        daysUntilExpiry,
+        expiryStatus,
+        dateReceived: inv.date_received,
+        supplierId: inv.supplier_id,
+      };
+    });
+
+    // Sort by product name, then by expiry date (FEFO)
+    batches.sort((a, b) => {
+      const nameCompare = a.productName.localeCompare(b.productName);
+      if (nameCompare !== 0) return nameCompare;
+      // For same product, sort by expiry date (earliest first - FEFO)
+      if (a.expiryDate && b.expiryDate) {
+        return new Date(a.expiryDate) - new Date(b.expiryDate);
+      }
+      return 0;
+    });
+
+    // Summary statistics
+    const summary = {
+      totalBatches: batches.length,
+      totalProducts: productIds.length,
+      totalUnits: batches.reduce((sum, b) => sum + b.quantity, 0),
+      totalCostValue: batches.reduce((sum, b) => sum + b.costValue, 0),
+      totalRetailValue: batches.reduce((sum, b) => sum + b.retailValue, 0),
+      expiredBatches: batches.filter(b => b.expiryStatus === 'expired').length,
+      criticalBatches: batches.filter(b => b.expiryStatus === 'critical').length,
+      warningBatches: batches.filter(b => b.expiryStatus === 'warning').length,
+    };
+
+    return {
+      batches,
+      summary,
+    };
+  } catch (error) {
+    console.error('Error getting batch-wise stock report:', error);
+    throw error;
+  }
+};
+
+// Period Comparison Report
+export const getPeriodComparisonReport = async (branchId, period1, period2) => {
+  try {
+    const range1 = getDateRange(period1);
+    const range2 = getDateRange(period2);
+
+    // Get sales for both periods
+    const [sales1, sales2] = await Promise.all([
+      db.sales
+        .where('branch_id')
+        .equals(branchId)
+        .filter(sale => sale.sale_date >= range1.start && sale.sale_date <= range1.end && sale.status === 'completed')
+        .toArray(),
+      db.sales
+        .where('branch_id')
+        .equals(branchId)
+        .filter(sale => sale.sale_date >= range2.start && sale.sale_date <= range2.end && sale.status === 'completed')
+        .toArray(),
+    ]);
+
+    // Get sale items for both periods
+    const saleIds1 = sales1.map(s => s.id);
+    const saleIds2 = sales2.map(s => s.id);
+
+    const [saleItems1, saleItems2] = await Promise.all([
+      db.sale_items.filter(item => saleIds1.includes(item.sale_id)).toArray(),
+      db.sale_items.filter(item => saleIds2.includes(item.sale_id)).toArray(),
+    ]);
+
+    // Calculate metrics for period 1
+    const revenue1 = sales1.reduce((sum, sale) => sum + (sale.total_amount || 0), 0);
+    const transactions1 = sales1.length;
+    const itemsSold1 = saleItems1.reduce((sum, item) => sum + (item.quantity || 0), 0);
+    const cost1 = saleItems1.reduce((sum, item) => sum + (item.cost_price || 0) * (item.quantity || 0), 0);
+    const profit1 = revenue1 - cost1;
+    const avgTransaction1 = transactions1 > 0 ? revenue1 / transactions1 : 0;
+
+    // Calculate metrics for period 2
+    const revenue2 = sales2.reduce((sum, sale) => sum + (sale.total_amount || 0), 0);
+    const transactions2 = sales2.length;
+    const itemsSold2 = saleItems2.reduce((sum, item) => sum + (item.quantity || 0), 0);
+    const cost2 = saleItems2.reduce((sum, item) => sum + (item.cost_price || 0) * (item.quantity || 0), 0);
+    const profit2 = revenue2 - cost2;
+    const avgTransaction2 = transactions2 > 0 ? revenue2 / transactions2 : 0;
+
+    // Calculate changes
+    const calcChange = (current, previous) => {
+      if (previous === 0) return current > 0 ? 100 : 0;
+      return ((current - previous) / previous * 100).toFixed(1);
+    };
+
+    return {
+      period1: {
+        label: getPeriodLabel(period1),
+        startDate: range1.start,
+        endDate: range1.end,
+        revenue: revenue1,
+        transactions: transactions1,
+        itemsSold: itemsSold1,
+        cost: cost1,
+        profit: profit1,
+        profitMargin: revenue1 > 0 ? ((profit1 / revenue1) * 100).toFixed(1) : 0,
+        avgTransaction: avgTransaction1,
+      },
+      period2: {
+        label: getPeriodLabel(period2),
+        startDate: range2.start,
+        endDate: range2.end,
+        revenue: revenue2,
+        transactions: transactions2,
+        itemsSold: itemsSold2,
+        cost: cost2,
+        profit: profit2,
+        profitMargin: revenue2 > 0 ? ((profit2 / revenue2) * 100).toFixed(1) : 0,
+        avgTransaction: avgTransaction2,
+      },
+      changes: {
+        revenue: calcChange(revenue1, revenue2),
+        transactions: calcChange(transactions1, transactions2),
+        itemsSold: calcChange(itemsSold1, itemsSold2),
+        profit: calcChange(profit1, profit2),
+        avgTransaction: calcChange(avgTransaction1, avgTransaction2),
+      },
+    };
+  } catch (error) {
+    console.error('Error getting period comparison report:', error);
+    throw error;
+  }
+};
+
+// Helper function for period labels
+const getPeriodLabel = (period) => {
+  const labels = {
+    today: 'Today',
+    yesterday: 'Yesterday',
+    week: 'Last 7 Days',
+    month: 'Last 30 Days',
+    quarter: 'Last 90 Days',
+    year: 'Last Year',
+  };
+  return labels[period] || period;
+};
+
+// Dead Stock Report - products with no sales movement in specified days
+export const getDeadStockReport = async (branchId, daysThreshold = 90) => {
+  try {
+    const thresholdDate = new Date();
+    thresholdDate.setDate(thresholdDate.getDate() - daysThreshold);
+
+    // Get all inventory items with stock
+    const inventory = await db.inventory
+      .where('branch_id')
+      .equals(branchId)
+      .filter(inv => inv.quantity_in_stock > 0 && inv.is_active === 1)
+      .toArray();
+
+    const productIds = [...new Set(inventory.map(inv => inv.product_id))];
+
+    // Get all sales in the threshold period
+    const recentSales = await db.sales
+      .where('branch_id')
+      .equals(branchId)
+      .filter(sale => sale.sale_date >= thresholdDate.toISOString() && sale.status === 'completed')
+      .toArray();
+
+    const recentSaleIds = recentSales.map(s => s.id);
+
+    // Get sale items to find which products were sold
+    const soldItems = await db.sale_items
+      .filter(item => recentSaleIds.includes(item.sale_id))
+      .toArray();
+
+    const soldProductIds = new Set(soldItems.map(item => item.product_id));
+
+    // Get products
+    const products = await db.products
+      .filter(p => productIds.includes(p.id) && !p.deleted_at)
+      .toArray();
+
+    const categories = await db.product_categories.toArray();
+    const categoryMap = categories.reduce((acc, c) => {
+      acc[c.id] = c.name;
+      return acc;
+    }, {});
+
+    const productMap = products.reduce((acc, p) => {
+      acc[p.id] = {
+        ...p,
+        categoryName: categoryMap[p.category_id] || 'Uncategorized',
+      };
+      return acc;
+    }, {});
+
+    // Find dead stock - products in inventory that haven't been sold
+    const deadStockProducts = {};
+
+    for (const inv of inventory) {
+      if (!soldProductIds.has(inv.product_id)) {
+        const product = productMap[inv.product_id];
+        if (!product) continue;
+
+        if (!deadStockProducts[inv.product_id]) {
+          deadStockProducts[inv.product_id] = {
+            productId: inv.product_id,
+            productName: product.name,
+            genericName: product.generic_name || '',
+            category: product.categoryName,
+            totalQuantity: 0,
+            totalCostValue: 0,
+            totalRetailValue: 0,
+            batches: [],
+          };
+        }
+
+        deadStockProducts[inv.product_id].totalQuantity += inv.quantity_in_stock;
+        deadStockProducts[inv.product_id].totalCostValue += (inv.cost_price || 0) * inv.quantity_in_stock;
+        deadStockProducts[inv.product_id].totalRetailValue += (inv.selling_price || 0) * inv.quantity_in_stock;
+        deadStockProducts[inv.product_id].batches.push({
+          batchNumber: inv.batch_number,
+          quantity: inv.quantity_in_stock,
+          expiryDate: inv.expiry_date,
+          dateReceived: inv.date_received,
+        });
+      }
+    }
+
+    // Get last sale date for each dead stock product (historical)
+    const deadProducts = Object.values(deadStockProducts);
+    for (const product of deadProducts) {
+      // Find the most recent sale for this product (if any)
+      const allSalesItems = await db.sale_items
+        .filter(item => item.product_id === product.productId)
+        .toArray();
+
+      if (allSalesItems.length > 0) {
+        const saleIdsForProduct = allSalesItems.map(item => item.sale_id);
+        const salesForProduct = await db.sales
+          .filter(s => saleIdsForProduct.includes(s.id) && s.status === 'completed')
+          .toArray();
+
+        if (salesForProduct.length > 0) {
+          const lastSale = salesForProduct.sort((a, b) =>
+            new Date(b.sale_date) - new Date(a.sale_date)
+          )[0];
+          product.lastSaleDate = lastSale.sale_date;
+          product.daysSinceLastSale = Math.ceil(
+            (new Date() - new Date(lastSale.sale_date)) / (1000 * 60 * 60 * 24)
+          );
+        }
+      }
+
+      if (!product.lastSaleDate) {
+        product.lastSaleDate = null;
+        product.daysSinceLastSale = 'Never sold';
+      }
+    }
+
+    // Sort by retail value (highest value dead stock first)
+    deadProducts.sort((a, b) => b.totalRetailValue - a.totalRetailValue);
+
+    // Summary
+    const summary = {
+      totalProducts: deadProducts.length,
+      totalUnits: deadProducts.reduce((sum, p) => sum + p.totalQuantity, 0),
+      totalCostValue: deadProducts.reduce((sum, p) => sum + p.totalCostValue, 0),
+      totalRetailValue: deadProducts.reduce((sum, p) => sum + p.totalRetailValue, 0),
+      potentialLoss: deadProducts.reduce((sum, p) => sum + p.totalCostValue, 0), // Capital tied up
+      thresholdDays: daysThreshold,
+    };
+
+    return {
+      products: deadProducts,
+      summary,
+    };
+  } catch (error) {
+    console.error('Error getting dead stock report:', error);
+    throw error;
+  }
+};
+
+// FEFO Recommendations Report - products sorted by expiry for dispensing priority
+export const getFEFORecommendations = async (branchId) => {
+  try {
+    const inventory = await db.inventory
+      .where('branch_id')
+      .equals(branchId)
+      .filter(inv => inv.quantity_in_stock > 0 && inv.is_active === 1 && inv.expiry_date)
+      .toArray();
+
+    // Get product details
+    const productIds = [...new Set(inventory.map(inv => inv.product_id))];
+    const products = await db.products
+      .filter(p => productIds.includes(p.id))
+      .toArray();
+
+    const productMap = products.reduce((acc, p) => {
+      acc[p.id] = p;
+      return acc;
+    }, {});
+
+    const now = new Date();
+
+    // Group by product and sort batches by expiry
+    const productBatches = {};
+    for (const inv of inventory) {
+      const product = productMap[inv.product_id];
+      if (!product) continue;
+
+      if (!productBatches[inv.product_id]) {
+        productBatches[inv.product_id] = {
+          productId: inv.product_id,
+          productName: product.name,
+          genericName: product.generic_name || '',
+          batches: [],
+        };
+      }
+
+      const expiryDate = new Date(inv.expiry_date);
+      const daysUntilExpiry = Math.ceil((expiryDate - now) / (1000 * 60 * 60 * 24));
+
+      productBatches[inv.product_id].batches.push({
+        id: inv.id,
+        batchNumber: inv.batch_number,
+        quantity: inv.quantity_in_stock,
+        expiryDate: inv.expiry_date,
+        daysUntilExpiry,
+        isExpired: daysUntilExpiry < 0,
+        isCritical: daysUntilExpiry >= 0 && daysUntilExpiry <= 30,
+        isWarning: daysUntilExpiry > 30 && daysUntilExpiry <= 90,
+        sellingPrice: inv.selling_price,
+      });
+    }
+
+    // Sort batches within each product by expiry date (FEFO)
+    const result = Object.values(productBatches).map(product => {
+      product.batches.sort((a, b) => new Date(a.expiryDate) - new Date(b.expiryDate));
+      product.recommendedBatch = product.batches[0]; // First expiring batch
+      product.totalBatches = product.batches.length;
+      product.totalQuantity = product.batches.reduce((sum, b) => sum + b.quantity, 0);
+      product.hasExpiringStock = product.batches.some(b => b.isExpired || b.isCritical || b.isWarning);
+      return product;
+    });
+
+    // Sort products: those with expiring stock first
+    result.sort((a, b) => {
+      if (a.hasExpiringStock && !b.hasExpiringStock) return -1;
+      if (!a.hasExpiringStock && b.hasExpiringStock) return 1;
+      // Then by earliest expiry
+      return new Date(a.recommendedBatch.expiryDate) - new Date(b.recommendedBatch.expiryDate);
+    });
+
+    return {
+      products: result,
+      summary: {
+        totalProducts: result.length,
+        productsWithExpiringStock: result.filter(p => p.hasExpiringStock).length,
+        productsWithExpiredStock: result.filter(p => p.batches.some(b => b.isExpired)).length,
+      },
+    };
+  } catch (error) {
+    console.error('Error getting FEFO recommendations:', error);
+    throw error;
+  }
+};
+
 export default {
   getDateRange,
   getSalesSummary,
@@ -452,4 +969,9 @@ export default {
   getInventoryValueReport,
   getSalesByHourReport,
   getProfitMarginReport,
+  getSalesByCategoryReport,
+  getBatchWiseStockReport,
+  getPeriodComparisonReport,
+  getDeadStockReport,
+  getFEFORecommendations,
 };

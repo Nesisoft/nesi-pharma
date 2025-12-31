@@ -11,6 +11,10 @@ import {
   RefreshCw,
   Activity,
   Lock,
+  Layers,
+  ArrowLeftRight,
+  Archive,
+  Tag,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
@@ -24,6 +28,10 @@ import {
   getInventoryValueReport,
   getSalesByHourReport,
   getProfitMarginReport,
+  getSalesByCategoryReport,
+  getBatchWiseStockReport,
+  getPeriodComparisonReport,
+  getDeadStockReport,
 } from '@/services/reports';
 import { formatCurrency } from '@/services/receipt';
 import { useNavigate } from 'react-router-dom';
@@ -47,6 +55,15 @@ export const Reports = () => {
   const [salesByHour, setSalesByHour] = useState([]);
   const [profitMargin, setProfitMargin] = useState(null);
 
+  // New report states
+  const [salesByCategory, setSalesByCategory] = useState(null);
+  const [batchWiseStock, setBatchWiseStock] = useState(null);
+  const [periodComparison, setPeriodComparison] = useState(null);
+  const [deadStock, setDeadStock] = useState(null);
+  const [comparePeriod1, setComparePeriod1] = useState('week');
+  const [comparePeriod2, setComparePeriod2] = useState('month');
+  const [deadStockThreshold, setDeadStockThreshold] = useState(90);
+
   useEffect(() => {
     if (branchId) {
       loadReports();
@@ -65,6 +82,10 @@ export const Reports = () => {
         inventoryData,
         hourlyData,
         marginData,
+        categoryData,
+        batchData,
+        comparisonData,
+        deadStockData,
       ] = await Promise.all([
         getSalesSummary(branchId, period),
         getTopSellingProducts(branchId, period, 10),
@@ -74,6 +95,10 @@ export const Reports = () => {
         getInventoryValueReport(branchId),
         getSalesByHourReport(branchId, period),
         getProfitMarginReport(branchId, period),
+        getSalesByCategoryReport(branchId, period),
+        getBatchWiseStockReport(branchId),
+        getPeriodComparisonReport(branchId, comparePeriod1, comparePeriod2),
+        getDeadStockReport(branchId, deadStockThreshold),
       ]);
 
       setSalesSummary(summaryData);
@@ -84,6 +109,10 @@ export const Reports = () => {
       setInventoryValue(inventoryData);
       setSalesByHour(hourlyData);
       setProfitMargin(marginData);
+      setSalesByCategory(categoryData);
+      setBatchWiseStock(batchData);
+      setPeriodComparison(comparisonData);
+      setDeadStock(deadStockData);
     } catch (error) {
       console.error('Error loading reports:', error);
       toast.error('Failed to load reports');
@@ -92,9 +121,30 @@ export const Reports = () => {
     }
   };
 
+  // Load period comparison when comparison periods change
+  const loadPeriodComparison = async () => {
+    try {
+      const comparisonData = await getPeriodComparisonReport(branchId, comparePeriod1, comparePeriod2);
+      setPeriodComparison(comparisonData);
+    } catch (error) {
+      console.error('Error loading period comparison:', error);
+    }
+  };
+
+  // Load dead stock when threshold changes
+  const loadDeadStock = async () => {
+    try {
+      const deadStockData = await getDeadStockReport(branchId, deadStockThreshold);
+      setDeadStock(deadStockData);
+    } catch (error) {
+      console.error('Error loading dead stock:', error);
+    }
+  };
+
   const tabs = [
     { id: 'sales', label: 'Sales Analytics', icon: BarChart3 },
     { id: 'inventory', label: 'Inventory Reports', icon: Package },
+    { id: 'comparison', label: 'Period Comparison', icon: ArrowLeftRight },
     // Product Performance is only available in Professional+ plans
     ...(advancedReportsEnabled ? [{ id: 'products', label: 'Product Performance', icon: TrendingUp }] : []),
   ];
@@ -364,6 +414,78 @@ export const Reports = () => {
               </div>
             </div>
           </Card>
+
+          {/* Sales by Category */}
+          <Card title="Sales by Category" subtitle="Revenue breakdown by product category">
+            {salesByCategory?.categories?.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-700">
+                      <th className="text-left py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Category</th>
+                      <th className="text-right py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Qty Sold</th>
+                      <th className="text-right py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Revenue</th>
+                      <th className="text-right py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Profit</th>
+                      <th className="text-right py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Margin</th>
+                      <th className="text-left py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {salesByCategory.categories.map((cat) => (
+                      <tr key={cat.category} className="border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2">
+                            <Tag className="w-4 h-4 text-blue-500" />
+                            <span className="font-medium text-slate-900 dark:text-white">{cat.category}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <span className="font-medium">{cat.quantity}</span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <span className="font-bold text-blue-600">{formatCurrency(cat.revenue)}</span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <span className={`font-medium ${cat.profit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                            {formatCurrency(cat.profit)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <Badge variant={parseFloat(cat.profitMargin) >= 20 ? 'success' : parseFloat(cat.profitMargin) >= 10 ? 'warning' : 'danger'}>
+                            {cat.profitMargin}%
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2">
+                            <div className="w-24 bg-slate-100 rounded-full h-2 overflow-hidden">
+                              <div
+                                className="h-full bg-blue-500 rounded-full"
+                                style={{ width: `${cat.revenuePercentage}%` }}
+                              />
+                            </div>
+                            <span className="text-sm text-slate-500">{cat.revenuePercentage}%</span>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-50 dark:bg-slate-800 font-medium">
+                      <td className="py-3 px-4 text-slate-900 dark:text-white">Total</td>
+                      <td className="py-3 px-4 text-right text-slate-900 dark:text-white">{salesByCategory.totalQuantity}</td>
+                      <td className="py-3 px-4 text-right text-blue-600">{formatCurrency(salesByCategory.totalRevenue)}</td>
+                      <td colSpan="3"></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            ) : (
+              <div className="text-center py-8">
+                <Tag className="w-12 h-12 text-slate-400 mx-auto mb-2" />
+                <p className="text-slate-500">No sales data by category for this period</p>
+              </div>
+            )}
+          </Card>
         </div>
       )}
 
@@ -542,6 +664,492 @@ export const Reports = () => {
               <p className="text-slate-500 text-center py-8">No inventory data available</p>
             )}
           </Card>
+
+          {/* Batch-wise Stock Report */}
+          <Card
+            title="Batch-wise Stock Report"
+            subtitle={`${batchWiseStock?.summary?.totalBatches || 0} batches across ${batchWiseStock?.summary?.totalProducts || 0} products`}
+            headerAction={
+              <div className="flex gap-2">
+                {batchWiseStock?.summary?.expiredBatches > 0 && (
+                  <Badge variant="danger">{batchWiseStock.summary.expiredBatches} expired</Badge>
+                )}
+                {batchWiseStock?.summary?.criticalBatches > 0 && (
+                  <Badge variant="warning">{batchWiseStock.summary.criticalBatches} critical</Badge>
+                )}
+              </div>
+            }
+          >
+            {batchWiseStock?.batches?.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-700">
+                      <th className="text-left py-2 px-3 font-medium text-slate-600 dark:text-slate-300">Product</th>
+                      <th className="text-left py-2 px-3 font-medium text-slate-600 dark:text-slate-300">Batch</th>
+                      <th className="text-right py-2 px-3 font-medium text-slate-600 dark:text-slate-300">Qty</th>
+                      <th className="text-right py-2 px-3 font-medium text-slate-600 dark:text-slate-300">Cost</th>
+                      <th className="text-right py-2 px-3 font-medium text-slate-600 dark:text-slate-300">Selling</th>
+                      <th className="text-left py-2 px-3 font-medium text-slate-600 dark:text-slate-300">Expiry</th>
+                      <th className="text-left py-2 px-3 font-medium text-slate-600 dark:text-slate-300">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {batchWiseStock.batches.slice(0, 20).map((batch) => (
+                      <tr key={batch.id} className={`border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 ${
+                        batch.expiryStatus === 'expired' ? 'bg-red-50' :
+                        batch.expiryStatus === 'critical' ? 'bg-orange-50' :
+                        batch.expiryStatus === 'warning' ? 'bg-yellow-50' : ''
+                      }`}>
+                        <td className="py-2 px-3">
+                          <div>
+                            <p className="font-medium text-slate-900 dark:text-white">{batch.productName}</p>
+                            <p className="text-xs text-slate-500">{batch.category}</p>
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <span className="font-mono text-slate-700 dark:text-slate-300">{batch.batchNumber}</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-medium">{batch.quantity}</td>
+                        <td className="py-2 px-3 text-right text-slate-600">{formatCurrency(batch.costPrice)}</td>
+                        <td className="py-2 px-3 text-right text-slate-600">{formatCurrency(batch.sellingPrice)}</td>
+                        <td className="py-2 px-3">
+                          {batch.expiryDate ? (
+                            <span className="text-slate-600">{new Date(batch.expiryDate).toLocaleDateString()}</span>
+                          ) : (
+                            <span className="text-slate-400">N/A</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3">
+                          <Badge
+                            variant={
+                              batch.expiryStatus === 'expired' ? 'danger' :
+                              batch.expiryStatus === 'critical' ? 'warning' :
+                              batch.expiryStatus === 'warning' ? 'default' : 'success'
+                            }
+                            size="sm"
+                          >
+                            {batch.expiryStatus === 'expired' ? 'Expired' :
+                             batch.expiryStatus === 'critical' ? `${batch.daysUntilExpiry}d` :
+                             batch.expiryStatus === 'warning' ? `${batch.daysUntilExpiry}d` : 'Good'}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {batchWiseStock.batches.length > 20 && (
+                  <p className="text-center text-sm text-slate-500 mt-4">
+                    Showing 20 of {batchWiseStock.batches.length} batches
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="text-center py-8">
+                <Layers className="w-12 h-12 text-slate-400 mx-auto mb-2" />
+                <p className="text-slate-500">No batch data available</p>
+              </div>
+            )}
+          </Card>
+
+          {/* Dead Stock Report */}
+          <Card
+            title="Dead Stock Report"
+            subtitle={`Products with no sales in the last ${deadStockThreshold} days`}
+            headerAction={
+              <div className="flex items-center gap-3">
+                <Select
+                  value={deadStockThreshold.toString()}
+                  onChange={(e) => {
+                    setDeadStockThreshold(parseInt(e.target.value));
+                    setTimeout(loadDeadStock, 100);
+                  }}
+                  options={[
+                    { value: '30', label: '30 days' },
+                    { value: '60', label: '60 days' },
+                    { value: '90', label: '90 days' },
+                    { value: '180', label: '180 days' },
+                  ]}
+                />
+                {deadStock?.summary?.totalProducts > 0 && (
+                  <Badge variant="danger">{deadStock.summary.totalProducts} products</Badge>
+                )}
+              </div>
+            }
+          >
+            {/* Dead Stock Summary */}
+            {deadStock?.summary && deadStock.summary.totalProducts > 0 && (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                <div className="p-4 bg-red-50 rounded-lg border border-red-200">
+                  <p className="text-sm text-red-600">Total Dead Stock</p>
+                  <p className="text-2xl font-bold text-red-900">{deadStock.summary.totalProducts}</p>
+                  <p className="text-xs text-red-500">{deadStock.summary.totalUnits} units</p>
+                </div>
+                <div className="p-4 bg-orange-50 rounded-lg border border-orange-200">
+                  <p className="text-sm text-orange-600">Capital Tied Up</p>
+                  <p className="text-2xl font-bold text-orange-900">{formatCurrency(deadStock.summary.totalCostValue)}</p>
+                </div>
+                <div className="p-4 bg-blue-50 rounded-lg border border-blue-200">
+                  <p className="text-sm text-blue-600">Retail Value</p>
+                  <p className="text-2xl font-bold text-blue-900">{formatCurrency(deadStock.summary.totalRetailValue)}</p>
+                </div>
+                <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
+                  <p className="text-sm text-slate-600">No Sales In</p>
+                  <p className="text-2xl font-bold text-slate-900">{deadStock.summary.thresholdDays} days</p>
+                </div>
+              </div>
+            )}
+
+            {deadStock?.products?.length > 0 ? (
+              <div className="space-y-3 max-h-96 overflow-y-auto">
+                {deadStock.products.map((product) => (
+                  <div
+                    key={product.productId}
+                    className="flex items-center justify-between p-4 bg-slate-50 rounded-lg border border-slate-200 hover:border-slate-300 transition-colors"
+                  >
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2">
+                        <Archive className="w-4 h-4 text-slate-400" />
+                        <p className="font-medium text-slate-900 dark:text-white">{product.productName}</p>
+                      </div>
+                      <p className="text-sm text-slate-500 mt-1">
+                        {product.genericName && <span>{product.genericName} • </span>}
+                        {product.category} • {product.batches.length} batch{product.batches.length > 1 ? 'es' : ''}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <div className="flex items-center gap-4">
+                        <div>
+                          <p className="text-sm text-slate-500">Quantity</p>
+                          <p className="font-bold text-slate-900">{product.totalQuantity}</p>
+                        </div>
+                        <div>
+                          <p className="text-sm text-slate-500">Value</p>
+                          <p className="font-bold text-orange-600">{formatCurrency(product.totalCostValue)}</p>
+                        </div>
+                        <div>
+                          <p className="text-sm text-slate-500">Last Sale</p>
+                          <p className="font-medium text-slate-700">
+                            {product.lastSaleDate
+                              ? `${product.daysSinceLastSale} days ago`
+                              : 'Never sold'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-center py-8">
+                <TrendingUp className="w-12 h-12 text-green-500 mx-auto mb-2" />
+                <p className="text-green-600">Great! No dead stock found.</p>
+                <p className="text-sm text-slate-500 mt-1">All products have been sold within {deadStockThreshold} days</p>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* Period Comparison Tab */}
+      {activeTab === 'comparison' && (
+        <div className="space-y-6">
+          {/* Period Selection */}
+          <Card>
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Compare</span>
+                <Select
+                  value={comparePeriod1}
+                  onChange={(e) => {
+                    setComparePeriod1(e.target.value);
+                    setTimeout(loadPeriodComparison, 100);
+                  }}
+                  options={periodOptions}
+                />
+              </div>
+              <ArrowLeftRight className="w-5 h-5 text-slate-400" />
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-slate-700 dark:text-slate-300">vs</span>
+                <Select
+                  value={comparePeriod2}
+                  onChange={(e) => {
+                    setComparePeriod2(e.target.value);
+                    setTimeout(loadPeriodComparison, 100);
+                  }}
+                  options={periodOptions}
+                />
+              </div>
+              <Button variant="outline" icon={RefreshCw} onClick={loadPeriodComparison}>
+                Compare
+              </Button>
+            </div>
+          </Card>
+
+          {periodComparison && (
+            <>
+              {/* Comparison Summary Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+                {/* Revenue */}
+                <Card className="bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200">
+                  <div className="text-center">
+                    <p className="text-sm text-blue-600 mb-1">Revenue</p>
+                    <div className="flex items-center justify-center gap-2">
+                      <span className={`text-sm font-medium px-2 py-0.5 rounded ${
+                        parseFloat(periodComparison.changes.revenue) > 0
+                          ? 'bg-green-100 text-green-700'
+                          : parseFloat(periodComparison.changes.revenue) < 0
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {parseFloat(periodComparison.changes.revenue) > 0 ? '+' : ''}{periodComparison.changes.revenue}%
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period1.label}</p>
+                        <p className="font-bold text-blue-900">{formatCurrency(periodComparison.period1.revenue)}</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period2.label}</p>
+                        <p className="font-bold text-blue-700">{formatCurrency(periodComparison.period2.revenue)}</p>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Transactions */}
+                <Card className="bg-gradient-to-br from-green-50 to-green-100 border-green-200">
+                  <div className="text-center">
+                    <p className="text-sm text-green-600 mb-1">Transactions</p>
+                    <div className="flex items-center justify-center gap-2">
+                      <span className={`text-sm font-medium px-2 py-0.5 rounded ${
+                        parseFloat(periodComparison.changes.transactions) > 0
+                          ? 'bg-green-100 text-green-700'
+                          : parseFloat(periodComparison.changes.transactions) < 0
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {parseFloat(periodComparison.changes.transactions) > 0 ? '+' : ''}{periodComparison.changes.transactions}%
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period1.label}</p>
+                        <p className="font-bold text-green-900">{periodComparison.period1.transactions}</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period2.label}</p>
+                        <p className="font-bold text-green-700">{periodComparison.period2.transactions}</p>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Items Sold */}
+                <Card className="bg-gradient-to-br from-purple-50 to-purple-100 border-purple-200">
+                  <div className="text-center">
+                    <p className="text-sm text-purple-600 mb-1">Items Sold</p>
+                    <div className="flex items-center justify-center gap-2">
+                      <span className={`text-sm font-medium px-2 py-0.5 rounded ${
+                        parseFloat(periodComparison.changes.itemsSold) > 0
+                          ? 'bg-green-100 text-green-700'
+                          : parseFloat(periodComparison.changes.itemsSold) < 0
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {parseFloat(periodComparison.changes.itemsSold) > 0 ? '+' : ''}{periodComparison.changes.itemsSold}%
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period1.label}</p>
+                        <p className="font-bold text-purple-900">{periodComparison.period1.itemsSold}</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period2.label}</p>
+                        <p className="font-bold text-purple-700">{periodComparison.period2.itemsSold}</p>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Profit */}
+                <Card className="bg-gradient-to-br from-orange-50 to-orange-100 border-orange-200">
+                  <div className="text-center">
+                    <p className="text-sm text-orange-600 mb-1">Gross Profit</p>
+                    <div className="flex items-center justify-center gap-2">
+                      <span className={`text-sm font-medium px-2 py-0.5 rounded ${
+                        parseFloat(periodComparison.changes.profit) > 0
+                          ? 'bg-green-100 text-green-700'
+                          : parseFloat(periodComparison.changes.profit) < 0
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {parseFloat(periodComparison.changes.profit) > 0 ? '+' : ''}{periodComparison.changes.profit}%
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period1.label}</p>
+                        <p className="font-bold text-orange-900">{formatCurrency(periodComparison.period1.profit)}</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period2.label}</p>
+                        <p className="font-bold text-orange-700">{formatCurrency(periodComparison.period2.profit)}</p>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Avg Transaction */}
+                <Card className="bg-gradient-to-br from-cyan-50 to-cyan-100 border-cyan-200">
+                  <div className="text-center">
+                    <p className="text-sm text-cyan-600 mb-1">Avg Transaction</p>
+                    <div className="flex items-center justify-center gap-2">
+                      <span className={`text-sm font-medium px-2 py-0.5 rounded ${
+                        parseFloat(periodComparison.changes.avgTransaction) > 0
+                          ? 'bg-green-100 text-green-700'
+                          : parseFloat(periodComparison.changes.avgTransaction) < 0
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {parseFloat(periodComparison.changes.avgTransaction) > 0 ? '+' : ''}{periodComparison.changes.avgTransaction}%
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period1.label}</p>
+                        <p className="font-bold text-cyan-900">{formatCurrency(periodComparison.period1.avgTransaction)}</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">{periodComparison.period2.label}</p>
+                        <p className="font-bold text-cyan-700">{formatCurrency(periodComparison.period2.avgTransaction)}</p>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              </div>
+
+              {/* Detailed Comparison Table */}
+              <Card title="Detailed Comparison" subtitle={`${periodComparison.period1.label} vs ${periodComparison.period2.label}`}>
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-700">
+                        <th className="text-left py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Metric</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">{periodComparison.period1.label}</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">{periodComparison.period2.label}</th>
+                        <th className="text-right py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Change</th>
+                        <th className="text-left py-3 px-4 text-sm font-medium text-slate-600 dark:text-slate-300">Trend</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr className="border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">Revenue</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period1.revenue)}</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period2.revenue)}</td>
+                        <td className={`py-3 px-4 text-right font-medium ${
+                          parseFloat(periodComparison.changes.revenue) >= 0 ? 'text-green-600' : 'text-red-600'
+                        }`}>
+                          {parseFloat(periodComparison.changes.revenue) > 0 ? '+' : ''}{periodComparison.changes.revenue}%
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center">
+                            <TrendingUp className={`w-4 h-4 ${
+                              parseFloat(periodComparison.changes.revenue) >= 0 ? 'text-green-500' : 'text-red-500 rotate-180'
+                            }`} />
+                          </div>
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">Transactions</td>
+                        <td className="py-3 px-4 text-right">{periodComparison.period1.transactions}</td>
+                        <td className="py-3 px-4 text-right">{periodComparison.period2.transactions}</td>
+                        <td className={`py-3 px-4 text-right font-medium ${
+                          parseFloat(periodComparison.changes.transactions) >= 0 ? 'text-green-600' : 'text-red-600'
+                        }`}>
+                          {parseFloat(periodComparison.changes.transactions) > 0 ? '+' : ''}{periodComparison.changes.transactions}%
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center">
+                            <TrendingUp className={`w-4 h-4 ${
+                              parseFloat(periodComparison.changes.transactions) >= 0 ? 'text-green-500' : 'text-red-500 rotate-180'
+                            }`} />
+                          </div>
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">Items Sold</td>
+                        <td className="py-3 px-4 text-right">{periodComparison.period1.itemsSold}</td>
+                        <td className="py-3 px-4 text-right">{periodComparison.period2.itemsSold}</td>
+                        <td className={`py-3 px-4 text-right font-medium ${
+                          parseFloat(periodComparison.changes.itemsSold) >= 0 ? 'text-green-600' : 'text-red-600'
+                        }`}>
+                          {parseFloat(periodComparison.changes.itemsSold) > 0 ? '+' : ''}{periodComparison.changes.itemsSold}%
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center">
+                            <TrendingUp className={`w-4 h-4 ${
+                              parseFloat(periodComparison.changes.itemsSold) >= 0 ? 'text-green-500' : 'text-red-500 rotate-180'
+                            }`} />
+                          </div>
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">Cost of Goods</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period1.cost)}</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period2.cost)}</td>
+                        <td className="py-3 px-4 text-right text-slate-500">-</td>
+                        <td className="py-3 px-4">-</td>
+                      </tr>
+                      <tr className="border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">Gross Profit</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period1.profit)}</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period2.profit)}</td>
+                        <td className={`py-3 px-4 text-right font-medium ${
+                          parseFloat(periodComparison.changes.profit) >= 0 ? 'text-green-600' : 'text-red-600'
+                        }`}>
+                          {parseFloat(periodComparison.changes.profit) > 0 ? '+' : ''}{periodComparison.changes.profit}%
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center">
+                            <TrendingUp className={`w-4 h-4 ${
+                              parseFloat(periodComparison.changes.profit) >= 0 ? 'text-green-500' : 'text-red-500 rotate-180'
+                            }`} />
+                          </div>
+                        </td>
+                      </tr>
+                      <tr className="border-b border-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">Profit Margin</td>
+                        <td className="py-3 px-4 text-right">{periodComparison.period1.profitMargin}%</td>
+                        <td className="py-3 px-4 text-right">{periodComparison.period2.profitMargin}%</td>
+                        <td className="py-3 px-4 text-right text-slate-500">-</td>
+                        <td className="py-3 px-4">-</td>
+                      </tr>
+                      <tr className="hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">Avg Transaction</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period1.avgTransaction)}</td>
+                        <td className="py-3 px-4 text-right">{formatCurrency(periodComparison.period2.avgTransaction)}</td>
+                        <td className={`py-3 px-4 text-right font-medium ${
+                          parseFloat(periodComparison.changes.avgTransaction) >= 0 ? 'text-green-600' : 'text-red-600'
+                        }`}>
+                          {parseFloat(periodComparison.changes.avgTransaction) > 0 ? '+' : ''}{periodComparison.changes.avgTransaction}%
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center">
+                            <TrendingUp className={`w-4 h-4 ${
+                              parseFloat(periodComparison.changes.avgTransaction) >= 0 ? 'text-green-500' : 'text-red-500 rotate-180'
+                            }`} />
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            </>
+          )}
         </div>
       )}
 
