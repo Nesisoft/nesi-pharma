@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
-import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X, Clock, Play, Pause, History } from 'lucide-react';
+import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X, Clock, Play, Pause, History, Lock } from 'lucide-react';
 import db, { generateId, now } from '@/services/database/db';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig } from '@/config/features';
 import {
   isGoogleConfigured,
@@ -41,6 +42,7 @@ import toast from 'react-hot-toast';
 
 export const Settings = () => {
   const { user, organizationId } = useAuth();
+  const { hasBackupRestore } = useFeatures();
   const [activeTab, setActiveTab] = useState('pharmacy');
   const [loading, setLoading] = useState(false);
 
@@ -1010,6 +1012,32 @@ export const Settings = () => {
 
           {activeTab === 'backup' && (
             <div className="space-y-6">
+              {!hasBackupRestore ? (
+                <Card>
+                  <div className="bg-gradient-to-r from-teal-50 to-cyan-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center">
+                    <div className="w-16 h-16 bg-teal-100 dark:bg-teal-900 rounded-full flex items-center justify-center mx-auto mb-4">
+                      <Lock className="w-8 h-8 text-teal-600 dark:text-teal-400" />
+                    </div>
+                    <h3 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">
+                      Backup & Restore
+                    </h3>
+                    <p className="text-slate-600 dark:text-slate-300 mb-2">
+                      Local backups, Google Drive sync, automatic scheduling, and backup history
+                    </p>
+                    <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+                      Protect your data with comprehensive backup and restore capabilities available in Standard, Professional, and Enterprise plans.
+                    </p>
+                    <a
+                      href="#license"
+                      onClick={() => setActiveTab('license')}
+                      className="inline-flex items-center px-6 py-3 bg-teal-600 text-white font-medium rounded-lg hover:bg-teal-700 transition-colors"
+                    >
+                      Upgrade Your Plan
+                    </a>
+                  </div>
+                </Card>
+              ) : (
+              <>
               {/* Local Backup Card */}
               <Card title="Local Backup" subtitle="Create and restore backups on your device">
                 <div className="space-y-4">
@@ -1376,6 +1404,8 @@ export const Settings = () => {
                   )}
                 </div>
               </Card>
+              </>
+              )}
             </div>
           )}
 

@@ -18,9 +18,11 @@ import {
   TrendingUp,
   TrendingDown,
   RefreshCw,
+  Lock,
 } from 'lucide-react';
 import db from '@/services/database/db';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import {
   getDailySalesTrend,
   getProfitAnalysis,
@@ -29,6 +31,7 @@ import {
 
 export const Dashboard = () => {
   const { branchId } = useAuth();
+  const { hasDashboardAnalytics } = useFeatures();
   const [stats, setStats] = useState({
     todaySales: 0,
     totalProducts: 0,
@@ -48,9 +51,13 @@ export const Dashboard = () => {
   useEffect(() => {
     if (branchId) {
       loadDashboardData();
-      loadAnalyticsData();
+      if (hasDashboardAnalytics) {
+        loadAnalyticsData();
+      } else {
+        setAnalyticsLoading(false);
+      }
     }
-  }, [branchId]);
+  }, [branchId, hasDashboardAnalytics]);
 
   const loadDashboardData = async () => {
     if (!branchId) {
@@ -155,9 +162,11 @@ export const Dashboard = () => {
 
   const handleRefresh = () => {
     setLoading(true);
-    setAnalyticsLoading(true);
     loadDashboardData();
-    loadAnalyticsData();
+    if (hasDashboardAnalytics) {
+      setAnalyticsLoading(true);
+      loadAnalyticsData();
+    }
   };
 
   const salesColumns = [
@@ -271,128 +280,157 @@ export const Dashboard = () => {
       )}
 
       {/* Analytics Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-        {/* Sales Trend Chart */}
-        <Card title="Sales Trend" subtitle="Last 7 days revenue" className="lg:col-span-2">
-          {analyticsLoading ? (
-            <div className="flex items-center justify-center h-64">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-            </div>
-          ) : (
-            <SalesTrendChart data={salesTrend} height={280} />
-          )}
-        </Card>
+      {hasDashboardAnalytics ? (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+            {/* Sales Trend Chart */}
+            <Card title="Sales Trend" subtitle="Last 7 days revenue" className="lg:col-span-2">
+              {analyticsLoading ? (
+                <div className="flex items-center justify-center h-64">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                </div>
+              ) : (
+                <SalesTrendChart data={salesTrend} height={280} />
+              )}
+            </Card>
 
-        {/* Profit Analysis */}
-        <Card title="Profit Analysis" subtitle="This month's performance">
-          {analyticsLoading ? (
-            <div className="flex items-center justify-center h-64">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-            </div>
-          ) : profitAnalysis ? (
-            <div className="space-y-4">
-              <div className="flex justify-center">
-                <ProfitGauge
-                  current={parseFloat(profitAnalysis.profitMargin)}
-                  target={100}
-                  label="Profit Margin"
+            {/* Profit Analysis */}
+            <Card title="Profit Analysis" subtitle="This month's performance">
+              {analyticsLoading ? (
+                <div className="flex items-center justify-center h-64">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                </div>
+              ) : profitAnalysis ? (
+                <div className="space-y-4">
+                  <div className="flex justify-center">
+                    <ProfitGauge
+                      current={parseFloat(profitAnalysis.profitMargin)}
+                      target={100}
+                      label="Profit Margin"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg text-center">
+                      <p className="text-xs text-blue-600 dark:text-blue-400">Revenue</p>
+                      <p className="text-lg font-bold text-blue-900 dark:text-blue-100">
+                        {formatCurrency(profitAnalysis.totalRevenue)}
+                      </p>
+                      <div className={`flex items-center justify-center gap-1 text-xs ${
+                        parseFloat(profitAnalysis.revenueGrowth) >= 0 ? 'text-green-600' : 'text-red-600'
+                      }`}>
+                        {parseFloat(profitAnalysis.revenueGrowth) >= 0 ? (
+                          <TrendingUp className="w-3 h-3" />
+                        ) : (
+                          <TrendingDown className="w-3 h-3" />
+                        )}
+                        {profitAnalysis.revenueGrowth}%
+                      </div>
+                    </div>
+
+                    <div className="p-3 bg-green-50 dark:bg-green-900/20 rounded-lg text-center">
+                      <p className="text-xs text-green-600 dark:text-green-400">Gross Profit</p>
+                      <p className="text-lg font-bold text-green-900 dark:text-green-100">
+                        {formatCurrency(profitAnalysis.grossProfit)}
+                      </p>
+                      <div className={`flex items-center justify-center gap-1 text-xs ${
+                        parseFloat(profitAnalysis.profitGrowth) >= 0 ? 'text-green-600' : 'text-red-600'
+                      }`}>
+                        {parseFloat(profitAnalysis.profitGrowth) >= 0 ? (
+                          <TrendingUp className="w-3 h-3" />
+                        ) : (
+                          <TrendingDown className="w-3 h-3" />
+                        )}
+                        {profitAnalysis.profitGrowth}%
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 bg-slate-50 dark:bg-slate-700 rounded-lg text-center">
+                      <p className="text-xs text-slate-600 dark:text-slate-400">Transactions</p>
+                      <p className="text-lg font-bold text-slate-900 dark:text-white">
+                        {profitAnalysis.transactions}
+                      </p>
+                    </div>
+                    <div className="p-3 bg-slate-50 dark:bg-slate-700 rounded-lg text-center">
+                      <p className="text-xs text-slate-600 dark:text-slate-400">Items Sold</p>
+                      <p className="text-lg font-bold text-slate-900 dark:text-white">
+                        {profitAnalysis.itemsSold}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-center py-8 text-slate-500">
+                  No profit data available
+                </div>
+              )}
+            </Card>
+          </div>
+
+          {/* Revenue vs Profit and Category Breakdown */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+            {/* Revenue vs Profit */}
+            <Card title="Revenue vs Profit" subtitle="Daily comparison (last 7 days)">
+              {analyticsLoading ? (
+                <div className="flex items-center justify-center h-64">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                </div>
+              ) : (
+                <RevenueProfitChart
+                  data={salesTrend.map(d => ({
+                    label: d.shortLabel,
+                    revenue: d.revenue,
+                    profit: d.profit,
+                  }))}
+                  height={280}
                 />
+              )}
+            </Card>
+
+            {/* Category Breakdown */}
+            <Card title="Sales by Category" subtitle="Revenue distribution this month">
+              {analyticsLoading ? (
+                <div className="flex items-center justify-center h-64">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                </div>
+              ) : categoryBreakdown.length > 0 ? (
+                <CategoryPieChart data={categoryBreakdown} height={280} />
+              ) : (
+                <div className="text-center py-8 text-slate-500">
+                  No category data available
+                </div>
+              )}
+            </Card>
+          </div>
+        </>
+      ) : (
+        <div className="mb-6">
+          <Card>
+            <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center">
+              <div className="w-16 h-16 bg-blue-100 dark:bg-blue-900 rounded-full flex items-center justify-center mx-auto mb-4">
+                <Lock className="w-8 h-8 text-blue-600 dark:text-blue-400" />
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg text-center">
-                  <p className="text-xs text-blue-600 dark:text-blue-400">Revenue</p>
-                  <p className="text-lg font-bold text-blue-900 dark:text-blue-100">
-                    {formatCurrency(profitAnalysis.totalRevenue)}
-                  </p>
-                  <div className={`flex items-center justify-center gap-1 text-xs ${
-                    parseFloat(profitAnalysis.revenueGrowth) >= 0 ? 'text-green-600' : 'text-red-600'
-                  }`}>
-                    {parseFloat(profitAnalysis.revenueGrowth) >= 0 ? (
-                      <TrendingUp className="w-3 h-3" />
-                    ) : (
-                      <TrendingDown className="w-3 h-3" />
-                    )}
-                    {profitAnalysis.revenueGrowth}%
-                  </div>
-                </div>
-
-                <div className="p-3 bg-green-50 dark:bg-green-900/20 rounded-lg text-center">
-                  <p className="text-xs text-green-600 dark:text-green-400">Gross Profit</p>
-                  <p className="text-lg font-bold text-green-900 dark:text-green-100">
-                    {formatCurrency(profitAnalysis.grossProfit)}
-                  </p>
-                  <div className={`flex items-center justify-center gap-1 text-xs ${
-                    parseFloat(profitAnalysis.profitGrowth) >= 0 ? 'text-green-600' : 'text-red-600'
-                  }`}>
-                    {parseFloat(profitAnalysis.profitGrowth) >= 0 ? (
-                      <TrendingUp className="w-3 h-3" />
-                    ) : (
-                      <TrendingDown className="w-3 h-3" />
-                    )}
-                    {profitAnalysis.profitGrowth}%
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 bg-slate-50 dark:bg-slate-700 rounded-lg text-center">
-                  <p className="text-xs text-slate-600 dark:text-slate-400">Transactions</p>
-                  <p className="text-lg font-bold text-slate-900 dark:text-white">
-                    {profitAnalysis.transactions}
-                  </p>
-                </div>
-                <div className="p-3 bg-slate-50 dark:bg-slate-700 rounded-lg text-center">
-                  <p className="text-xs text-slate-600 dark:text-slate-400">Items Sold</p>
-                  <p className="text-lg font-bold text-slate-900 dark:text-white">
-                    {profitAnalysis.itemsSold}
-                  </p>
-                </div>
-              </div>
+              <h3 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">
+                Advanced Analytics
+              </h3>
+              <p className="text-slate-600 dark:text-slate-300 mb-2">
+                Sales Trend, Profit Analysis, Revenue vs Profit, and Sales by Category
+              </p>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+                Unlock powerful analytics and reporting features to gain deeper insights into your pharmacy's performance.
+              </p>
+              <a
+                href="/settings"
+                className="inline-flex items-center px-6 py-3 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors"
+              >
+                Upgrade to Standard or Higher
+              </a>
             </div>
-          ) : (
-            <div className="text-center py-8 text-slate-500">
-              No profit data available
-            </div>
-          )}
-        </Card>
-      </div>
-
-      {/* Revenue vs Profit and Category Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-        {/* Revenue vs Profit */}
-        <Card title="Revenue vs Profit" subtitle="Daily comparison (last 7 days)">
-          {analyticsLoading ? (
-            <div className="flex items-center justify-center h-64">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-            </div>
-          ) : (
-            <RevenueProfitChart
-              data={salesTrend.map(d => ({
-                label: d.shortLabel,
-                revenue: d.revenue,
-                profit: d.profit,
-              }))}
-              height={280}
-            />
-          )}
-        </Card>
-
-        {/* Category Breakdown */}
-        <Card title="Sales by Category" subtitle="Revenue distribution this month">
-          {analyticsLoading ? (
-            <div className="flex items-center justify-center h-64">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-            </div>
-          ) : categoryBreakdown.length > 0 ? (
-            <CategoryPieChart data={categoryBreakdown} height={280} />
-          ) : (
-            <div className="text-center py-8 text-slate-500">
-              No category data available
-            </div>
-          )}
-        </Card>
-      </div>
+          </Card>
+        </div>
+      )}
 
       {/* Recent Sales and Low Stock */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Input, Button, Modal, Badge, Table, ExportButton } from '@/components/common';
 import { Receipt } from '@/components/features';
-import { Search, Printer, Eye, Calendar, Filter, Download, RotateCcw, AlertTriangle, CheckCircle, TrendingUp, DollarSign, CreditCard, Activity } from 'lucide-react';
+import { Search, Printer, Eye, Calendar, Filter, Download, RotateCcw, AlertTriangle, CheckCircle, TrendingUp, DollarSign, CreditCard, Activity, Lock } from 'lucide-react';
 import db from '@/services/database/db';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
 import { getSaleForRefund, processRefund, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
 import toast from 'react-hot-toast';
 
 export const Sales = () => {
     const { userId, branchId, organizationId, user } = useAuth();
+    const { hasSalesRefund } = useFeatures();
     const [sales, setSales] = useState([]);
     const [filteredSales, setFilteredSales] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -336,7 +338,7 @@ export const Sales = () => {
                         }}
                         title="Print Receipt"
                     />
-                    {row.status === 'completed' && (
+                    {row.status === 'completed' && hasSalesRefund && (
                         <Button
                             size="sm"
                             variant="ghost"
@@ -344,6 +346,16 @@ export const Sales = () => {
                             onClick={() => openRefundModal(row.id)}
                             title="Process Refund"
                             className="text-orange-600 hover:text-orange-700 hover:bg-orange-50"
+                        />
+                    )}
+                    {row.status === 'completed' && !hasSalesRefund && (
+                        <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={Lock}
+                            onClick={() => toast.error('Refunds require Standard tier or higher')}
+                            title="Upgrade to access refunds"
+                            className="text-slate-400 cursor-not-allowed"
                         />
                     )}
                 </div>

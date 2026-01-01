@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { RouterProvider } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from './hooks/useAuth';
+import { FeaturesProvider } from './hooks/useFeatures';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HelpButton } from './components/UserGuide';
 import { router } from './router';
@@ -71,7 +72,9 @@ function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <AppContent />
+        <FeaturesProvider>
+          <AppContent />
+        </FeaturesProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

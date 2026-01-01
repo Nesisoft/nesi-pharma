@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Button, Input, Modal, Table, Badge, Select, ExportButton } from '@/components/common';
-import { Search, FileText, User, Clock, Filter, Eye, Activity } from 'lucide-react';
+import { Search, FileText, User, Clock, Filter, Eye, Activity, Lock } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import {
   getAuditLogs,
   getAuditSummary,
@@ -14,6 +15,7 @@ import toast from 'react-hot-toast';
 
 export const AuditTrail = () => {
   const { organizationId, branchId } = useAuth();
+  const { hasAuditLog } = useFeatures();
   const [logs, setLogs] = useState([]);
   const [totalCount, setTotalCount] = useState(0);
   const [summary, setSummary] = useState(null);
@@ -238,6 +240,36 @@ export const AuditTrail = () => {
   ];
 
   const totalPages = Math.ceil(totalCount / pageSize);
+
+  // Check if audit log feature is available
+  if (!hasAuditLog) {
+    return (
+      <div className="max-w-2xl mx-auto mt-12">
+        <Card>
+          <div className="bg-gradient-to-r from-indigo-50 to-purple-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center">
+            <div className="w-16 h-16 bg-indigo-100 dark:bg-indigo-900 rounded-full flex items-center justify-center mx-auto mb-4">
+              <Lock className="w-8 h-8 text-indigo-600 dark:text-indigo-400" />
+            </div>
+            <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-2">
+              Audit Trail
+            </h2>
+            <p className="text-slate-600 dark:text-slate-300 mb-2">
+              Track all system activity, user actions, and data changes
+            </p>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+              Audit Trail is available in Professional and Enterprise plans. Get complete visibility into who did what and when.
+            </p>
+            <a
+              href="/settings"
+              className="inline-flex items-center px-6 py-3 bg-indigo-600 text-white font-medium rounded-lg hover:bg-indigo-700 transition-colors"
+            >
+              Upgrade to Professional or Higher
+            </a>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div>

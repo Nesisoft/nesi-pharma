@@ -17,8 +17,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
-import { useFeature } from '@/hooks/useFeature';
-import { FEATURES } from '@/config/features';
+import { useFeatures } from '@/hooks/useFeatures';
 import {
   getSalesSummary,
   getTopSellingProducts,
@@ -40,7 +39,12 @@ import toast from 'react-hot-toast';
 export const Reports = () => {
   const { branchId } = useAuth();
   const navigate = useNavigate();
-  const { isEnabled: advancedReportsEnabled } = useFeature(FEATURES.MODULES.ADVANCED_REPORTS);
+  const {
+    hasAdvancedReports: advancedReportsEnabled,
+    hasInventoryReports,
+    hasPeriodComparison,
+    hasSalesAnalytics,
+  } = useFeatures();
   const [activeTab, setActiveTab] = useState('sales');
   const [period, setPeriod] = useState('month');
   const [loading, setLoading] = useState(true);
@@ -262,6 +266,31 @@ export const Reports = () => {
       {/* Sales Analytics Tab */}
       {activeTab === 'sales' && (
         <div className="space-y-6">
+          {!hasSalesAnalytics ? (
+            <Card>
+              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center">
+                <div className="w-16 h-16 bg-blue-100 dark:bg-blue-900 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <Lock className="w-8 h-8 text-blue-600 dark:text-blue-400" />
+                </div>
+                <h3 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">
+                  Sales Analytics
+                </h3>
+                <p className="text-slate-600 dark:text-slate-300 mb-2">
+                  Sales by Category, Revenue Trend, Payment Methods, and detailed sales analysis
+                </p>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+                  Unlock comprehensive sales analytics to understand your business performance better.
+                </p>
+                <a
+                  href="/settings"
+                  className="inline-flex items-center px-6 py-3 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors"
+                >
+                  Upgrade to Standard or Higher
+                </a>
+              </div>
+            </Card>
+          ) : (
+          <>
           {/* Summary Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <Card className="bg-gradient-to-br from-blue-500 to-blue-600 text-white">
@@ -486,12 +515,39 @@ export const Reports = () => {
               </div>
             )}
           </Card>
+          </>
+          )}
         </div>
       )}
 
       {/* Inventory Reports Tab */}
       {activeTab === 'inventory' && (
         <div className="space-y-6">
+          {!hasInventoryReports ? (
+            <Card>
+              <div className="bg-gradient-to-r from-green-50 to-emerald-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center">
+                <div className="w-16 h-16 bg-green-100 dark:bg-green-900 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <Lock className="w-8 h-8 text-green-600 dark:text-green-400" />
+                </div>
+                <h3 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">
+                  Inventory Reports
+                </h3>
+                <p className="text-slate-600 dark:text-slate-300 mb-2">
+                  Inventory Value, Low Stock, Expiring Products, and Stock Analysis
+                </p>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+                  Get detailed insights into your inventory levels, values, and stock health.
+                </p>
+                <a
+                  href="/settings"
+                  className="inline-flex items-center px-6 py-3 bg-green-600 text-white font-medium rounded-lg hover:bg-green-700 transition-colors"
+                >
+                  Upgrade to Standard or Higher
+                </a>
+              </div>
+            </Card>
+          ) : (
+          <>
           {/* Inventory Value Summary */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <Card className="bg-gradient-to-br from-blue-500 to-blue-600 text-white">
@@ -848,12 +904,39 @@ export const Reports = () => {
               </div>
             )}
           </Card>
+          </>
+          )}
         </div>
       )}
 
       {/* Period Comparison Tab */}
       {activeTab === 'comparison' && (
         <div className="space-y-6">
+          {!hasPeriodComparison ? (
+            <Card>
+              <div className="bg-gradient-to-r from-purple-50 to-violet-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center">
+                <div className="w-16 h-16 bg-purple-100 dark:bg-purple-900 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <Lock className="w-8 h-8 text-purple-600 dark:text-purple-400" />
+                </div>
+                <h3 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">
+                  Period Comparison
+                </h3>
+                <p className="text-slate-600 dark:text-slate-300 mb-2">
+                  Compare sales, revenue, and performance across different time periods
+                </p>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+                  Identify trends and patterns by comparing different periods side by side.
+                </p>
+                <a
+                  href="/settings"
+                  className="inline-flex items-center px-6 py-3 bg-purple-600 text-white font-medium rounded-lg hover:bg-purple-700 transition-colors"
+                >
+                  Upgrade to Standard or Higher
+                </a>
+              </div>
+            </Card>
+          ) : (
+          <>
           {/* Period Selection */}
           <Card>
             <div className="flex flex-wrap items-center gap-4">
@@ -1149,6 +1232,8 @@ export const Reports = () => {
                 </div>
               </Card>
             </>
+          )}
+          </>
           )}
         </div>
       )}

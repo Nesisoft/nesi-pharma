@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
-import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp } from 'lucide-react';
+import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock } from 'lucide-react';
 import db, { generateId, now } from '@/services/database/db';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { processAdjustment, ADJUSTMENT_REASONS, ADJUSTMENT_REASON_LABELS, REASON_DIRECTION } from '@/services/stockAdjustment';
 import { useFormValidation } from '@/hooks/useFormValidation';
@@ -12,6 +13,7 @@ import toast from 'react-hot-toast';
 
 export const Inventory = () => {
   const { userId, branchId, organizationId, user } = useAuth();
+  const { hasFefoRecommendations } = useFeatures();
   const [inventory, setInventory] = useState([]);
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -130,9 +132,11 @@ export const Inventory = () => {
       loadInventory();
       loadProducts();
       loadSuppliers();
-      loadFEFORecommendations();
+      if (hasFefoRecommendations) {
+        loadFEFORecommendations();
+      }
     }
-  }, [branchId, organizationId]);
+  }, [branchId, organizationId, hasFefoRecommendations]);
 
   const loadFEFORecommendations = async () => {
     if (!branchId) return;
@@ -453,7 +457,28 @@ export const Inventory = () => {
       )}
 
       {/* FEFO Recommendations Section */}
-      {fefoRecommendations && fefoRecommendations.products?.length > 0 && (
+      {!hasFefoRecommendations && (
+        <Card className="mt-6">
+          <div className="bg-gradient-to-r from-amber-50 to-orange-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-6 text-center">
+            <div className="w-12 h-12 bg-amber-100 dark:bg-amber-900 rounded-full flex items-center justify-center mx-auto mb-4">
+              <Lock className="w-6 h-6 text-amber-600 dark:text-amber-400" />
+            </div>
+            <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">
+              FEFO Recommendations
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
+              First Expiry First Out recommendations help minimize waste by prioritizing products nearing expiry.
+            </p>
+            <a
+              href="/settings"
+              className="inline-flex items-center px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-700 transition-colors"
+            >
+              Upgrade to Standard or Higher
+            </a>
+          </div>
+        </Card>
+      )}
+      {hasFefoRecommendations && fefoRecommendations && fefoRecommendations.products?.length > 0 && (
         <Card className="mt-6">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3">
