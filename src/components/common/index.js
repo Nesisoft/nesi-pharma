@@ -10,3 +10,12 @@ export { Modal } from "./Modal";
 export { ThemeToggle, ThemeSelector } from "./ThemeToggle";
 export { ExportButton } from "./ExportButton";
 export { FeatureUpgradePage } from "./FeatureUpgradePage";
+export {
+  SalesTrendChart,
+  RevenueProfitChart,
+  CategoryPieChart,
+  HourlySalesChart,
+  ProductPerformanceChart,
+  Sparkline,
+  ProfitGauge,
+} from "./Charts";

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
-import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X } from 'lucide-react';
+import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X, Clock, Play, Pause, History } from 'lucide-react';
 import db, { generateId, now } from '@/services/database/db';
 import { useAuth } from '@/hooks/useAuth';
 import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig } from '@/config/features';
@@ -16,6 +16,13 @@ import {
   restoreFromGoogleDrive,
   deleteGoogleDriveBackup,
   getBackupStats,
+  getBackupSchedule,
+  updateBackupSchedule,
+  startBackupScheduler,
+  stopBackupScheduler,
+  getSchedulerStatus,
+  getBackupHistory,
+  SCHEDULE_TYPES,
 } from '@/services/backup';
 import {
   getCurrentLicense,
@@ -75,6 +82,17 @@ export const Settings = () => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [backupToDelete, setBackupToDelete] = useState(null);
   const fileInputRef = useRef(null);
+
+  // Backup Scheduler State
+  const [backupSchedule, setBackupSchedule] = useState({
+    enabled: false,
+    schedule_type: 'daily',
+    last_run: null,
+    next_run: null,
+  });
+  const [schedulerStatus, setSchedulerStatus] = useState({ running: false });
+  const [backupHistory, setBackupHistory] = useState([]);
+  const [loadingScheduler, setLoadingScheduler] = useState(false);
 
   // License Settings
   const [licenseInfo, setLicenseInfo] = useState(null);
@@ -358,6 +376,83 @@ export const Settings = () => {
 
   const formatDate = (dateString) => {
     return new Date(dateString).toLocaleString();
+  };
+
+  // Backup Scheduler Functions
+  const loadBackupSchedulerInfo = async () => {
+    if (!organizationId) return;
+    setLoadingScheduler(true);
+    try {
+      const [schedule, status, history] = await Promise.all([
+        getBackupSchedule(organizationId),
+        getSchedulerStatus(organizationId),
+        getBackupHistory(organizationId, { limit: 10 }),
+      ]);
+      setBackupSchedule(schedule);
+      setSchedulerStatus(status);
+      setBackupHistory(history);
+    } catch (error) {
+      console.error('Error loading scheduler info:', error);
+    } finally {
+      setLoadingScheduler(false);
+    }
+  };
+
+  const handleScheduleToggle = async (enabled) => {
+    try {
+      const updatedSchedule = await updateBackupSchedule(organizationId, {
+        ...backupSchedule,
+        enabled,
+      });
+      setBackupSchedule(updatedSchedule);
+
+      if (enabled) {
+        startBackupScheduler(organizationId);
+        toast.success('Automatic backups enabled');
+      } else {
+        stopBackupScheduler();
+        toast.success('Automatic backups disabled');
+      }
+
+      // Reload scheduler status
+      const status = await getSchedulerStatus(organizationId);
+      setSchedulerStatus(status);
+    } catch (error) {
+      console.error('Error toggling schedule:', error);
+      toast.error('Failed to update backup schedule');
+    }
+  };
+
+  const handleScheduleTypeChange = async (scheduleType) => {
+    try {
+      const updatedSchedule = await updateBackupSchedule(organizationId, {
+        ...backupSchedule,
+        schedule_type: scheduleType,
+      });
+      setBackupSchedule(updatedSchedule);
+      toast.success(`Backup schedule changed to ${scheduleType}`);
+    } catch (error) {
+      console.error('Error changing schedule type:', error);
+      toast.error('Failed to update backup schedule');
+    }
+  };
+
+  const getScheduleDescription = (type) => {
+    switch (type) {
+      case 'hourly': return 'Every hour';
+      case 'daily': return 'Once per day (at midnight)';
+      case 'weekly': return 'Once per week (Sunday at midnight)';
+      default: return type;
+    }
+  };
+
+  const getBackupStatusBadge = (status) => {
+    switch (status) {
+      case 'success': return <Badge variant="success" size="sm">Success</Badge>;
+      case 'failed': return <Badge variant="danger" size="sm">Failed</Badge>;
+      case 'in_progress': return <Badge variant="warning" size="sm">In Progress</Badge>;
+      default: return <Badge variant="secondary" size="sm">{status}</Badge>;
+    }
   };
 
   // License Functions
@@ -971,6 +1066,143 @@ export const Settings = () => {
                   <Alert
                     type="warning"
                     message="Restoring a backup will replace all current data. Make sure to create a backup first."
+                  />
+                </div>
+              </Card>
+
+              {/* Automatic Backup Scheduler Card */}
+              <Card title="Automatic Backups" subtitle="Schedule automatic local backups">
+                <div className="space-y-4">
+                  {/* Load Schedule Button */}
+                  {!backupSchedule.id && (
+                    <Button
+                      variant="secondary"
+                      icon={loadingScheduler ? Loader2 : RefreshCw}
+                      onClick={loadBackupSchedulerInfo}
+                      disabled={loadingScheduler}
+                    >
+                      {loadingScheduler ? 'Loading...' : 'Load Scheduler Settings'}
+                    </Button>
+                  )}
+
+                  {backupSchedule.id && (
+                    <>
+                      {/* Enable/Disable Toggle */}
+                      <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <div className="flex items-center space-x-4">
+                          <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${backupSchedule.enabled ? 'bg-green-100' : 'bg-slate-200'}`}>
+                            <Clock className={`w-6 h-6 ${backupSchedule.enabled ? 'text-green-600' : 'text-slate-500'}`} />
+                          </div>
+                          <div>
+                            <h4 className="font-medium text-slate-900 dark:text-white">Automatic Backups</h4>
+                            <p className="text-sm text-slate-600 dark:text-slate-300">
+                              {backupSchedule.enabled ? 'Backups are running automatically' : 'Backups are paused'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center space-x-3">
+                          <Button
+                            variant={backupSchedule.enabled ? 'danger' : 'primary'}
+                            icon={backupSchedule.enabled ? Pause : Play}
+                            onClick={() => handleScheduleToggle(!backupSchedule.enabled)}
+                          >
+                            {backupSchedule.enabled ? 'Disable' : 'Enable'}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Schedule Type Selection */}
+                      <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <h4 className="font-medium text-slate-900 dark:text-white mb-3">Backup Frequency</h4>
+                        <div className="grid grid-cols-3 gap-3">
+                          {Object.values(SCHEDULE_TYPES).map((type) => (
+                            <button
+                              key={type}
+                              onClick={() => handleScheduleTypeChange(type)}
+                              className={`p-3 rounded-lg border-2 transition-all ${
+                                backupSchedule.schedule_type === type
+                                  ? 'border-blue-500 bg-blue-50 text-blue-700'
+                                  : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              <p className="font-medium capitalize">{type}</p>
+                              <p className="text-xs mt-1 opacity-75">{getScheduleDescription(type)}</p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Schedule Status */}
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                          <p className="text-sm text-slate-600 dark:text-slate-300">Last Backup</p>
+                          <p className="font-medium text-slate-900 dark:text-white">
+                            {backupSchedule.last_run ? formatDate(backupSchedule.last_run) : 'Never'}
+                          </p>
+                        </div>
+                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                          <p className="text-sm text-slate-600 dark:text-slate-300">Next Backup</p>
+                          <p className="font-medium text-slate-900 dark:text-white">
+                            {backupSchedule.enabled && backupSchedule.next_run
+                              ? formatDate(backupSchedule.next_run)
+                              : 'Not scheduled'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Scheduler Status Badge */}
+                      <div className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                        <span className="text-sm text-slate-600 dark:text-slate-300">Scheduler Status</span>
+                        <div className="flex items-center space-x-2">
+                          <div className={`w-2 h-2 rounded-full ${schedulerStatus.running ? 'bg-green-500' : 'bg-slate-400'}`} />
+                          <span className="text-sm font-medium text-slate-900 dark:text-white">
+                            {schedulerStatus.running ? 'Running' : 'Stopped'}
+                          </span>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Backup History */}
+                  {backupHistory.length > 0 && (
+                    <div className="border border-slate-200 dark:border-slate-700 rounded-lg">
+                      <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-700">
+                        <div className="flex items-center space-x-2">
+                          <History className="w-4 h-4 text-slate-500" />
+                          <h4 className="font-medium text-slate-900 dark:text-white">Backup History</h4>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={RefreshCw}
+                          onClick={loadBackupSchedulerInfo}
+                          disabled={loadingScheduler}
+                        >
+                          Refresh
+                        </Button>
+                      </div>
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700">
+                        {backupHistory.map((backup) => (
+                          <div key={backup.id} className="flex items-center justify-between p-3 hover:bg-slate-50 dark:hover:bg-slate-800">
+                            <div>
+                              <p className="font-medium text-sm text-slate-900 dark:text-white">
+                                {backup.backup_type === 'local' ? 'Local Backup' : 'Google Drive Backup'}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                {formatDate(backup.created_at)}
+                                {backup.file_size && ` • ${formatBytes(backup.file_size)}`}
+                              </p>
+                            </div>
+                            {getBackupStatusBadge(backup.status)}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <Alert
+                    type="info"
+                    message="Automatic backups run in the background while the app is open. Backups are saved locally to your downloads folder."
                   />
                 </div>
               </Card>

@@ -959,6 +959,269 @@ export const getFEFORecommendations = async (branchId) => {
   }
 };
 
+// Dashboard Analytics - Sales Trend for Last 7 Days
+export const getDailySalesTrend = async (branchId, days = 7) => {
+  try {
+    const result = [];
+    const now = new Date();
+
+    for (let i = days - 1; i >= 0; i--) {
+      const date = new Date(now);
+      date.setDate(date.getDate() - i);
+      const dateStr = date.toISOString().split('T')[0];
+
+      const sales = await db.sales
+        .where('branch_id')
+        .equals(branchId)
+        .filter(sale => sale.sale_date.startsWith(dateStr) && sale.status === 'completed')
+        .toArray();
+
+      const saleIds = sales.map(s => s.id);
+      const saleItems = await db.sale_items
+        .filter(item => saleIds.includes(item.sale_id))
+        .toArray();
+
+      const revenue = sales.reduce((sum, s) => sum + (s.total_amount || 0), 0);
+      const cost = saleItems.reduce((sum, item) => sum + ((item.cost_price || 0) * (item.quantity || 0)), 0);
+      const profit = revenue - cost;
+
+      result.push({
+        date: dateStr,
+        label: date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+        shortLabel: date.toLocaleDateString('en-US', { weekday: 'short' }),
+        revenue,
+        cost,
+        profit,
+        transactions: sales.length,
+      });
+    }
+
+    return result;
+  } catch (error) {
+    console.error('Error getting daily sales trend:', error);
+    throw error;
+  }
+};
+
+// Dashboard Analytics - Profit Analysis
+export const getProfitAnalysis = async (branchId, period = 'month') => {
+  try {
+    const { start, end } = getDateRange(period);
+
+    const sales = await db.sales
+      .where('branch_id')
+      .equals(branchId)
+      .filter(sale => sale.sale_date >= start && sale.sale_date <= end && sale.status === 'completed')
+      .toArray();
+
+    const saleIds = sales.map(s => s.id);
+    const saleItems = await db.sale_items
+      .filter(item => saleIds.includes(item.sale_id))
+      .toArray();
+
+    const totalRevenue = sales.reduce((sum, s) => sum + (s.total_amount || 0), 0);
+    const totalCost = saleItems.reduce((sum, item) => sum + ((item.cost_price || 0) * (item.quantity || 0)), 0);
+    const grossProfit = totalRevenue - totalCost;
+    const profitMargin = totalRevenue > 0 ? (grossProfit / totalRevenue * 100) : 0;
+
+    // Calculate average daily profit
+    const daysDiff = Math.max(1, Math.ceil((new Date(end) - new Date(start)) / (1000 * 60 * 60 * 24)));
+    const avgDailyProfit = grossProfit / daysDiff;
+    const avgDailyRevenue = totalRevenue / daysDiff;
+
+    // Get previous period for comparison
+    const prevStart = new Date(start);
+    const prevEnd = new Date(end);
+    const periodDays = Math.ceil((prevEnd - prevStart) / (1000 * 60 * 60 * 24));
+    prevStart.setDate(prevStart.getDate() - periodDays);
+    prevEnd.setDate(prevEnd.getDate() - periodDays);
+
+    const prevSales = await db.sales
+      .where('branch_id')
+      .equals(branchId)
+      .filter(sale =>
+        sale.sale_date >= prevStart.toISOString() &&
+        sale.sale_date <= prevEnd.toISOString() &&
+        sale.status === 'completed'
+      )
+      .toArray();
+
+    const prevSaleIds = prevSales.map(s => s.id);
+    const prevSaleItems = await db.sale_items
+      .filter(item => prevSaleIds.includes(item.sale_id))
+      .toArray();
+
+    const prevRevenue = prevSales.reduce((sum, s) => sum + (s.total_amount || 0), 0);
+    const prevCost = prevSaleItems.reduce((sum, item) => sum + ((item.cost_price || 0) * (item.quantity || 0)), 0);
+    const prevProfit = prevRevenue - prevCost;
+
+    // Calculate growth percentages
+    const revenueGrowth = prevRevenue > 0 ? ((totalRevenue - prevRevenue) / prevRevenue * 100) : 0;
+    const profitGrowth = prevProfit > 0 ? ((grossProfit - prevProfit) / prevProfit * 100) : 0;
+
+    return {
+      totalRevenue,
+      totalCost,
+      grossProfit,
+      profitMargin: profitMargin.toFixed(1),
+      avgDailyProfit,
+      avgDailyRevenue,
+      transactions: sales.length,
+      itemsSold: saleItems.reduce((sum, item) => sum + (item.quantity || 0), 0),
+      revenueGrowth: revenueGrowth.toFixed(1),
+      profitGrowth: profitGrowth.toFixed(1),
+      prevRevenue,
+      prevProfit,
+    };
+  } catch (error) {
+    console.error('Error getting profit analysis:', error);
+    throw error;
+  }
+};
+
+// Dashboard Analytics - Category Breakdown for Pie Chart
+export const getCategoryBreakdown = async (branchId, period = 'month') => {
+  try {
+    const { start, end } = getDateRange(period);
+
+    const sales = await db.sales
+      .where('branch_id')
+      .equals(branchId)
+      .filter(sale => sale.sale_date >= start && sale.sale_date <= end && sale.status === 'completed')
+      .toArray();
+
+    const saleIds = sales.map(s => s.id);
+    const saleItems = await db.sale_items
+      .filter(item => saleIds.includes(item.sale_id))
+      .toArray();
+
+    // Get products and categories
+    const productIds = [...new Set(saleItems.map(item => item.product_id))];
+    const products = await db.products
+      .filter(p => productIds.includes(p.id))
+      .toArray();
+
+    const categories = await db.product_categories.toArray();
+    const categoryMap = categories.reduce((acc, c) => {
+      acc[c.id] = c.name;
+      return acc;
+    }, {});
+
+    const productMap = products.reduce((acc, p) => {
+      acc[p.id] = categoryMap[p.category_id] || 'Uncategorized';
+      return acc;
+    }, {});
+
+    // Aggregate by category
+    const categoryTotals = {};
+    for (const item of saleItems) {
+      const category = productMap[item.product_id] || 'Uncategorized';
+      if (!categoryTotals[category]) {
+        categoryTotals[category] = 0;
+      }
+      categoryTotals[category] += item.subtotal || 0;
+    }
+
+    // Convert to array and sort
+    const result = Object.entries(categoryTotals)
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 8); // Top 8 categories
+
+    return result;
+  } catch (error) {
+    console.error('Error getting category breakdown:', error);
+    throw error;
+  }
+};
+
+// Dashboard Analytics - Product Performance Metrics
+export const getProductPerformanceMetrics = async (branchId, period = 'month') => {
+  try {
+    const { start, end } = getDateRange(period);
+
+    const sales = await db.sales
+      .where('branch_id')
+      .equals(branchId)
+      .filter(sale => sale.sale_date >= start && sale.sale_date <= end && sale.status === 'completed')
+      .toArray();
+
+    const saleIds = sales.map(s => s.id);
+    const saleItems = await db.sale_items
+      .filter(item => saleIds.includes(item.sale_id))
+      .toArray();
+
+    // Get products
+    const productIds = [...new Set(saleItems.map(item => item.product_id))];
+    const products = await db.products
+      .filter(p => productIds.includes(p.id))
+      .toArray();
+
+    const productMap = products.reduce((acc, p) => {
+      acc[p.id] = p;
+      return acc;
+    }, {});
+
+    // Aggregate by product
+    const productStats = {};
+    for (const item of saleItems) {
+      const product = productMap[item.product_id];
+      if (!product) continue;
+
+      if (!productStats[item.product_id]) {
+        productStats[item.product_id] = {
+          id: item.product_id,
+          name: product.name,
+          genericName: product.generic_name,
+          quantity: 0,
+          revenue: 0,
+          cost: 0,
+          profit: 0,
+          transactions: new Set(),
+        };
+      }
+
+      const revenue = item.subtotal || 0;
+      const cost = (item.cost_price || 0) * (item.quantity || 0);
+
+      productStats[item.product_id].quantity += item.quantity || 0;
+      productStats[item.product_id].revenue += revenue;
+      productStats[item.product_id].cost += cost;
+      productStats[item.product_id].profit += revenue - cost;
+      productStats[item.product_id].transactions.add(item.sale_id);
+    }
+
+    // Convert to array with calculated metrics
+    const result = Object.values(productStats)
+      .map(p => ({
+        ...p,
+        transactionCount: p.transactions.size,
+        avgSaleValue: p.transactions.size > 0 ? p.revenue / p.transactions.size : 0,
+        profitMargin: p.revenue > 0 ? ((p.profit / p.revenue) * 100).toFixed(1) : 0,
+        avgPrice: p.quantity > 0 ? p.revenue / p.quantity : 0,
+      }))
+      .sort((a, b) => b.revenue - a.revenue);
+
+    // Add rankings
+    result.forEach((p, idx) => {
+      p.rank = idx + 1;
+    });
+
+    return {
+      products: result,
+      totalProducts: result.length,
+      topPerformer: result[0] || null,
+      worstPerformer: result[result.length - 1] || null,
+      avgProfitMargin: result.length > 0
+        ? (result.reduce((sum, p) => sum + parseFloat(p.profitMargin), 0) / result.length).toFixed(1)
+        : 0,
+    };
+  } catch (error) {
+    console.error('Error getting product performance metrics:', error);
+    throw error;
+  }
+};
+
 export default {
   getDateRange,
   getSalesSummary,
@@ -974,4 +1237,9 @@ export default {
   getPeriodComparisonReport,
   getDeadStockReport,
   getFEFORecommendations,
+  // Dashboard analytics
+  getDailySalesTrend,
+  getProfitAnalysis,
+  getCategoryBreakdown,
+  getProductPerformanceMetrics,
 };

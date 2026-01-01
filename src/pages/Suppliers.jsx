@@ -27,6 +27,9 @@ import {
   toggleSupplierStatus,
   getSupplierPurchaseHistory,
   getSupplierStats,
+  getSupplierPerformance,
+  getSupplierPurchaseOrders,
+  getSupplierGoodsReceipts,
 } from '@/services/suppliers';
 import { formatCurrency } from '@/services/receipt';
 import { useFormValidation } from '@/hooks/useFormValidation';
@@ -48,6 +51,10 @@ export const Suppliers = () => {
   const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [supplierStats, setSupplierStats] = useState(null);
   const [purchaseHistory, setPurchaseHistory] = useState([]);
+  const [supplierPerformance, setSupplierPerformance] = useState(null);
+  const [purchaseOrders, setPurchaseOrders] = useState([]);
+  const [goodsReceipts, setGoodsReceipts] = useState([]);
+  const [viewTab, setViewTab] = useState('overview');
 
   const [saving, setSaving] = useState(false);
 
@@ -208,14 +215,21 @@ export const Suppliers = () => {
   const openViewModal = async (supplier) => {
     setSelectedSupplier(supplier);
     setShowViewModal(true);
+    setViewTab('overview');
 
     try {
-      const [stats, history] = await Promise.all([
+      const [stats, history, performance, orders, receipts] = await Promise.all([
         getSupplierStats(supplier.id, branchId),
         getSupplierPurchaseHistory(supplier.id, branchId),
+        getSupplierPerformance(supplier.id, branchId),
+        getSupplierPurchaseOrders(supplier.id, branchId, 20),
+        getSupplierGoodsReceipts(supplier.id, branchId, 20),
       ]);
       setSupplierStats(stats);
       setPurchaseHistory(history);
+      setSupplierPerformance(performance);
+      setPurchaseOrders(orders);
+      setGoodsReceipts(receipts);
     } catch (error) {
       console.error('Error loading supplier details:', error);
     }
@@ -679,9 +693,13 @@ export const Suppliers = () => {
           setSelectedSupplier(null);
           setSupplierStats(null);
           setPurchaseHistory([]);
+          setSupplierPerformance(null);
+          setPurchaseOrders([]);
+          setGoodsReceipts([]);
+          setViewTab('overview');
         }}
         title="Supplier Details"
-        size="lg"
+        size="xl"
       >
         {selectedSupplier && (
           <div className="space-y-6">
@@ -759,73 +777,226 @@ export const Suppliers = () => {
               </div>
             )}
 
-            {/* Stats */}
-            {supplierStats && (
-              <div className="grid grid-cols-4 gap-4">
-                <div className="text-center p-3 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                  <p className="text-xs text-green-600 dark:text-green-400">Total Purchases</p>
-                  <p className="text-lg font-bold text-green-900 dark:text-green-100">
-                    {supplierStats.totalPurchases}
-                  </p>
+            {/* Tabs */}
+            <div className="flex gap-2 border-b border-slate-200 dark:border-slate-700">
+              <button
+                onClick={() => setViewTab('overview')}
+                className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
+                  viewTab === 'overview'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Overview
+              </button>
+              <button
+                onClick={() => setViewTab('orders')}
+                className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
+                  viewTab === 'orders'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Purchase Orders ({purchaseOrders.length})
+              </button>
+              <button
+                onClick={() => setViewTab('receipts')}
+                className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
+                  viewTab === 'receipts'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                Goods Receipts ({goodsReceipts.length})
+              </button>
+            </div>
+
+            {/* Overview Tab */}
+            {viewTab === 'overview' && (
+              <>
+                {/* Performance Metrics */}
+                {supplierPerformance && (
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="text-center p-3 bg-green-50 dark:bg-green-900/20 rounded-lg">
+                      <p className="text-xs text-green-600 dark:text-green-400">Completion Rate</p>
+                      <p className="text-xl font-bold text-green-900 dark:text-green-100">
+                        {supplierPerformance.completionRate}%
+                      </p>
+                    </div>
+                    <div className="text-center p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
+                      <p className="text-xs text-blue-600 dark:text-blue-400">Total Orders</p>
+                      <p className="text-xl font-bold text-blue-900 dark:text-blue-100">
+                        {supplierPerformance.totalOrders}
+                      </p>
+                    </div>
+                    <div className="text-center p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
+                      <p className="text-xs text-purple-600 dark:text-purple-400">Avg Delivery</p>
+                      <p className="text-xl font-bold text-purple-900 dark:text-purple-100">
+                        {supplierPerformance.avgDeliveryDays} days
+                      </p>
+                    </div>
+                    <div className="text-center p-3 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
+                      <p className="text-xs text-orange-600 dark:text-orange-400">Total Value</p>
+                      <p className="text-xl font-bold text-orange-900 dark:text-orange-100">
+                        {formatCurrency(supplierPerformance.totalGoodsValue)}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Order Status Summary */}
+                {supplierPerformance && (
+                  <div className="grid grid-cols-4 gap-2">
+                    <div className="text-center p-2 bg-slate-50 dark:bg-slate-800 rounded">
+                      <p className="text-xs text-slate-500">Completed</p>
+                      <p className="font-bold text-green-600">{supplierPerformance.completedOrders}</p>
+                    </div>
+                    <div className="text-center p-2 bg-slate-50 dark:bg-slate-800 rounded">
+                      <p className="text-xs text-slate-500">Pending</p>
+                      <p className="font-bold text-blue-600">{supplierPerformance.pendingOrders}</p>
+                    </div>
+                    <div className="text-center p-2 bg-slate-50 dark:bg-slate-800 rounded">
+                      <p className="text-xs text-slate-500">Cancelled</p>
+                      <p className="font-bold text-red-600">{supplierPerformance.cancelledOrders}</p>
+                    </div>
+                    <div className="text-center p-2 bg-slate-50 dark:bg-slate-800 rounded">
+                      <p className="text-xs text-slate-500">Recent (30d)</p>
+                      <p className="font-bold text-slate-700 dark:text-slate-300">{supplierPerformance.recentOrders}</p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Purchase History */}
+                <div>
+                  <h4 className="font-medium text-slate-900 dark:text-white mb-3">Recent Inventory</h4>
+                  {purchaseHistory.length > 0 ? (
+                    <div className="space-y-2 max-h-48 overflow-y-auto">
+                      {purchaseHistory.slice(0, 8).map((record) => (
+                        <div
+                          key={record.id}
+                          className="p-2 border border-slate-200 dark:border-slate-700 rounded-lg text-sm"
+                        >
+                          <div className="flex justify-between items-center">
+                            <div>
+                              <p className="font-medium text-slate-900 dark:text-white">
+                                {record.product_name}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                Batch: {record.batch_number || 'N/A'} | Qty: {record.quantity_in_stock}
+                              </p>
+                            </div>
+                            <span className="font-bold text-green-600 dark:text-green-400">
+                              {formatCurrency((record.cost_price || 0) * (record.quantity_in_stock || 0))}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-slate-500 text-center py-4">No purchase history</p>
+                  )}
                 </div>
-                <div className="text-center p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                  <p className="text-xs text-blue-600 dark:text-blue-400">Total Value</p>
-                  <p className="text-lg font-bold text-blue-900 dark:text-blue-100">
-                    {formatCurrency(supplierStats.totalValue)}
-                  </p>
-                </div>
-                <div className="text-center p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-                  <p className="text-xs text-purple-600 dark:text-purple-400">Products</p>
-                  <p className="text-lg font-bold text-purple-900 dark:text-purple-100">
-                    {supplierStats.uniqueProducts}
-                  </p>
-                </div>
-                <div className="text-center p-3 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
-                  <p className="text-xs text-orange-600 dark:text-orange-400">Last Purchase</p>
-                  <p className="text-lg font-bold text-orange-900 dark:text-orange-100">
-                    {supplierStats.lastPurchase
-                      ? new Date(supplierStats.lastPurchase).toLocaleDateString()
-                      : 'Never'}
-                  </p>
-                </div>
+              </>
+            )}
+
+            {/* Purchase Orders Tab */}
+            {viewTab === 'orders' && (
+              <div className="space-y-3">
+                <h4 className="font-medium text-slate-900 dark:text-white">Purchase Order History</h4>
+                {purchaseOrders.length > 0 ? (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    {purchaseOrders.map((order) => (
+                      <div
+                        key={order.id}
+                        className="p-3 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      >
+                        <div className="flex justify-between items-start">
+                          <div>
+                            <p className="font-medium text-slate-900 dark:text-white">
+                              {order.po_number}
+                            </p>
+                            <p className="text-sm text-slate-500">
+                              {order.itemCount} items | Created: {new Date(order.created_at).toLocaleDateString()}
+                            </p>
+                            {order.expected_date && (
+                              <p className="text-xs text-slate-400">
+                                Expected: {new Date(order.expected_date).toLocaleDateString()}
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right">
+                            <Badge
+                              variant={
+                                order.status === 'received' || order.status === 'closed' ? 'success' :
+                                order.status === 'cancelled' ? 'danger' :
+                                order.status === 'approved' || order.status === 'sent' ? 'primary' :
+                                'default'
+                              }
+                            >
+                              {order.status}
+                            </Badge>
+                            <p className="text-sm font-bold text-blue-600 mt-1">
+                              {formatCurrency(order.totalValue)}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-slate-500 text-center py-8">No purchase orders found</p>
+                )}
               </div>
             )}
 
-            {/* Purchase History */}
-            <div>
-              <h4 className="font-medium text-slate-900 dark:text-white mb-3">Purchase History</h4>
-              {purchaseHistory.length > 0 ? (
-                <div className="space-y-3 max-h-60 overflow-y-auto">
-                  {purchaseHistory.slice(0, 10).map((record) => (
-                    <div
-                      key={record.id}
-                      className="p-3 border border-slate-200 dark:border-slate-700 rounded-lg"
-                    >
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <p className="font-medium text-slate-900 dark:text-white">
-                            {record.product_name}
-                          </p>
-                          <p className="text-sm text-slate-500">
-                            Batch: {record.batch_number || 'N/A'} | Qty: {record.quantity_in_stock}
-                          </p>
-                          <p className="text-xs text-slate-400">
-                            {record.date_received
-                              ? new Date(record.date_received).toLocaleDateString()
-                              : new Date(record.created_at).toLocaleDateString()}
-                          </p>
+            {/* Goods Receipts Tab */}
+            {viewTab === 'receipts' && (
+              <div className="space-y-3">
+                <h4 className="font-medium text-slate-900 dark:text-white">Goods Receipt History</h4>
+                {goodsReceipts.length > 0 ? (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    {goodsReceipts.map((receipt) => (
+                      <div
+                        key={receipt.id}
+                        className="p-3 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      >
+                        <div className="flex justify-between items-start">
+                          <div>
+                            <p className="font-medium text-slate-900 dark:text-white">
+                              {receipt.grn_number}
+                            </p>
+                            <p className="text-sm text-slate-500">
+                              {receipt.itemCount} items | Received: {new Date(receipt.received_date || receipt.created_at).toLocaleDateString()}
+                            </p>
+                            {receipt.invoice_number && (
+                              <p className="text-xs text-slate-400">
+                                Invoice: {receipt.invoice_number}
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right">
+                            <Badge
+                              variant={
+                                receipt.status === 'posted' ? 'success' :
+                                receipt.status === 'cancelled' ? 'danger' :
+                                'default'
+                              }
+                            >
+                              {receipt.status}
+                            </Badge>
+                            <p className="text-sm font-bold text-green-600 mt-1">
+                              {formatCurrency(receipt.totalValue)}
+                            </p>
+                          </div>
                         </div>
-                        <span className="font-bold text-green-600 dark:text-green-400">
-                          {formatCurrency((record.cost_price || 0) * (record.quantity_in_stock || 0))}
-                        </span>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-slate-500 text-center py-4">No purchase history</p>
-              )}
-            </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-slate-500 text-center py-8">No goods receipts found</p>
+                )}
+              </div>
+            )}
 
             {/* Notes */}
             {selectedSupplier.notes && (
@@ -843,6 +1014,10 @@ export const Suppliers = () => {
                   setSelectedSupplier(null);
                   setSupplierStats(null);
                   setPurchaseHistory([]);
+                  setSupplierPerformance(null);
+                  setPurchaseOrders([]);
+                  setGoodsReceipts([]);
+                  setViewTab('overview');
                 }}
               >
                 Close
