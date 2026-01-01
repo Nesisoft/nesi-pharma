@@ -1,12 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Menu, Search, Bell, User as UserIcon, LogOut, Settings as SettingsIcon, CheckCircle, AlertCircle, Package, Clock } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import { ThemeToggle } from '@/components/common/ThemeToggle';
 import { useNavigate } from 'react-router-dom';
 import { getUserNotifications, getUnreadCount, markNotificationAsRead, NOTIFICATION_TYPES } from '@/services/notifications';
 
 export const Header = ({ onMenuToggle, onProfileClick }) => {
   const { user, userId, logout } = useAuth();
+  const { hasNotifications } = useFeatures();
   const navigate = useNavigate();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -139,7 +141,8 @@ export const Header = ({ onMenuToggle, onProfileClick }) => {
       <div className="flex items-center space-x-4">
         <ThemeToggle size="md" />
 
-        {/* Notifications Dropdown */}
+        {/* Notifications Dropdown - Only for Standard+ tier */}
+        {hasNotifications && (
         <div className="relative" ref={notificationMenuRef}>
           <button
             onClick={() => setShowNotifications(!showNotifications)}
@@ -228,6 +231,7 @@ export const Header = ({ onMenuToggle, onProfileClick }) => {
             </div>
           )}
         </div>
+        )}
 
         <div className="relative pl-4 border-l border-slate-200 dark:border-slate-700" ref={userMenuRef}>
           <button

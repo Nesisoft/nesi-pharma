@@ -8,10 +8,12 @@ import { SectionErrorBoundary } from '../SectionErrorBoundary';
 import { useIdleTimer } from '@/hooks/useIdleTimer';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import { requiresPasswordChange } from '@/services/auth';
 
 export const MainLayout = ({ children }) => {
   const { userId, refreshUser } = useAuth();
+  const { hasNotifications } = useFeatures();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [passwordChangeRequired, setPasswordChangeRequired] = useState(false);
@@ -38,8 +40,8 @@ export const MainLayout = ({ children }) => {
       <Sidebar isOpen={sidebarOpen} />
 
       <div className={`flex-1 transition-all duration-300 ${sidebarOpen ? 'ml-64' : 'ml-20'}`}>
-        {/* Notification Permission Banner */}
-        <NotificationBanner />
+        {/* Notification Permission Banner - Only for Standard+ tier */}
+        {hasNotifications && <NotificationBanner />}
 
         <Header
           onMenuToggle={() => setSidebarOpen(!sidebarOpen)}
