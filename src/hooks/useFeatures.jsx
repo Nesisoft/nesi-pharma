@@ -62,6 +62,8 @@ export function FeaturesProvider({ children }) {
     hasCustomers: features[FEATURES.MODULES.CUSTOMERS] ?? false,
     hasPrescriptions: features[FEATURES.MODULES.PRESCRIPTIONS] ?? false,
     hasSuppliers: features[FEATURES.MODULES.SUPPLIERS] ?? false,
+    hasCashReconciliation: features[FEATURES.MODULES.CASH_RECONCILIATION] ?? false,
+    hasNotifications: features[FEATURES.MODULES.NOTIFICATIONS] ?? false,
   };
 
   return (

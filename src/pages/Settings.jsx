@@ -42,7 +42,7 @@ import toast from 'react-hot-toast';
 
 export const Settings = () => {
   const { user, organizationId } = useAuth();
-  const { hasBackupRestore } = useFeatures();
+  const { hasBackupRestore, hasCashReconciliation } = useFeatures();
   const [activeTab, setActiveTab] = useState('pharmacy');
   const [loading, setLoading] = useState(false);
 
@@ -697,28 +697,45 @@ export const Settings = () => {
                   />
                 </div>
 
-                {/* Cash Session Requirement Toggle */}
-                <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-                        Require Cash Session for POS
+                {/* Cash Session Requirement Toggle - Only for Standard+ tier with Cash Reconciliation */}
+                {hasCashReconciliation ? (
+                  <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                          Require Cash Session for POS
+                        </label>
+                        <p className="text-sm text-slate-500 mt-1">
+                          When enabled, users must open a cash session before they can process sales in POS
+                        </p>
+                      </div>
+                      <label className="relative inline-flex items-center cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={systemSettings.require_cash_session === true || systemSettings.require_cash_session === 'true'}
+                          onChange={(e) => setSystemSettings({ ...systemSettings, require_cash_session: e.target.checked })}
+                          className="sr-only peer"
+                        />
+                        <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white dark:bg-slate-800 after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
                       </label>
-                      <p className="text-sm text-slate-500 mt-1">
-                        When enabled, users must open a cash session before they can process sales in POS
-                      </p>
                     </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={systemSettings.require_cash_session === true || systemSettings.require_cash_session === 'true'}
-                        onChange={(e) => setSystemSettings({ ...systemSettings, require_cash_session: e.target.checked })}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white dark:bg-slate-800 after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                    </label>
                   </div>
-                </div>
+                ) : (
+                  <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
+                    <div className="flex items-center justify-between opacity-60">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                          Require Cash Session for POS
+                          <Badge variant="secondary" size="sm" className="ml-2">Standard+</Badge>
+                        </label>
+                        <p className="text-sm text-slate-500 mt-1">
+                          This feature requires Cash Reconciliation, available in Standard tier and above
+                        </p>
+                      </div>
+                      <Lock className="w-5 h-5 text-slate-400" />
+                    </div>
+                  </div>
+                )}
 
                 <Input
                   label="Receipt Header"
