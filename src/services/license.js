@@ -165,16 +165,30 @@ export const verifyLicenseKey = async (licenseKey) => {
       };
     }
 
+    // Tier is already normalized to lowercase by licenseApi
+    const tier = response.tier || response.license?.tier?.toLowerCase();
+
     return {
       valid: true,
-      tier: response.tier || response.license?.tier,
-      tierName: TIER_DISPLAY_NAMES[response.tier || response.license?.tier] || response.tier,
-      status: response.status || response.license?.status,
+      tier: tier,
+      tierName: TIER_DISPLAY_NAMES[tier] || tier,
+      status: response.status || response.license?.status?.toLowerCase(),
       license: response.license,
       message: response.message,
     };
   } catch (error) {
-    // If API is unreachable, fall back to offline validation
+    // Check for CORS errors
+    if (error.message.includes('CORS')) {
+      console.warn('CORS error when verifying license, falling back to offline validation:', error.message);
+      const offlineResult = validateLicenseOffline(licenseKey);
+      if (offlineResult.valid) {
+        offlineResult.corsError = true;
+        offlineResult.message = 'License format validated offline (CORS issue - server verification unavailable)';
+      }
+      return offlineResult;
+    }
+
+    // If API is unreachable for other reasons, fall back to offline validation
     console.warn('License API unreachable, falling back to offline validation:', error.message);
     return validateLicenseOffline(licenseKey);
   }
@@ -183,6 +197,10 @@ export const verifyLicenseKey = async (licenseKey) => {
 /**
  * Offline license validation (fallback when API is unreachable)
  * Only validates format, cannot verify with server
+ *
+ * Server generates keys in format: XXXX-XXXX-XXXX-XXXX-XXXX
+ * Example: S2PQ-UACH-4MLL-UZHH-9CPQ
+ * First character indicates tier: B=Basic, S=Standard, P=Professional, E=Enterprise
  */
 const validateLicenseOffline = (licenseKey) => {
   if (!licenseKey || typeof licenseKey !== 'string') {
@@ -190,16 +208,19 @@ const validateLicenseOffline = (licenseKey) => {
   }
 
   const key = licenseKey.trim().toUpperCase();
-  const pattern = /^([BSPE][A-Z0-9]{3})-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})-(\d{2})$/;
+
+  // Pattern: 5 segments of 4 alphanumeric characters each
+  const pattern = /^([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})$/;
   const match = key.match(pattern);
 
   if (!match) {
-    return { valid: false, error: 'Invalid license key format' };
+    return { valid: false, error: 'Invalid license key format. Expected format: XXXX-XXXX-XXXX-XXXX-XXXX' };
   }
 
+  // First character of first segment indicates tier
   const tierCode = match[1][0];
   const CODE_TO_TIER = { B: 'basic', S: 'standard', P: 'professional', E: 'enterprise' };
-  const tier = CODE_TO_TIER[tierCode];
+  const tier = CODE_TO_TIER[tierCode] || 'basic';
 
   return {
     valid: true,

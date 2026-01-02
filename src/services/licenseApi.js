@@ -4,7 +4,7 @@
  */
 
 // API Base URL - can be configured via environment variable
-const API_BASE_URL = import.meta.env.VITE_LICENSE_API_URL || 'https://api.nesisoft.com';
+const API_BASE_URL = import.meta.env.VITE_LICENSE_API_URL || 'http://localhost:3000';
 
 /**
  * Generate device fingerprint for license activation
@@ -85,11 +85,13 @@ const apiRequest = async (endpoint, options = {}) => {
 
   const defaultHeaders = {
     'Content-Type': 'application/json',
+    'Accept': 'application/json',
   };
 
   try {
     const response = await fetch(url, {
       ...options,
+      mode: 'cors',
       headers: {
         ...defaultHeaders,
         ...options.headers,
@@ -102,10 +104,20 @@ const apiRequest = async (endpoint, options = {}) => {
       throw new Error(data.message || data.error || `API request failed with status ${response.status}`);
     }
 
+    // Handle wrapped response format: { success, data, message }
+    if (data.success !== undefined) {
+      if (!data.success) {
+        throw new Error(data.message || data.error || 'API request failed');
+      }
+      // Return the data property if it exists, otherwise return the whole response
+      return data.data !== undefined ? { ...data.data, message: data.message } : data;
+    }
+
     return data;
   } catch (error) {
-    if (error.name === 'TypeError' && error.message.includes('fetch')) {
-      throw new Error('Unable to connect to license server. Please check your internet connection.');
+    // Check for CORS errors
+    if (error.name === 'TypeError' && (error.message.includes('fetch') || error.message.includes('NetworkError') || error.message.includes('Failed to fetch'))) {
+      throw new Error('CORS_ERROR: Unable to connect to license server. This may be a CORS configuration issue.');
     }
     throw error;
   }
@@ -118,13 +130,16 @@ const apiRequest = async (endpoint, options = {}) => {
  * Request body:
  * - licenseKey: The license key to verify
  *
- * Response:
- * - valid: boolean
- * - tier: string (basic, standard, professional, enterprise)
- * - status: string (active, inactive, expired, revoked)
- * - message: string
- * - license: object (if valid)
- *   - id, key, tier, status, duration, validFrom, expiresAt, features, limits
+ * Actual Response format from server:
+ * {
+ *   success: true,
+ *   message: "License is valid",
+ *   data: {
+ *     valid: true,
+ *     license: { tier, status, features, validFrom, validUntil, expiresAt },
+ *     pharmacy: null
+ *   }
+ * }
  */
 export const verifyLicense = async (licenseKey) => {
   if (!licenseKey || typeof licenseKey !== 'string') {
@@ -138,7 +153,21 @@ export const verifyLicense = async (licenseKey) => {
     }),
   });
 
-  return response;
+  // Normalize the response - handle both direct and nested formats
+  const result = {
+    valid: response.valid ?? false,
+    license: response.license || null,
+    pharmacy: response.pharmacy || null,
+    message: response.message || '',
+  };
+
+  // Extract tier from license object and normalize to lowercase
+  if (result.license && result.license.tier) {
+    result.tier = result.license.tier.toLowerCase();
+    result.status = result.license.status?.toLowerCase() || 'unknown';
+  }
+
+  return result;
 };
 
 /**
@@ -149,17 +178,19 @@ export const verifyLicense = async (licenseKey) => {
  * - licenseKey: The license key to activate
  * - deviceFingerprint: Unique device identifier
  * - deviceInfo: Additional device information
- * - organizationName: Name of the organization (optional)
+ * - pharmacyName: Name of the pharmacy (optional)
  *
- * Response:
- * - success: boolean
- * - message: string
- * - activation: object (if successful)
- *   - id, licenseId, deviceFingerprint, activatedAt
- * - license: object
- *   - id, key, tier, status, duration, validFrom, expiresAt, features, limits
+ * Response format:
+ * {
+ *   success: true,
+ *   message: "License activated successfully",
+ *   data: {
+ *     activation: { id, licenseId, deviceFingerprint, activatedAt },
+ *     license: { tier, status, features, validFrom, expiresAt, duration }
+ *   }
+ * }
  */
-export const activateLicense = async (licenseKey, organizationName = '') => {
+export const activateLicense = async (licenseKey, pharmacyName = '') => {
   if (!licenseKey || typeof licenseKey !== 'string') {
     throw new Error('License key is required');
   }
@@ -173,14 +204,27 @@ export const activateLicense = async (licenseKey, organizationName = '') => {
       licenseKey: licenseKey.trim().toUpperCase(),
       deviceFingerprint,
       deviceInfo,
-      organizationName,
+      pharmacyName,
     }),
   });
 
   // Store device fingerprint for future deactivation
   localStorage.setItem('pms_device_fingerprint', deviceFingerprint);
 
-  return response;
+  // Normalize the response
+  const result = {
+    success: true,
+    activation: response.activation || null,
+    license: response.license || null,
+    message: response.message || 'License activated successfully',
+  };
+
+  // Normalize tier to lowercase
+  if (result.license && result.license.tier) {
+    result.license.tier = result.license.tier.toLowerCase();
+  }
+
+  return result;
 };
 
 /**
@@ -217,23 +261,40 @@ export const deactivateLicense = async (licenseKey) => {
   // Clear stored fingerprint
   localStorage.removeItem('pms_device_fingerprint');
 
-  return response;
+  return {
+    success: true,
+    message: response.message || 'License deactivated successfully',
+  };
 };
 
 /**
  * Get available license tiers
  * GET /api/public/license/tiers
  *
- * Response:
- * - tiers: array of tier objects
- *   - id, name, description, price, features, limits
+ * Response format:
+ * {
+ *   success: true,
+ *   data: [
+ *     { id, tier, name, description, price, features }
+ *   ]
+ * }
  */
 export const getLicenseTiers = async () => {
   const response = await apiRequest('/api/public/license/tiers', {
     method: 'GET',
   });
 
-  return response;
+  // Handle array response (data is already unwrapped by apiRequest)
+  const tiers = Array.isArray(response) ? response : (response.tiers || response.data || []);
+
+  // Normalize tier IDs to lowercase
+  return {
+    tiers: tiers.map(tier => ({
+      ...tier,
+      id: tier.tier?.toLowerCase() || tier.id?.toLowerCase() || tier.name?.toLowerCase(),
+      tier: tier.tier?.toLowerCase(),
+    })),
+  };
 };
 
 /**
@@ -241,12 +302,15 @@ export const getLicenseTiers = async () => {
  */
 export const checkServerConnection = async () => {
   try {
-    await apiRequest('/api/public/license/tiers', {
-      method: 'GET',
-    });
+    await getLicenseTiers();
     return { connected: true };
   } catch (error) {
-    return { connected: false, error: error.message };
+    const isCorsError = error.message.includes('CORS');
+    return {
+      connected: false,
+      error: error.message,
+      isCorsError,
+    };
   }
 };
 
