@@ -29,9 +29,10 @@ import {
   getCurrentLicense,
   activateLicense,
   deactivateLicense,
-  getAllTiers,
+  getAllTiersSync,
   getLicenseHistory,
-  generateDemoLicenses,
+  verifyLicenseKey,
+  checkServerConnection,
 } from '@/services/license';
 import {
   getNotificationSettings,
@@ -101,10 +102,11 @@ export const Settings = () => {
   const [licenseKey, setLicenseKey] = useState('');
   const [licenseHistory, setLicenseHistory] = useState([]);
   const [activatingLicense, setActivatingLicense] = useState(false);
+  const [verifyingLicense, setVerifyingLicense] = useState(false);
+  const [licenseVerification, setLicenseVerification] = useState(null);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
-  const [showDemoKeys, setShowDemoKeys] = useState(false);
-  const [demoKeys, setDemoKeys] = useState(null);
-  const allTiers = getAllTiers();
+  const [serverConnected, setServerConnected] = useState(null);
+  const allTiers = getAllTiersSync();
 
   // Notification Settings
   const [notificationSettings, setNotificationSettings] = useState({
@@ -508,10 +510,40 @@ export const Settings = () => {
     }
   };
 
-  const handleGenerateDemoKeys = () => {
-    const keys = generateDemoLicenses();
-    setDemoKeys(keys);
-    setShowDemoKeys(true);
+  const handleVerifyLicense = async () => {
+    if (!licenseKey.trim()) {
+      toast.error('Please enter a license key');
+      return;
+    }
+
+    setVerifyingLicense(true);
+    setLicenseVerification(null);
+
+    try {
+      const result = await verifyLicenseKey(licenseKey);
+      setLicenseVerification(result);
+      if (result.valid) {
+        toast.success(`License verified: ${result.tierName} tier`);
+      } else {
+        toast.error(result.error || 'Invalid license key');
+      }
+    } catch (error) {
+      console.error('Error verifying license:', error);
+      toast.error(error.message || 'Failed to verify license');
+      setLicenseVerification({ valid: false, error: error.message });
+    } finally {
+      setVerifyingLicense(false);
+    }
+  };
+
+  const handleCheckServerConnection = async () => {
+    const result = await checkServerConnection();
+    setServerConnected(result.connected);
+    if (result.connected) {
+      toast.success('Connected to license server');
+    } else {
+      toast.error('Cannot connect to license server');
+    }
   };
 
   const getTierIcon = (tier) => {
@@ -996,11 +1028,31 @@ export const Settings = () => {
                         )}
                       </div>
 
-                      {/* License Key Display */}
+                      {/* License Details */}
                       {licenseInfo.licenseKey && (
-                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
-                          <p className="text-sm text-slate-600 dark:text-slate-300 mb-1">License Key</p>
-                          <p className="font-mono text-slate-900 dark:text-white">{licenseInfo.licenseKey}</p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                            <p className="text-sm text-slate-600 dark:text-slate-300 mb-1">License Key</p>
+                            <p className="font-mono text-slate-900 dark:text-white">{licenseInfo.licenseKey}</p>
+                          </div>
+                          {licenseInfo.duration && (
+                            <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                              <p className="text-sm text-slate-600 dark:text-slate-300 mb-1">License Duration</p>
+                              <p className="font-medium text-slate-900 dark:text-white">{licenseInfo.duration} days</p>
+                            </div>
+                          )}
+                          {licenseInfo.validFrom && (
+                            <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                              <p className="text-sm text-slate-600 dark:text-slate-300 mb-1">Valid From</p>
+                              <p className="font-medium text-slate-900 dark:text-white">{new Date(licenseInfo.validFrom).toLocaleDateString()}</p>
+                            </div>
+                          )}
+                          {licenseInfo.activatedAt && (
+                            <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                              <p className="text-sm text-slate-600 dark:text-slate-300 mb-1">Activated On</p>
+                              <p className="font-medium text-slate-900 dark:text-white">{new Date(licenseInfo.activatedAt).toLocaleDateString()}</p>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -1045,10 +1097,20 @@ export const Settings = () => {
                       <Input
                         placeholder="XXXX-XXXX-XXXX-XXXX-XX"
                         value={licenseKey}
-                        onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
+                        onChange={(e) => {
+                          setLicenseKey(e.target.value.toUpperCase());
+                          setLicenseVerification(null);
+                        }}
                         className="font-mono"
                       />
                     </div>
+                    <Button
+                      variant="secondary"
+                      onClick={handleVerifyLicense}
+                      disabled={verifyingLicense || !licenseKey.trim()}
+                    >
+                      {verifyingLicense ? 'Verifying...' : 'Verify'}
+                    </Button>
                     <Button
                       variant="primary"
                       icon={Key}
@@ -1059,6 +1121,32 @@ export const Settings = () => {
                     </Button>
                   </div>
 
+                  {/* Verification Result */}
+                  {licenseVerification && (
+                    <div className={`p-4 rounded-lg ${licenseVerification.valid ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'}`}>
+                      {licenseVerification.valid ? (
+                        <div className="flex items-center space-x-3">
+                          <CheckCircle className="w-5 h-5 text-green-600" />
+                          <div>
+                            <p className="font-medium text-green-800">License Valid</p>
+                            <p className="text-sm text-green-600">
+                              Tier: {licenseVerification.tierName} | Status: {licenseVerification.status || 'Ready to activate'}
+                              {licenseVerification.offlineValidation && ' (Offline validation)'}
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center space-x-3">
+                          <AlertCircle className="w-5 h-5 text-red-600" />
+                          <div>
+                            <p className="font-medium text-red-800">Invalid License</p>
+                            <p className="text-sm text-red-600">{licenseVerification.error}</p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between">
                     <p className="text-sm text-slate-500">
                       Need a license key? Contact sales or visit our website.
@@ -1066,9 +1154,9 @@ export const Settings = () => {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={handleGenerateDemoKeys}
+                      onClick={handleCheckServerConnection}
                     >
-                      Generate Demo Keys
+                      {serverConnected === null ? 'Check Server' : serverConnected ? '✓ Connected' : '✗ Offline'}
                     </Button>
                   </div>
                 </div>
@@ -1290,19 +1378,37 @@ export const Settings = () => {
               {/* License History */}
               {licenseHistory.length > 0 && (
                 <Card title="License History" subtitle="Previous license activations">
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-700">
                     {licenseHistory.map((license) => (
                       <div key={license.id} className="py-3 flex items-center justify-between">
                         <div>
-                          <p className="font-medium text-slate-900 dark:text-white">{license.tierName}</p>
-                          <p className="text-sm text-slate-500">
-                            {license.licenseKey} • {license.status}
+                          <div className="flex items-center space-x-2">
+                            <p className="font-medium text-slate-900 dark:text-white">{license.tierName}</p>
+                            <Badge variant={
+                              license.status === 'active' ? 'success' :
+                              license.status === 'deactivated' ? 'warning' :
+                              license.status === 'expired' ? 'error' :
+                              license.status === 'revoked' ? 'error' : 'secondary'
+                            }>
+                              {license.status}
+                            </Badge>
+                          </div>
+                          <p className="text-sm text-slate-500 font-mono mt-1">
+                            {license.licenseKey}
                           </p>
+                          {license.duration && (
+                            <p className="text-xs text-slate-400 mt-1">
+                              Duration: {license.duration} days
+                            </p>
+                          )}
                         </div>
                         <div className="text-right text-sm text-slate-500">
                           <p>Activated: {license.activatedAt ? new Date(license.activatedAt).toLocaleDateString() : '-'}</p>
                           {license.expiresAt && (
                             <p>Expires: {new Date(license.expiresAt).toLocaleDateString()}</p>
+                          )}
+                          {license.deactivatedAt && (
+                            <p className="text-orange-500">Deactivated: {new Date(license.deactivatedAt).toLocaleDateString()}</p>
                           )}
                         </div>
                       </div>
@@ -2107,67 +2213,6 @@ export const Settings = () => {
         </div>
       </Modal>
 
-      {/* Demo Keys Modal */}
-      <Modal
-        isOpen={showDemoKeys}
-        onClose={() => {
-          setShowDemoKeys(false);
-          setDemoKeys(null);
-        }}
-        title="Demo License Keys"
-        size="md"
-      >
-        <div className="space-y-4">
-          <Alert
-            type="info"
-            message="These are demo license keys for testing purposes. In production, keys would be purchased or generated by an admin."
-          />
-          {demoKeys && (
-            <div className="space-y-3">
-              {Object.entries(demoKeys).map(([tier, key]) => {
-                const TierIcon = getTierIcon(tier);
-                return (
-                  <div
-                    key={tier}
-                    className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800 rounded-lg"
-                  >
-                    <div className="flex items-center space-x-3">
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${getTierColor(tier)}`}>
-                        <TierIcon className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="font-medium text-slate-900 dark:text-white capitalize">{tier}</p>
-                        <p className="font-mono text-sm text-slate-600 dark:text-slate-300">{key}</p>
-                      </div>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        navigator.clipboard.writeText(key);
-                        toast.success('License key copied!');
-                      }}
-                    >
-                      Copy
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setShowDemoKeys(false);
-                setDemoKeys(null);
-              }}
-            >
-              Close
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };
