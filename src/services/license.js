@@ -56,6 +56,127 @@ const TIER_LIMITS = {
 const LICENSE_KEY_STORAGE = 'pms_license_key';
 
 /**
+ * Map server feature keys to frontend feature keys
+ * Server sends: { prescriptionManagement: true, customerManagement: true, ... }
+ * Frontend expects: { prescriptions: true, customers: true, ... }
+ */
+const SERVER_TO_FRONTEND_FEATURE_MAP = {
+  // Server key -> Frontend key
+  prescriptionManagement: 'prescriptions',
+  customerManagement: 'customers',
+  supplierManagement: 'suppliers',
+  expiryAlerts: 'expiryAlerts',
+  lowStockAlerts: 'lowStockAlerts',
+  purchaseOrders: 'purchaseOrders',
+  cashReconciliation: 'cashReconciliation',
+  advancedAnalytics: 'advancedReporting',
+  auditTrail: 'auditLog',
+  multiLocation: 'multiUser', // Map multiLocation to multiUser capability
+  apiAccess: 'barcodeScanning', // API access implies barcode scanning capability
+  prioritySupport: 'notifications', // Priority support implies notifications
+  dedicatedSupport: 'notifications',
+  // Additional mappings for specific features
+  salesTracking: 'salesAnalytics',
+  inventoryManagement: 'stockAdjustments',
+  basicReports: 'inventoryReports',
+};
+
+/**
+ * Map server features to frontend feature format
+ * @param {object} serverFeatures - Features from server API response
+ * @param {string} tier - The tier name (lowercase)
+ * @returns {object} - Features in frontend format
+ */
+const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
+  // Start with the tier's default features
+  const frontendFeatures = { ...TIER_FEATURES[tier] };
+
+  if (!serverFeatures || typeof serverFeatures !== 'object') {
+    return frontendFeatures;
+  }
+
+  // Map each server feature to frontend format
+  Object.entries(serverFeatures).forEach(([serverKey, serverValue]) => {
+    const frontendKey = SERVER_TO_FRONTEND_FEATURE_MAP[serverKey];
+    if (frontendKey) {
+      // Convert to boolean (server might send numbers or strings)
+      frontendFeatures[frontendKey] = Boolean(serverValue) || serverValue === -1;
+    }
+  });
+
+  // Enable all features based on tier capabilities from server
+  // If server says advancedAnalytics is true, enable related frontend features
+  if (serverFeatures.advancedAnalytics) {
+    frontendFeatures.dashboardAnalytics = true;
+    frontendFeatures.salesAnalytics = true;
+    frontendFeatures.periodComparison = true;
+    frontendFeatures.inventoryReports = true;
+    frontendFeatures.advancedReporting = true;
+  }
+
+  if (serverFeatures.prescriptionManagement) {
+    frontendFeatures.prescriptions = true;
+  }
+
+  if (serverFeatures.customerManagement) {
+    frontendFeatures.customers = true;
+  }
+
+  if (serverFeatures.supplierManagement) {
+    frontendFeatures.suppliers = true;
+    frontendFeatures.purchaseOrders = true;
+    frontendFeatures.goodsReceiving = true;
+    frontendFeatures.supplierInvoicing = true;
+  }
+
+  if (serverFeatures.expiryAlerts) {
+    frontendFeatures.expiryAlerts = true;
+    frontendFeatures.fefoRecommendations = true;
+    frontendFeatures.lowStockAlerts = true;
+  }
+
+  if (serverFeatures.cashReconciliation) {
+    frontendFeatures.cashReconciliation = true;
+  }
+
+  if (serverFeatures.auditTrail) {
+    frontendFeatures.auditLog = true;
+  }
+
+  if (serverFeatures.multiLocation) {
+    frontendFeatures.multiUser = true;
+  }
+
+  // Enable backup/restore for standard and above
+  if (tier !== 'basic') {
+    frontendFeatures.backupRestore = true;
+    frontendFeatures.salesRefund = true;
+    frontendFeatures.cartHolding = true;
+    frontendFeatures.barcodeScanning = true;
+    frontendFeatures.notifications = true;
+  }
+
+  return frontendFeatures;
+};
+
+/**
+ * Map server limits to frontend format
+ * @param {object} serverFeatures - Features from server API response
+ * @returns {object} - Limits in frontend format
+ */
+const mapServerLimitsToFrontend = (serverFeatures) => {
+  if (!serverFeatures || typeof serverFeatures !== 'object') {
+    return null;
+  }
+
+  return {
+    users: serverFeatures.maxUsers ?? 1,
+    branches: serverFeatures.maxLocations ?? 1,
+    products: serverFeatures.maxProducts ?? 500,
+  };
+};
+
+/**
  * Get current license for an organization
  */
 export const getCurrentLicense = async (organizationId) => {
@@ -268,15 +389,26 @@ export const activateLicense = async (organizationId, licenseKey, organizationNa
   const licenseData = apiResponse.license || {};
   const activationData = apiResponse.activation || {};
 
+  // Normalize tier to lowercase (server may send "STANDARD", we need "standard")
+  const rawTier = licenseData.tier || verification.tier || 'basic';
+  const tier = typeof rawTier === 'string' ? rawTier.toLowerCase() : 'basic';
+
   // Calculate dates from API response or use defaults
-  const tier = licenseData.tier || verification.tier || 'basic';
   const duration = licenseData.duration || 365; // Default 1 year if not specified
   const validFrom = licenseData.validFrom || new Date().toISOString();
   const expiresAt = licenseData.expiresAt || calculateExpiryDate(validFrom, duration);
 
-  // Get features and limits from API response or use tier defaults
-  const features = licenseData.features || TIER_FEATURES[tier];
-  const limits = licenseData.limits || TIER_LIMITS[tier];
+  // Map server features to frontend format, or use tier defaults
+  const serverFeatures = licenseData.features;
+  const features = serverFeatures
+    ? mapServerFeaturesToFrontend(serverFeatures, tier)
+    : TIER_FEATURES[tier];
+
+  // Map server limits to frontend format, or use tier defaults
+  const serverLimits = mapServerLimitsToFrontend(serverFeatures);
+  const limits = serverLimits || TIER_LIMITS[tier];
+
+  console.log('License activation - tier:', tier, 'features:', features, 'limits:', limits);
 
   // Deactivate any existing license for this organization
   const currentLicense = await db.licenses
