@@ -310,6 +310,11 @@ const validateLicenseOffline = (licenseKey) => {
  * Uses license data from API response (tier, duration, features, etc.)
  */
 export const activateLicense = async (organizationId, licenseKey, organizationName = '') => {
+  // Validate organizationId
+  if (!organizationId || typeof organizationId !== 'string') {
+    throw new Error('Organization ID is required for license activation');
+  }
+
   // First verify the license
   const verification = await verifyLicenseKey(licenseKey);
   if (!verification.valid) {
