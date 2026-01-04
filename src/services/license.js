@@ -56,111 +56,64 @@ const TIER_LIMITS = {
 const LICENSE_KEY_STORAGE = 'pms_license_key';
 
 /**
- * Map server feature keys to frontend feature keys
- * Server sends: { prescriptionManagement: true, customerManagement: true, ... }
- * Frontend expects: { prescriptions: true, customers: true, ... }
- */
-const SERVER_TO_FRONTEND_FEATURE_MAP = {
-  // Server key -> Frontend key
-  prescriptionManagement: 'prescriptions',
-  customerManagement: 'customers',
-  supplierManagement: 'suppliers',
-  expiryAlerts: 'expiryAlerts',
-  lowStockAlerts: 'lowStockAlerts',
-  purchaseOrders: 'purchaseOrders',
-  cashReconciliation: 'cashReconciliation',
-  advancedAnalytics: 'advancedReporting',
-  auditTrail: 'auditLog',
-  multiLocation: 'multiUser', // Map multiLocation to multiUser capability
-  apiAccess: 'barcodeScanning', // API access implies barcode scanning capability
-  prioritySupport: 'notifications', // Priority support implies notifications
-  dedicatedSupport: 'notifications',
-  // Additional mappings for specific features
-  salesTracking: 'salesAnalytics',
-  inventoryManagement: 'stockAdjustments',
-  basicReports: 'inventoryReports',
-};
-
-/**
  * Map server features to frontend feature format
+ * Server now sends features with exact same keys as frontend expects:
+ * { customers: true, prescriptions: true, suppliers: true, ... }
+ *
  * @param {object} serverFeatures - Features from server API response
  * @param {string} tier - The tier name (lowercase)
  * @returns {object} - Features in frontend format
  */
 const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
-  // Start with the tier's default features
+  // Start with the tier's default features as fallback
   const frontendFeatures = { ...TIER_FEATURES[tier] };
 
   if (!serverFeatures || typeof serverFeatures !== 'object') {
     return frontendFeatures;
   }
 
-  // Map each server feature to frontend format
-  Object.entries(serverFeatures).forEach(([serverKey, serverValue]) => {
-    const frontendKey = SERVER_TO_FRONTEND_FEATURE_MAP[serverKey];
-    if (frontendKey) {
-      // Convert to boolean (server might send numbers or strings)
-      frontendFeatures[frontendKey] = Boolean(serverValue) || serverValue === -1;
+  // List of all frontend feature keys
+  const featureKeys = [
+    'customers',
+    'prescriptions',
+    'suppliers',
+    'barcodeScanning',
+    'multiUser',
+    'advancedReporting',
+    'stockAdjustments',
+    'auditLog',
+    'notifications',
+    'cartHolding',
+    'cashReconciliation',
+    'expiryAlerts',
+    'lowStockAlerts',
+    'purchaseOrders',
+    'goodsReceiving',
+    'supplierInvoicing',
+    'dashboardAnalytics',
+    'salesRefund',
+    'fefoRecommendations',
+    'inventoryReports',
+    'periodComparison',
+    'salesAnalytics',
+    'backupRestore',
+  ];
+
+  // Apply server features directly (keys match exactly)
+  featureKeys.forEach((key) => {
+    if (serverFeatures[key] !== undefined) {
+      frontendFeatures[key] = Boolean(serverFeatures[key]);
     }
   });
-
-  // Enable all features based on tier capabilities from server
-  // If server says advancedAnalytics is true, enable related frontend features
-  if (serverFeatures.advancedAnalytics) {
-    frontendFeatures.dashboardAnalytics = true;
-    frontendFeatures.salesAnalytics = true;
-    frontendFeatures.periodComparison = true;
-    frontendFeatures.inventoryReports = true;
-    frontendFeatures.advancedReporting = true;
-  }
-
-  if (serverFeatures.prescriptionManagement) {
-    frontendFeatures.prescriptions = true;
-  }
-
-  if (serverFeatures.customerManagement) {
-    frontendFeatures.customers = true;
-  }
-
-  if (serverFeatures.supplierManagement) {
-    frontendFeatures.suppliers = true;
-    frontendFeatures.purchaseOrders = true;
-    frontendFeatures.goodsReceiving = true;
-    frontendFeatures.supplierInvoicing = true;
-  }
-
-  if (serverFeatures.expiryAlerts) {
-    frontendFeatures.expiryAlerts = true;
-    frontendFeatures.fefoRecommendations = true;
-    frontendFeatures.lowStockAlerts = true;
-  }
-
-  if (serverFeatures.cashReconciliation) {
-    frontendFeatures.cashReconciliation = true;
-  }
-
-  if (serverFeatures.auditTrail) {
-    frontendFeatures.auditLog = true;
-  }
-
-  if (serverFeatures.multiLocation) {
-    frontendFeatures.multiUser = true;
-  }
-
-  // Enable backup/restore for standard and above
-  if (tier !== 'basic') {
-    frontendFeatures.backupRestore = true;
-    frontendFeatures.salesRefund = true;
-    frontendFeatures.cartHolding = true;
-    frontendFeatures.barcodeScanning = true;
-    frontendFeatures.notifications = true;
-  }
 
   return frontendFeatures;
 };
 
 /**
  * Map server limits to frontend format
+ * Server sends: { maxUsers, maxBranches, maxProducts }
+ * Frontend expects: { users, branches, products }
+ *
  * @param {object} serverFeatures - Features from server API response
  * @returns {object} - Limits in frontend format
  */
@@ -171,7 +124,7 @@ const mapServerLimitsToFrontend = (serverFeatures) => {
 
   return {
     users: serverFeatures.maxUsers ?? 1,
-    branches: serverFeatures.maxLocations ?? 1,
+    branches: serverFeatures.maxBranches ?? 1,
     products: serverFeatures.maxProducts ?? 500,
   };
 };
