@@ -482,8 +482,13 @@ export const Settings = () => {
       const result = await activateLicense(organizationId, licenseKey);
       toast.success(`License activated! Tier: ${result.tierName}. Refreshing app...`);
       setLicenseKey('');
+      setLicenseVerification(null);
 
-      // Reload the page after a short delay to allow toast to be seen and features to update
+      // Immediately refresh license info to update the UI
+      await loadLicenseInfo();
+      setActivatingLicense(false);
+
+      // Reload the page after a short delay to refresh features globally
       setTimeout(() => {
         window.location.reload();
       }, 1500);
@@ -1200,13 +1205,6 @@ export const Settings = () => {
                           <h4 className="font-semibold text-slate-900 dark:text-white">{tier.name}</h4>
                         </div>
                         <p className="text-sm text-slate-600 dark:text-slate-300 mb-3">{tier.description}</p>
-                        <p className="text-lg font-bold text-slate-900 dark:text-white mb-3">
-                          {typeof tier.price === 'number'
-                            ? tier.price === 0
-                              ? 'Free'
-                              : `$${tier.price}/mo`
-                            : tier.price}
-                        </p>
                         <div className="space-y-2">
                           <div className="flex items-center text-sm">
                             <Check className="w-4 h-4 text-green-500 mr-2" />

@@ -1,6 +1,7 @@
 import db, { generateId, now } from './database/db';
 import toast from 'react-hot-toast';
 import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
+import { checkLimit } from './license';
 
 /**
  * Products Service
@@ -10,6 +11,12 @@ import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
 // Create a new product
 export const createProduct = async (organizationId, productData, userId = null, branchId = null) => {
   try {
+    // Check product limit before creating
+    const limitCheck = await checkLimit(organizationId, 'products');
+    if (!limitCheck.withinLimit) {
+      throw new Error(`Product limit reached (${limitCheck.limit} products). Please upgrade your license to add more products.`);
+    }
+
     const productId = generateId();
     const product = {
       id: productId,
@@ -162,11 +169,26 @@ export const bulkImportProducts = async (productsData, organizationId, userId = 
     throw new Error('Organization ID is required');
   }
 
+  // Check product limit before importing
+  const limitCheck = await checkLimit(organizationId, 'products');
+  if (!limitCheck.withinLimit) {
+    throw new Error(`Product limit reached (${limitCheck.limit} products). Please upgrade your license to add more products.`);
+  }
+
+  // Calculate how many products can still be added
+  const remainingSlots = limitCheck.limit === 'Unlimited' ? Infinity : limitCheck.remaining;
+  const importCount = Math.min(productsData.length, remainingSlots);
+
+  if (importCount < productsData.length && remainingSlots !== Infinity) {
+    console.warn(`Only ${remainingSlots} product slots available, will import up to ${importCount} products`);
+  }
+
   const results = {
     success: 0,
     failed: 0,
     skipped: 0,
     errors: [],
+    limitReached: false,
   };
 
   try {
@@ -183,6 +205,13 @@ export const bulkImportProducts = async (productsData, organizationId, userId = 
 
     // Process each product
     for (let i = 0; i < productsData.length; i++) {
+      // Stop if we've reached the limit
+      if (results.success >= remainingSlots) {
+        results.limitReached = true;
+        results.errors.push(`Product limit reached. ${productsData.length - i} products not imported.`);
+        break;
+      }
+
       const productData = productsData[i];
 
       try {

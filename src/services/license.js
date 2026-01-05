@@ -33,7 +33,7 @@ const TIER_LIMITS = {
   basic: {
     users: 1,
     branches: 1,
-    products: 500,
+    products: 50,
   },
   standard: {
     users: 3,
@@ -57,21 +57,16 @@ const LICENSE_KEY_STORAGE = 'pms_license_key';
 
 /**
  * Map server features to frontend feature format
- * Server now sends features with exact same keys as frontend expects:
+ * IMPORTANT: Uses ONLY the features specified by the server.
+ * Features not included in server payload will be disabled (false).
+ * Server sends features with exact same keys as frontend expects:
  * { customers: true, prescriptions: true, suppliers: true, ... }
  *
  * @param {object} serverFeatures - Features from server API response
- * @param {string} tier - The tier name (lowercase)
+ * @param {string} tier - The tier name (lowercase) - used only as fallback when no server features
  * @returns {object} - Features in frontend format
  */
 const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
-  // Start with the tier's default features as fallback
-  const frontendFeatures = { ...TIER_FEATURES[tier] };
-
-  if (!serverFeatures || typeof serverFeatures !== 'object') {
-    return frontendFeatures;
-  }
-
   // List of all frontend feature keys
   const featureKeys = [
     'customers',
@@ -99,7 +94,18 @@ const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
     'backupRestore',
   ];
 
-  // Apply server features directly (keys match exactly)
+  // If no server features provided, fall back to tier defaults
+  if (!serverFeatures || typeof serverFeatures !== 'object') {
+    return { ...TIER_FEATURES[tier] };
+  }
+
+  // Initialize all features as false - only enable what server explicitly specifies
+  const frontendFeatures = {};
+  featureKeys.forEach((key) => {
+    frontendFeatures[key] = false;
+  });
+
+  // Apply ONLY features that server explicitly sends
   featureKeys.forEach((key) => {
     if (serverFeatures[key] !== undefined) {
       frontendFeatures[key] = Boolean(serverFeatures[key]);
@@ -125,7 +131,7 @@ const mapServerLimitsToFrontend = (serverFeatures) => {
   return {
     users: serverFeatures.maxUsers ?? 1,
     branches: serverFeatures.maxBranches ?? 1,
-    products: serverFeatures.maxProducts ?? 500,
+    products: serverFeatures.maxProducts ?? 50,
   };
 };
 
@@ -150,27 +156,31 @@ export const getCurrentLicense = async (organizationId) => {
 
   const isExpired = license.expires_at && new Date(license.expires_at) < new Date();
 
-  // Use features from license if available, otherwise fall back to tier defaults
+  // Use ONLY stored features if available (from server during activation)
+  // Only fall back to tier defaults if no features were stored
   let features = TIER_FEATURES[license.tier] || TIER_FEATURES.basic;
   if (license.features) {
     try {
       const storedFeatures = typeof license.features === 'string'
         ? JSON.parse(license.features)
         : license.features;
-      features = { ...features, ...storedFeatures };
+      // Use stored features directly - these are from the server
+      features = storedFeatures;
     } catch (e) {
       console.warn('Could not parse stored features, using tier defaults');
     }
   }
 
-  // Use limits from license if available, otherwise fall back to tier defaults
+  // Use ONLY stored limits if available (from server during activation)
+  // Only fall back to tier defaults if no limits were stored
   let limits = TIER_LIMITS[license.tier] || TIER_LIMITS.basic;
   if (license.limits) {
     try {
       const storedLimits = typeof license.limits === 'string'
         ? JSON.parse(license.limits)
         : license.limits;
-      limits = { ...limits, ...storedLimits };
+      // Use stored limits directly - these are from the server
+      limits = storedLimits;
     } catch (e) {
       console.warn('Could not parse stored limits, using tier defaults');
     }
