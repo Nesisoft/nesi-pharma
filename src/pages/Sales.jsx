@@ -51,19 +51,31 @@ export const Sales = () => {
                 .reverse()
                 .sortBy('created_at');
 
-            // Filter out refunded sales - only show completed sales
-            const completedSales = allSales.filter(sale => sale.status === 'completed');
+            // Filter out fully refunded sales - show completed and partially refunded sales
+            const activeSales = allSales.filter(sale =>
+                sale.status === 'completed' || sale.status === 'partially_refunded'
+            );
 
-            // Enrich with item count
+            // Enrich with item count and net amounts
             const enrichedSales = await Promise.all(
-                completedSales.map(async (sale) => {
+                activeSales.map(async (sale) => {
                     const items = await db.sale_items
                         .where('sale_id')
                         .equals(sale.id)
-                        .count();
+                        .toArray();
+
+                    // Calculate net item count (original - refunded)
+                    const netItemCount = items.reduce((sum, item) =>
+                        sum + item.quantity - (item.quantity_refunded || 0), 0
+                    );
+
                     return {
                         ...sale,
-                        itemCount: items,
+                        itemCount: items.length,
+                        netItemCount: netItemCount,
+                        // Use stored net_amount if available, otherwise fall back to total
+                        displayAmount: sale.net_amount ?? sale.total_amount,
+                        hasRefunds: (sale.refund_total || 0) > 0,
                     };
                 })
             );
@@ -141,10 +153,16 @@ export const Sales = () => {
         }
     };
 
-    const getStatusBadge = (status) => {
+    const getStatusBadge = (status, hasRefunds = false) => {
         switch (status) {
             case 'completed':
+                // Show indicator if sale has partial refunds but status wasn't updated
+                if (hasRefunds) {
+                    return <Badge variant="warning">Partial Refund</Badge>;
+                }
                 return <Badge variant="success">Completed</Badge>;
+            case 'partially_refunded':
+                return <Badge variant="warning">Partial Refund</Badge>;
             case 'refunded':
                 return <Badge variant="danger">Refunded</Badge>;
             case 'pending':
@@ -154,8 +172,9 @@ export const Sales = () => {
         }
     };
 
+    // Calculate total using net amounts (after refunds)
     const getTotalSales = () => {
-        return filteredSales.reduce((sum, sale) => sum + sale.total_amount, 0);
+        return filteredSales.reduce((sum, sale) => sum + (sale.displayAmount ?? sale.total_amount), 0);
     };
 
     // Open refund modal for a sale

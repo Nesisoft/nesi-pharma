@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert } from '@/components/common';
 import {
   Plus,
@@ -69,6 +69,9 @@ export const GoodsReceiving = () => {
   }]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [barcodeInput, setBarcodeInput] = useState('');
+
+  // Ref to prevent double submission (works across React StrictMode double-mounts)
+  const submissionLockRef = useRef(false);
 
   // View Modal state
   const [showViewModal, setShowViewModal] = useState(false);
@@ -345,6 +348,12 @@ export const GoodsReceiving = () => {
   const handleSubmit = async (e, postImmediately = false) => {
     e.preventDefault();
 
+    // Prevent double submission using ref lock
+    if (submissionLockRef.current) {
+      console.warn('Submission already in progress, ignoring duplicate submit');
+      return;
+    }
+
     // Validation
     if (!formData.supplierId) {
       toast.error('Please select a supplier');
@@ -364,6 +373,8 @@ export const GoodsReceiving = () => {
       return;
     }
 
+    // Set both state and ref lock
+    submissionLockRef.current = true;
     setIsSubmitting(true);
     try {
       const items = validItems.map(item => ({
@@ -416,6 +427,8 @@ export const GoodsReceiving = () => {
       console.error('Error creating goods receipt:', error);
       toast.error(error.message || 'Failed to create goods receipt');
     } finally {
+      // Clear both state and ref lock
+      submissionLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -675,7 +688,10 @@ export const GoodsReceiving = () => {
       {/* Create GRN Modal */}
       <Modal
         isOpen={showModal}
-        onClose={() => setShowModal(false)}
+        onClose={() => {
+          submissionLockRef.current = false;
+          setShowModal(false);
+        }}
         title={receiveMode === 'from_po' ? 'Receive from Purchase Order' : 'Direct Goods Receiving'}
         size="xl"
       >
@@ -942,7 +958,10 @@ export const GoodsReceiving = () => {
           </div>
 
           <div className="flex justify-end gap-3 pt-4 border-t">
-            <Button type="button" variant="ghost" onClick={() => setShowModal(false)}>
+            <Button type="button" variant="ghost" onClick={() => {
+              submissionLockRef.current = false;
+              setShowModal(false);
+            }}>
               Cancel
             </Button>
             <Button type="submit" variant="secondary" disabled={isSubmitting}>

@@ -64,36 +64,46 @@ export const getSalesSummary = async (branchId, period = 'month') => {
   try {
     const { start, end } = getDateRange(period);
 
+    // Include partially_refunded sales - we'll use net amounts
     const sales = await db.sales
       .where('branch_id')
       .equals(branchId)
-      .filter(sale => sale.sale_date >= start && sale.sale_date <= end && sale.status === 'completed')
+      .filter(sale =>
+        sale.sale_date >= start &&
+        sale.sale_date <= end &&
+        (sale.status === 'completed' || sale.status === 'partially_refunded')
+      )
       .toArray();
 
-    const totalRevenue = sales.reduce((sum, sale) => sum + (sale.total_amount || 0), 0);
+    // Use net_amount if available (after refunds), otherwise fall back to total_amount
+    const totalRevenue = sales.reduce((sum, sale) => sum + (sale.net_amount ?? sale.total_amount ?? 0), 0);
+    const totalRefunds = sales.reduce((sum, sale) => sum + (sale.refund_total || 0), 0);
     const totalTransactions = sales.length;
     const averageTransaction = totalTransactions > 0 ? totalRevenue / totalTransactions : 0;
 
-    // Group by payment method
+    // Group by payment method (use net amounts)
     const paymentBreakdown = sales.reduce((acc, sale) => {
       const method = sale.payment_method || 'Unknown';
-      acc[method] = (acc[method] || 0) + (sale.total_amount || 0);
+      acc[method] = (acc[method] || 0) + (sale.net_amount ?? sale.total_amount ?? 0);
       return acc;
     }, {});
 
-    // Group by day for trend
+    // Group by day for trend (use net amounts)
     const dailyTrend = sales.reduce((acc, sale) => {
       const date = sale.sale_date.split('T')[0];
       if (!acc[date]) {
-        acc[date] = { date, revenue: 0, transactions: 0 };
+        acc[date] = { date, revenue: 0, transactions: 0, refunds: 0 };
       }
-      acc[date].revenue += sale.total_amount || 0;
+      acc[date].revenue += sale.net_amount ?? sale.total_amount ?? 0;
+      acc[date].refunds += sale.refund_total || 0;
       acc[date].transactions += 1;
       return acc;
     }, {});
 
     return {
       totalRevenue,
+      totalRefunds,
+      netRevenue: totalRevenue,  // Revenue is already net
       totalTransactions,
       averageTransaction,
       paymentBreakdown,
@@ -110,11 +120,15 @@ export const getTopSellingProducts = async (branchId, period = 'month', limit = 
   try {
     const { start, end } = getDateRange(period);
 
-    // Get sales in date range
+    // Get sales in date range (include partially refunded)
     const sales = await db.sales
       .where('branch_id')
       .equals(branchId)
-      .filter(sale => sale.sale_date >= start && sale.sale_date <= end && sale.status === 'completed')
+      .filter(sale =>
+        sale.sale_date >= start &&
+        sale.sale_date <= end &&
+        (sale.status === 'completed' || sale.status === 'partially_refunded')
+      )
       .toArray();
 
     const saleIds = sales.map(s => s.id);
@@ -124,7 +138,7 @@ export const getTopSellingProducts = async (branchId, period = 'month', limit = 
       .filter(item => saleIds.includes(item.sale_id))
       .toArray();
 
-    // Aggregate by product
+    // Aggregate by product (using NET quantities after refunds)
     const productSales = {};
     for (const item of saleItems) {
       if (!productSales[item.product_id]) {
@@ -134,8 +148,11 @@ export const getTopSellingProducts = async (branchId, period = 'month', limit = 
           revenue: 0,
         };
       }
-      productSales[item.product_id].quantity += item.quantity || 0;
-      productSales[item.product_id].revenue += item.subtotal || 0;
+      // Use net quantity and revenue (original - refunded)
+      const netQuantity = (item.quantity || 0) - (item.quantity_refunded || 0);
+      const netRevenue = (item.subtotal || 0) - (item.refunded_amount || 0);
+      productSales[item.product_id].quantity += netQuantity;
+      productSales[item.product_id].revenue += netRevenue;
     }
 
     // Get product details
@@ -447,11 +464,15 @@ export const getSalesByCategoryReport = async (branchId, period = 'month') => {
   try {
     const { start, end } = getDateRange(period);
 
-    // Get sales in date range
+    // Get sales in date range (include partially_refunded sales with net amounts)
     const sales = await db.sales
       .where('branch_id')
       .equals(branchId)
-      .filter(sale => sale.sale_date >= start && sale.sale_date <= end && sale.status === 'completed')
+      .filter(sale =>
+        sale.sale_date >= start &&
+        sale.sale_date <= end &&
+        (sale.status === 'completed' || sale.status === 'partially_refunded')
+      )
       .toArray();
 
     const saleIds = sales.map(s => s.id);
@@ -481,7 +502,7 @@ export const getSalesByCategoryReport = async (branchId, period = 'month') => {
       return acc;
     }, {});
 
-    // Aggregate by category
+    // Aggregate by category (using NET amounts after refunds)
     const categorySales = {};
     for (const item of saleItems) {
       const product = productMap[item.product_id];
@@ -498,9 +519,14 @@ export const getSalesByCategoryReport = async (branchId, period = 'month') => {
         };
       }
 
-      categorySales[categoryName].quantity += item.quantity || 0;
-      categorySales[categoryName].revenue += item.subtotal || 0;
-      categorySales[categoryName].cost += (item.cost_price || 0) * (item.quantity || 0);
+      // Use net quantities and amounts (original - refunded)
+      const netQuantity = (item.quantity || 0) - (item.quantity_refunded || 0);
+      const netRevenue = (item.subtotal || 0) - (item.refunded_amount || 0);
+      const netCost = (item.cost_price || 0) * netQuantity;
+
+      categorySales[categoryName].quantity += netQuantity;
+      categorySales[categoryName].revenue += netRevenue;
+      categorySales[categoryName].cost += netCost;
       categorySales[categoryName].transactions.add(item.sale_id);
       categorySales[categoryName].products.add(item.product_id);
     }

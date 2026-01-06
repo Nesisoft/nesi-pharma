@@ -12,6 +12,13 @@ import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
  * - Payment records track what we owe and have paid
  */
 
+// Ensure database is ready before operations
+const ensureDbReady = async () => {
+  if (!db.isOpen()) {
+    await db.open();
+  }
+};
+
 // Invoice Status constants
 export const INVOICE_STATUS = {
   DRAFT: 'draft',
@@ -101,6 +108,7 @@ export const generatePaymentReference = async (organizationId) => {
 // Create a supplier invoice (draft)
 export const createSupplierInvoice = async (invoiceData, items, userId, branchId) => {
   try {
+    await ensureDbReady();
     const {
       organizationId,
       supplierId,
@@ -261,6 +269,7 @@ export const createInvoiceFromGRN = async (grnId, invoiceData, userId, branchId)
 // Post invoice (make it official and update supplier account)
 export const postSupplierInvoice = async (invoiceId, userId, branchId) => {
   try {
+    await ensureDbReady();
     const invoice = await db.supplier_invoices.get(invoiceId);
     if (!invoice) throw new Error('Invoice not found');
     if (invoice.status !== INVOICE_STATUS.DRAFT) {
@@ -452,6 +461,7 @@ export const recordPayment = async (paymentData, userId, branchId) => {
 // Get all supplier invoices
 export const getSupplierInvoices = async (organizationId, options = {}) => {
   try {
+    await ensureDbReady();
     if (!organizationId) {
       console.warn('getSupplierInvoices: organizationId is required');
       return [];
@@ -541,6 +551,7 @@ export const getSupplierInvoices = async (organizationId, options = {}) => {
 // Get single supplier invoice with full details
 export const getSupplierInvoice = async (invoiceId) => {
   try {
+    await ensureDbReady();
     const invoice = await db.supplier_invoices.get(invoiceId);
     if (!invoice) throw new Error('Invoice not found');
 

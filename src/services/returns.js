@@ -47,16 +47,8 @@ export const getSaleForRefund = async (saleId) => {
       saleItems.map(async (item) => {
         const product = await db.products.get(item.product_id);
 
-        // Check if item has been previously partially refunded
-        const previousRefunds = await db.return_items
-          ?.where('sale_item_id')
-          .equals(item.id)
-          .toArray() || [];
-
-        const previouslyReturnedQty = previousRefunds.reduce(
-          (sum, r) => sum + (r.quantity_returned || 0),
-          0
-        );
+        // Use the quantity_refunded field stored on sale_item (more efficient)
+        const previouslyReturnedQty = item.quantity_refunded || 0;
 
         return {
           ...item,
@@ -71,6 +63,9 @@ export const getSaleForRefund = async (saleId) => {
     return {
       ...sale,
       items: itemsWithDetails.filter(item => item.max_returnable > 0),
+      // Include refund summary info
+      refund_total: sale.refund_total || 0,
+      net_amount: sale.net_amount ?? sale.total_amount,
     };
   } catch (error) {
     console.error('Error getting sale for refund:', error);
@@ -110,10 +105,14 @@ export const processRefund = async (refundData) => {
         throw new Error(`Sale item not found: ${refundItem.saleItemId}`);
       }
 
-      // Validate quantity
+      // Validate quantity - check against remaining (not already refunded) quantity
       if (refundItem.quantityToReturn <= 0) continue;
-      if (refundItem.quantityToReturn > saleItem.quantity) {
-        throw new Error('Cannot return more than was sold');
+
+      const alreadyRefunded = saleItem.quantity_refunded || 0;
+      const remainingQty = saleItem.quantity - alreadyRefunded;
+
+      if (refundItem.quantityToReturn > remainingQty) {
+        throw new Error(`Cannot return more than remaining quantity (${remainingQty})`);
       }
 
       // Calculate refund for this item
@@ -137,6 +136,15 @@ export const processRefund = async (refundData) => {
 
       returnItems.push(returnItem);
 
+      // Update sale_item with refunded quantity and amount
+      const newQuantityRefunded = alreadyRefunded + refundItem.quantityToReturn;
+      const newRefundedAmount = (saleItem.refunded_amount || 0) + itemRefundAmount;
+      await db.sale_items.update(saleItem.id, {
+        quantity_refunded: newQuantityRefunded,
+        refunded_amount: newRefundedAmount,
+        updated_at: now(),
+      });
+
       // Restore inventory if requested
       if (refundItem.restoreInventory !== false) {
         const inventory = await db.inventory
@@ -152,6 +160,21 @@ export const processRefund = async (refundData) => {
           await db.inventory.update(inventory.id, {
             quantity_in_stock: inventory.quantity_in_stock + refundItem.quantityToReturn,
             updated_at: now(),
+          });
+
+          // Create stock movement for inventory restoration
+          await db.stock_movements.add({
+            id: generateId(),
+            branch_id: branchId,
+            product_id: saleItem.product_id,
+            batch_number: saleItem.batch_number,
+            movement_type: 'return',
+            quantity: refundItem.quantityToReturn,
+            reference_type: 'return',
+            reference_id: saleId,
+            notes: `Refund: ${REFUND_REASON_LABELS[reason] || reason}`,
+            created_by: userId,
+            created_at: now(),
           });
         }
       }
@@ -184,27 +207,31 @@ export const processRefund = async (refundData) => {
       });
     }
 
+    // Calculate total refunded for this sale (including this refund)
+    const previousRefundTotal = sale.refund_total || 0;
+    const newRefundTotal = previousRefundTotal + totalRefundAmount;
+    const netAmount = sale.total_amount - newRefundTotal;
+
     // Check if all items have been returned (full refund)
     const allSaleItems = await db.sale_items
       .where('sale_id')
       .equals(saleId)
       .toArray();
 
-    const allReturnItems = await db.return_items
-      ?.where('sale_id')
-      .equals(saleId)
-      .toArray() || [];
-
     const totalSoldQty = allSaleItems.reduce((sum, i) => sum + i.quantity, 0);
-    const totalReturnedQty = allReturnItems.reduce((sum, i) => sum + i.quantity_returned, 0);
+    const totalReturnedQty = allSaleItems.reduce((sum, i) => sum + (i.quantity_refunded || 0), 0);
+    const totalItemCount = allSaleItems.reduce((sum, i) => sum + i.quantity - (i.quantity_refunded || 0), 0);
 
-    // Update sale status if fully refunded
-    if (totalReturnedQty >= totalSoldQty) {
-      await db.sales.update(saleId, {
-        status: 'refunded',
-        updated_at: now(),
-      });
-    }
+    const isFullRefund = totalReturnedQty >= totalSoldQty;
+
+    // Update sale with refund totals and status
+    await db.sales.update(saleId, {
+      status: isFullRefund ? 'refunded' : 'partially_refunded',
+      refund_total: newRefundTotal,
+      net_amount: netAmount,
+      net_item_count: totalItemCount,
+      updated_at: now(),
+    });
 
     // Log refund/return processing
     const user = await db.users.get(userId);

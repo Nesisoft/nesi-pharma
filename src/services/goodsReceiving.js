@@ -16,6 +16,13 @@ import { updatePOItemReceivedQuantity, updatePOStatusFromItems, PO_STATUS } from
  * - Never edit GRN quantities after posting
  */
 
+// Ensure database is ready before operations
+const ensureDbReady = async () => {
+  if (!db.isOpen()) {
+    await db.open();
+  }
+};
+
 // GRN Status constants
 export const GRN_STATUS = {
   DRAFT: 'draft',
@@ -38,6 +45,7 @@ export const GRN_STATUS_COLORS = {
 // Generate GRN number
 export const generateGRNNumber = async (organizationId) => {
   try {
+    await ensureDbReady();
     const year = new Date().getFullYear();
 
     // Count existing GRNs for this year
@@ -59,6 +67,7 @@ export const generateGRNNumber = async (organizationId) => {
 // Create a draft Goods Receipt (without affecting inventory)
 export const createGoodsReceiptDraft = async (grnData, items, userId, branchId) => {
   try {
+    await ensureDbReady();
     const { organizationId, supplierId, poId, receivedDate, invoiceNumber, notes } = grnData;
 
     // Validation
@@ -149,6 +158,7 @@ export const createGoodsReceiptDraft = async (grnData, items, userId, branchId) 
 // Post Goods Receipt (THIS IS WHERE INVENTORY CHANGES HAPPEN)
 export const postGoodsReceipt = async (grnId, userId, branchId) => {
   try {
+    await ensureDbReady();
     const grn = await db.goods_receipts.get(grnId);
     if (!grn) {
       throw new Error('Goods receipt not found');
@@ -306,6 +316,7 @@ export const quickReceive = async (receiveData, items, userId, branchId) => {
 // Get all goods receipts for an organization
 export const getGoodsReceipts = async (organizationId, options = {}) => {
   try {
+    await ensureDbReady();
     if (!organizationId) {
       console.warn('getGoodsReceipts: organizationId is required');
       return [];
@@ -384,6 +395,7 @@ export const getGoodsReceipts = async (organizationId, options = {}) => {
 // Get a single goods receipt with full details
 export const getGoodsReceipt = async (grnId) => {
   try {
+    await ensureDbReady();
     const receipt = await db.goods_receipts.get(grnId);
     if (!receipt) {
       throw new Error('Goods receipt not found');
