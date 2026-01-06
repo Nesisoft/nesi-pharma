@@ -59,14 +59,28 @@ export const getSaleDetails = async (saleId) => {
       .equals(saleId)
       .toArray();
 
-    // Get product details for each item
+    // Get product details for each item (including refund info)
     const itemsWithProducts = await Promise.all(
       saleItems.map(async (item) => {
         const product = await db.products.get(item.product_id);
+        // Calculate net quantity and amount after refunds
+        const netQuantity = item.quantity - (item.quantity_refunded || 0);
+        const netAmount = (item.subtotal || 0) - (item.refunded_amount || 0);
         return {
           ...item,
           productName: product?.name || 'Unknown Product',
           genericName: product?.generic_name || '',
+          // Original values
+          original_quantity: item.quantity,
+          original_subtotal: item.subtotal || 0,
+          // Refund values
+          quantity_refunded: item.quantity_refunded || 0,
+          refunded_amount: item.refunded_amount || 0,
+          // Net values (after refunds)
+          net_quantity: netQuantity,
+          net_subtotal: netAmount,
+          // Has refunds flag
+          hasRefunds: (item.quantity_refunded || 0) > 0,
         };
       })
     );
@@ -74,10 +88,23 @@ export const getSaleDetails = async (saleId) => {
     // Get cashier info
     const cashier = await db.users.get(sale.created_by);
 
+    // Calculate totals
+    const originalTotal = sale.total_amount || 0;
+    const refundTotal = sale.refund_total || 0;
+    const netTotal = sale.net_amount ?? originalTotal;
+    const hasRefunds = refundTotal > 0;
+
     return {
       ...sale,
       items: itemsWithProducts,
       cashierName: cashier?.full_name || cashier?.username || 'Unknown',
+      // Original and net amounts
+      original_total: originalTotal,
+      refund_total: refundTotal,
+      net_total: netTotal,
+      hasRefunds,
+      // Filter out fully refunded items for display
+      activeItems: itemsWithProducts.filter(item => item.net_quantity > 0),
     };
   } catch (error) {
     console.error('Error loading sale details:', error);

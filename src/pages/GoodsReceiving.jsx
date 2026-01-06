@@ -72,6 +72,7 @@ export const GoodsReceiving = () => {
 
   // Ref to prevent double submission (works across React StrictMode double-mounts)
   const submissionLockRef = useRef(false);
+  const lastSubmitTimeRef = useRef(0);
 
   // View Modal state
   const [showViewModal, setShowViewModal] = useState(false);
@@ -346,13 +347,23 @@ export const GoodsReceiving = () => {
 
   // Handle form submission
   const handleSubmit = async (e, postImmediately = false) => {
+    // Prevent default form submission and stop propagation
     e.preventDefault();
+    e.stopPropagation();
 
     // Prevent double submission using ref lock
-    if (submissionLockRef.current) {
+    if (submissionLockRef.current || isSubmitting) {
       console.warn('Submission already in progress, ignoring duplicate submit');
       return;
     }
+
+    // Debounce - prevent rapid successive calls (within 2 seconds)
+    const now = Date.now();
+    if (now - lastSubmitTimeRef.current < 2000) {
+      console.warn('Submission too soon after previous submission, ignoring');
+      return;
+    }
+    lastSubmitTimeRef.current = now;
 
     // Validation
     if (!formData.supplierId) {
@@ -373,7 +384,7 @@ export const GoodsReceiving = () => {
       return;
     }
 
-    // Set both state and ref lock
+    // Set both state and ref lock BEFORE any async operations
     submissionLockRef.current = true;
     setIsSubmitting(true);
     try {
@@ -964,7 +975,18 @@ export const GoodsReceiving = () => {
             }}>
               Cancel
             </Button>
-            <Button type="submit" variant="secondary" disabled={isSubmitting}>
+            <Button
+              type="submit"
+              variant="secondary"
+              disabled={isSubmitting || submissionLockRef.current}
+              onClick={(e) => {
+                // Additional protection - disable button on first click
+                if (isSubmitting || submissionLockRef.current) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+            >
               {isSubmitting ? 'Saving...' : 'Save as Draft'}
             </Button>
             <Button
