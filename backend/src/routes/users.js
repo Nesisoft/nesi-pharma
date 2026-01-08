@@ -1,0 +1,177 @@
+import express from 'express';
+import bcrypt from 'bcryptjs';
+import db from '../config/database.js';
+import { authenticate, requireRole } from '../middleware/auth.js';
+import { tenantIsolation } from '../middleware/tenant.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+
+const router = express.Router();
+
+router.use(authenticate);
+router.use(tenantIsolation);
+
+// GET /api/v1/users
+router.get('/', async (req, res, next) => {
+  try {
+    const { page, limit, offset } = parsePagination(req.query);
+    const { role, is_active, branch_id } = req.query;
+
+    let query = db('users')
+      .where('organization_id', req.organizationId)
+      .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'last_login_at', 'created_at', 'updated_at');
+
+    if (role) query = query.where('role', role);
+    if (is_active !== undefined) query = query.where('is_active', parseInt(is_active));
+    if (branch_id) query = query.where('branch_id', branch_id);
+
+    const total = await query.clone().count('* as count').first();
+    const users = await query.orderBy('full_name').limit(limit).offset(offset);
+
+    res.json(paginatedResponse(users, total.count, page, limit));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/users/:id
+router.get('/:id', async (req, res, next) => {
+  try {
+    const user = await db('users')
+      .where('id', req.params.id)
+      .where('organization_id', req.organizationId)
+      .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'last_login_at', 'created_at', 'updated_at')
+      .first();
+
+    if (!user) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+
+    res.json(successResponse(user));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/users
+router.post('/', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { username, password, email, full_name, phone, role, branch_id } = req.body;
+
+    if (!username || !password) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Username and password are required'));
+    }
+
+    if (!['admin', 'pharmacist', 'technician', 'cashier'].includes(role)) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid role'));
+    }
+
+    // Check if username exists
+    const existing = await db('users')
+      .where('username', username.toLowerCase())
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (existing) {
+      return res.status(400).json(errorResponse('DUPLICATE', 'Username already exists'));
+    }
+
+    const password_hash = await bcrypt.hash(password, 10);
+
+    const user = {
+      id: generateId(),
+      organization_id: req.organizationId,
+      branch_id: branch_id || null,
+      username: username.toLowerCase(),
+      email: email?.toLowerCase() || null,
+      password_hash,
+      full_name: full_name || null,
+      phone: phone || null,
+      role,
+      is_active: 1,
+      password_reset_required: true,
+      created_at: now(),
+      updated_at: now()
+    };
+
+    await db('users').insert(user);
+
+    const { password_hash: _, ...userWithoutPassword } = user;
+
+    res.status(201).json(successResponse(userWithoutPassword));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/users/:id
+router.put('/:id', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { email, full_name, phone, role, branch_id, is_active, password } = req.body;
+
+    const existing = await db('users')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!existing) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+
+    const updates = { updated_at: now() };
+    if (email !== undefined) updates.email = email?.toLowerCase() || null;
+    if (full_name !== undefined) updates.full_name = full_name;
+    if (phone !== undefined) updates.phone = phone;
+    if (role !== undefined) updates.role = role;
+    if (branch_id !== undefined) updates.branch_id = branch_id;
+    if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
+
+    if (password) {
+      updates.password_hash = await bcrypt.hash(password, 10);
+      updates.password_reset_required = true;
+    }
+
+    await db('users').where('id', id).update(updates);
+
+    const user = await db('users')
+      .where('id', id)
+      .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'created_at', 'updated_at')
+      .first();
+
+    res.json(successResponse(user));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// DELETE /api/v1/users/:id (soft delete)
+router.delete('/:id', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    // Prevent self-deletion
+    if (id === req.user.id) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Cannot delete your own account'));
+    }
+
+    const existing = await db('users')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!existing) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+
+    await db('users').where('id', id).update({ is_active: 0, updated_at: now() });
+
+    // Invalidate all sessions
+    await db('sessions').where('user_id', id).delete();
+
+    res.json(successResponse({ message: 'User deactivated successfully' }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+export default router;

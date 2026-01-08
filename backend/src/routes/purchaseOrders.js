@@ -1,0 +1,269 @@
+import express from 'express';
+import db from '../config/database.js';
+import { authenticate, requireRole } from '../middleware/auth.js';
+import { tenantIsolation } from '../middleware/tenant.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+
+const router = express.Router();
+
+router.use(authenticate);
+router.use(tenantIsolation);
+
+// GET /api/v1/purchase-orders
+router.get('/', async (req, res, next) => {
+  try {
+    const { page, limit, offset } = parsePagination(req.query);
+    const { status, supplier_id, branch_id } = req.query;
+
+    let query = db('purchase_orders as po')
+      .join('suppliers as s', 'po.supplier_id', 's.id')
+      .where('po.organization_id', req.organizationId)
+      .select('po.*', 's.name as supplier_name');
+
+    if (status) query = query.where('po.status', status);
+    if (supplier_id) query = query.where('po.supplier_id', supplier_id);
+    if (branch_id) query = query.where('po.branch_id', branch_id);
+
+    const total = await query.clone().count('* as count').first();
+    const orders = await query.orderBy('po.created_at', 'desc').limit(limit).offset(offset);
+
+    res.json(paginatedResponse(orders, total.count, page, limit));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/purchase-orders/:id
+router.get('/:id', async (req, res, next) => {
+  try {
+    const order = await db('purchase_orders as po')
+      .join('suppliers as s', 'po.supplier_id', 's.id')
+      .where('po.id', req.params.id)
+      .where('po.organization_id', req.organizationId)
+      .select('po.*', 's.name as supplier_name')
+      .first();
+
+    if (!order) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
+    }
+
+    // Get items
+    const items = await db('purchase_order_items as poi')
+      .join('products as p', 'poi.product_id', 'p.id')
+      .where('poi.po_id', order.id)
+      .select('poi.*', 'p.name as product_name', 'p.generic_name');
+
+    res.json(successResponse({ ...order, items }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/purchase-orders
+router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { supplier_id, branch_id, expected_date, notes, items } = req.body;
+
+    if (!supplier_id || !items || items.length === 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Supplier and at least one item are required'));
+    }
+
+    const poNumber = await generateReferenceNumber(db, 'purchase_orders', 'po_number', 'PO', req.organizationId);
+
+    let totalCost = 0;
+    items.forEach(item => {
+      totalCost += item.expected_quantity * item.unit_cost;
+    });
+
+    const order = {
+      id: generateId(),
+      organization_id: req.organizationId,
+      branch_id: branch_id || req.branchId,
+      po_number: poNumber,
+      supplier_id,
+      status: 'draft',
+      expected_date: expected_date || null,
+      total_estimated_cost: totalCost,
+      notes: notes || null,
+      created_by: req.user.id,
+      created_at: now(),
+      updated_at: now()
+    };
+
+    await db('purchase_orders').insert(order);
+
+    // Insert items
+    for (const item of items) {
+      await db('purchase_order_items').insert({
+        id: generateId(),
+        po_id: order.id,
+        product_id: item.product_id,
+        expected_quantity: item.expected_quantity,
+        received_quantity: 0,
+        unit_cost: item.unit_cost,
+        status: 'pending',
+        created_at: now()
+      });
+    }
+
+    res.status(201).json(successResponse(order));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/purchase-orders/:id
+router.put('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { expected_date, notes, items } = req.body;
+
+    const existing = await db('purchase_orders')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!existing) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
+    }
+
+    if (existing.status !== 'draft') {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only edit draft orders'));
+    }
+
+    const updates = { updated_at: now() };
+    if (expected_date !== undefined) updates.expected_date = expected_date;
+    if (notes !== undefined) updates.notes = notes;
+
+    if (items) {
+      // Recalculate total
+      let totalCost = 0;
+      items.forEach(item => {
+        totalCost += item.expected_quantity * item.unit_cost;
+      });
+      updates.total_estimated_cost = totalCost;
+
+      // Delete old items and insert new ones
+      await db('purchase_order_items').where('po_id', id).delete();
+      for (const item of items) {
+        await db('purchase_order_items').insert({
+          id: generateId(),
+          po_id: id,
+          product_id: item.product_id,
+          expected_quantity: item.expected_quantity,
+          received_quantity: 0,
+          unit_cost: item.unit_cost,
+          status: 'pending',
+          created_at: now()
+        });
+      }
+    }
+
+    await db('purchase_orders').where('id', id).update(updates);
+
+    const order = await db('purchase_orders').where('id', id).first();
+    res.json(successResponse(order));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/purchase-orders/:id/approve
+router.post('/:id/approve', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const order = await db('purchase_orders')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!order) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
+    }
+
+    if (order.status !== 'draft') {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only approve draft orders'));
+    }
+
+    await db('purchase_orders').where('id', id).update({
+      status: 'approved',
+      approved_by: req.user.id,
+      approved_at: now(),
+      updated_at: now()
+    });
+
+    const updated = await db('purchase_orders').where('id', id).first();
+    res.json(successResponse(updated));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/purchase-orders/:id/cancel
+router.post('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    const order = await db('purchase_orders')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!order) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
+    }
+
+    if (['received', 'closed', 'cancelled'].includes(order.status)) {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Cannot cancel this order'));
+    }
+
+    await db('purchase_orders').where('id', id).update({
+      status: 'cancelled',
+      cancellation_reason: reason || null,
+      cancelled_at: now(),
+      cancelled_by: req.user.id,
+      updated_at: now()
+    });
+
+    const updated = await db('purchase_orders').where('id', id).first();
+    res.json(successResponse(updated));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/purchase-orders/:id/close
+router.post('/:id/close', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const order = await db('purchase_orders')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!order) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
+    }
+
+    if (!['received', 'partial'].includes(order.status)) {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only close received/partial orders'));
+    }
+
+    await db('purchase_orders').where('id', id).update({
+      status: 'closed',
+      closed_at: now(),
+      closed_by: req.user.id,
+      updated_at: now()
+    });
+
+    const updated = await db('purchase_orders').where('id', id).first();
+    res.json(successResponse(updated));
+  } catch (error) {
+    next(error);
+  }
+});
+
+export default router;

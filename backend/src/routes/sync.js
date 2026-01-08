@@ -1,0 +1,139 @@
+import express from 'express';
+import db from '../config/database.js';
+import { authenticate, requireRole } from '../middleware/auth.js';
+import { tenantIsolation } from '../middleware/tenant.js';
+import { successResponse, errorResponse } from '../utils/helpers.js';
+
+const router = express.Router();
+
+router.use(authenticate);
+router.use(tenantIsolation);
+
+// GET /api/v1/sync/changes - Get changes since timestamp (for polling)
+router.get('/changes', async (req, res, next) => {
+  try {
+    const { since } = req.query;
+
+    if (!since) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'since parameter is required'));
+    }
+
+    const sinceDate = new Date(parseInt(since)).toISOString();
+    const tables = [
+      'products', 'product_categories', 'inventory', 'customers', 'suppliers',
+      'sales', 'purchase_orders', 'goods_receipts'
+    ];
+
+    const changes = {};
+
+    for (const table of tables) {
+      try {
+        let query = db(table).where('updated_at', '>', sinceDate);
+
+        // Add organization filter for org-scoped tables
+        if (['products', 'product_categories', 'customers', 'suppliers', 'purchase_orders', 'goods_receipts'].includes(table)) {
+          query = query.where('organization_id', req.organizationId);
+        }
+
+        // Add branch filter for branch-scoped tables
+        if (['inventory', 'sales'].includes(table) && req.branchId) {
+          query = query.where('branch_id', req.branchId);
+        }
+
+        changes[table] = await query.select('*');
+      } catch (e) {
+        // Table might not have updated_at column
+        changes[table] = [];
+      }
+    }
+
+    res.json(successResponse({
+      changes,
+      server_time: Date.now()
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/sync/import/:table - Import data from frontend migration
+router.post('/import/:table', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { table } = req.params;
+    const { records } = req.body;
+
+    if (!records || !Array.isArray(records) || records.length === 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Records array is required'));
+    }
+
+    const allowedTables = [
+      'organizations', 'branches', 'users', 'product_categories', 'products',
+      'product_barcodes', 'suppliers', 'customers', 'inventory', 'stock_movements',
+      'purchase_orders', 'purchase_order_items', 'goods_receipts', 'goods_receipt_items',
+      'supplier_invoices', 'supplier_invoice_items', 'supplier_accounts', 'supplier_payments',
+      'prescriptions', 'prescription_items', 'sales', 'sale_items', 'sale_payments',
+      'returns', 'return_items', 'cash_sessions', 'held_carts', 'notifications',
+      'audit_logs', 'system_settings', 'licenses'
+    ];
+
+    if (!allowedTables.includes(table)) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid table name'));
+    }
+
+    // Insert records in batches
+    const batchSize = 100;
+    let imported = 0;
+
+    for (let i = 0; i < records.length; i += batchSize) {
+      const batch = records.slice(i, i + batchSize);
+      try {
+        await db(table).insert(batch).onConflict('id').merge();
+        imported += batch.length;
+      } catch (e) {
+        console.error(`Error importing to ${table}:`, e.message);
+      }
+    }
+
+    res.json(successResponse({
+      table,
+      imported,
+      total: records.length
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/sync/push - Push offline changes (Enterprise tier)
+router.post('/push', async (req, res, next) => {
+  try {
+    const { entity_type, entity_id, operation, data, client_timestamp } = req.body;
+
+    // Check for conflicts
+    const existing = await db(entity_type).where('id', entity_id).first();
+
+    if (existing && existing.updated_at && new Date(existing.updated_at) > new Date(client_timestamp)) {
+      return res.json({
+        success: false,
+        conflict: true,
+        server_version: existing,
+        message: 'Server has newer version'
+      });
+    }
+
+    // Apply change
+    if (operation === 'create') {
+      await db(entity_type).insert(data).onConflict('id').ignore();
+    } else if (operation === 'update') {
+      await db(entity_type).where('id', entity_id).update(data);
+    } else if (operation === 'delete') {
+      await db(entity_type).where('id', entity_id).update({ is_active: 0 });
+    }
+
+    res.json(successResponse({ message: 'Change applied successfully' }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+export default router;

@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+
+# Database
+data/*.db
+data/*.db-journal
+
+# Logs
+*.log
+
+# IDE
+.idea/
+.vscode/
