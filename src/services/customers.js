@@ -1,15 +1,17 @@
 import db, { generateId, now } from './database/db';
+import { api, isBackendAvailable } from '../api/client';
 import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
 
 /**
- * Customer Service
- * Handles all customer-related operations
+ * Customer Service - Phase 2: API-First with IndexedDB Cache
+ *
+ * All customer operations go through the backend API first.
+ * IndexedDB is used as cache for offline support.
  */
 
 // Get all customers for an organization
 export const getCustomers = async (organizationId, options = {}) => {
   try {
-    // Guard against invalid organizationId
     if (!organizationId) {
       console.warn('getCustomers: organizationId is required');
       return [];
@@ -17,6 +19,30 @@ export const getCustomers = async (organizationId, options = {}) => {
 
     const { searchTerm, sortBy = 'created_at', sortOrder = 'desc' } = options;
 
+    // Try API first
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.customers.list({
+          search: searchTerm,
+          limit: 1000,
+        });
+
+        const customers = response.data;
+
+        // Cache in IndexedDB
+        for (const customer of customers) {
+          await db.customers.put(customer);
+        }
+
+        return customers;
+      } catch (apiError) {
+        console.warn('API getCustomers failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB cache
     let customers = await db.customers
       .where('organization_id')
       .equals(organizationId)
@@ -52,6 +78,25 @@ export const getCustomers = async (organizationId, options = {}) => {
 // Get a single customer by ID
 export const getCustomer = async (customerId) => {
   try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.customers.get(customerId);
+        const customer = response.data;
+
+        // Cache in IndexedDB
+        await db.customers.put(customer);
+
+        return customer;
+      } catch (apiError) {
+        if (apiError.status === 404) {
+          return null;
+        }
+        console.warn('API getCustomer failed, using cache:', apiError.message);
+      }
+    }
+
     return await db.customers.get(customerId);
   } catch (error) {
     console.error('Error getting customer:', error);
@@ -62,6 +107,23 @@ export const getCustomer = async (customerId) => {
 // Create a new customer
 export const createCustomer = async (organizationId, customerData, userId = null, branchId = null) => {
   try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      const response = await api.customers.create({
+        ...customerData,
+        organization_id: organizationId,
+      });
+
+      const customer = response.data;
+
+      // Cache in IndexedDB
+      await db.customers.put(customer);
+
+      return customer;
+    }
+
+    // Offline: create locally
     const customer = {
       id: generateId(),
       organization_id: organizationId,
@@ -109,25 +171,28 @@ export const createCustomer = async (organizationId, customerData, userId = null
 // Update a customer
 export const updateCustomer = async (customerId, customerData, userId = null, branchId = null) => {
   try {
-    console.log('[customers.js] updateCustomer called with:', {
-      customerId,
-      customerData,
-      userId,
-      branchId
-    });
-
     if (!customerId) {
       throw new Error('Customer ID is required');
     }
 
-    // Get old values before update
-    const oldCustomer = await db.customers.get(customerId);
-    console.log('[customers.js] Existing customer:', oldCustomer);
-
+    const oldCustomer = await getCustomer(customerId);
     if (!oldCustomer) {
       throw new Error('Customer not found');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      const response = await api.customers.update(customerId, customerData);
+      const updatedCustomer = response.data;
+
+      // Update cache
+      await db.customers.put(updatedCustomer);
+
+      return updatedCustomer;
+    }
+
+    // Offline: update locally
     const updates = {
       ...customerData,
       updated_at: now(),
@@ -136,14 +201,11 @@ export const updateCustomer = async (customerId, customerData, userId = null, br
     delete updates.organization_id;
     delete updates.created_at;
 
-    console.log('[customers.js] Updating customer with:', updates);
     await db.customers.update(customerId, updates);
-
     const updatedCustomer = await getCustomer(customerId);
-    console.log('[customers.js] Updated customer:', updatedCustomer);
 
     // Log customer update
-    if (userId && oldCustomer) {
+    if (userId) {
       await logAuditEvent({
         organizationId: oldCustomer.organization_id,
         branchId,
@@ -156,21 +218,18 @@ export const updateCustomer = async (customerId, customerData, userId = null, br
           full_name: oldCustomer.full_name,
           phone: oldCustomer.phone,
           email: oldCustomer.email,
-          address: oldCustomer.address,
         },
         newValues: {
           full_name: updatedCustomer.full_name,
           phone: updatedCustomer.phone,
           email: updatedCustomer.email,
-          address: updatedCustomer.address,
         },
       });
     }
 
-    console.log('[customers.js] Customer update complete');
     return updatedCustomer;
   } catch (error) {
-    console.error('[customers.js] Error updating customer:', error);
+    console.error('Error updating customer:', error);
     throw error;
   }
 };
@@ -178,31 +237,29 @@ export const updateCustomer = async (customerId, customerData, userId = null, br
 // Delete a customer (soft delete by deactivating)
 export const deleteCustomer = async (customerId, userId = null, branchId = null) => {
   try {
-    console.log('[customers.js] deleteCustomer called with:', {
-      customerId,
-      userId,
-      branchId
-    });
-
     if (!customerId) {
       throw new Error('Customer ID is required');
     }
 
-    const customer = await db.customers.get(customerId);
-    console.log('[customers.js] Customer to delete:', customer);
-
+    const customer = await getCustomer(customerId);
     if (!customer) {
       throw new Error('Customer not found');
     }
 
-    console.log('[customers.js] Soft deleting customer (setting is_active to 0)');
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      await api.customers.delete(customerId);
+    }
+
+    // Update local cache
     await db.customers.update(customerId, {
       is_active: 0,
       updated_at: now(),
     });
 
     // Log customer deletion
-    if (userId && customer) {
+    if (userId) {
       await logAuditEvent({
         organizationId: customer.organization_id,
         branchId,
@@ -215,15 +272,13 @@ export const deleteCustomer = async (customerId, userId = null, branchId = null)
           full_name: customer.full_name,
           phone: customer.phone,
           email: customer.email,
-          is_active: customer.is_active,
         },
       });
     }
 
-    console.log('[customers.js] Customer deletion complete');
     return true;
   } catch (error) {
-    console.error('[customers.js] Error deleting customer:', error);
+    console.error('Error deleting customer:', error);
     throw error;
   }
 };
@@ -307,6 +362,21 @@ export const getCustomerStats = async (customerId, branchId) => {
 export const searchCustomers = async (organizationId, searchTerm) => {
   try {
     if (!searchTerm || searchTerm.length < 2) return [];
+
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.customers.list({
+          search: searchTerm,
+          is_active: 1,
+          limit: 10,
+        });
+        return response.data;
+      } catch (apiError) {
+        console.warn('API searchCustomers failed, using cache:', apiError.message);
+      }
+    }
 
     const search = searchTerm.toLowerCase();
     const customers = await db.customers

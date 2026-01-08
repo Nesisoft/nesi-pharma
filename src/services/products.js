@@ -1,12 +1,106 @@
 import db, { generateId, now } from './database/db';
-import toast from 'react-hot-toast';
+import { api, isBackendAvailable } from '../api/client';
 import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
 import { checkLimit } from './license';
 
 /**
- * Products Service
- * Handles product operations including bulk import
+ * Products Service - Phase 2: API-First with IndexedDB Cache
+ *
+ * All product operations go through the backend API first.
+ * IndexedDB is used as cache for offline support.
  */
+
+// Get all products for an organization
+export const getProducts = async (organizationId, options = {}) => {
+  try {
+    if (!organizationId) {
+      console.warn('getProducts: organizationId is required');
+      return [];
+    }
+
+    const { searchTerm, categoryId, isActive = 1 } = options;
+
+    // Try API first
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.products.list({
+          search: searchTerm,
+          category_id: categoryId,
+          is_active: isActive,
+          limit: 1000,
+        });
+
+        const products = response.data;
+
+        // Cache products in IndexedDB
+        for (const product of products) {
+          await db.products.put(product);
+        }
+
+        return products;
+      } catch (apiError) {
+        console.warn('API getProducts failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB cache
+    let products = await db.products
+      .where('organization_id')
+      .equals(organizationId)
+      .filter(p => !p.deleted_at)
+      .toArray();
+
+    if (categoryId) {
+      products = products.filter(p => p.category_id === categoryId);
+    }
+
+    if (searchTerm) {
+      const search = searchTerm.toLowerCase();
+      products = products.filter(p =>
+        p.name?.toLowerCase().includes(search) ||
+        p.generic_name?.toLowerCase().includes(search) ||
+        p.barcode?.includes(search)
+      );
+    }
+
+    return products;
+  } catch (error) {
+    console.error('Error getting products:', error);
+    throw error;
+  }
+};
+
+// Get a single product by ID
+export const getProduct = async (productId) => {
+  try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.products.get(productId);
+        const product = response.data;
+
+        // Cache in IndexedDB
+        await db.products.put(product);
+
+        return product;
+      } catch (apiError) {
+        if (apiError.status === 404) {
+          return null;
+        }
+        console.warn('API getProduct failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to cache
+    return await db.products.get(productId);
+  } catch (error) {
+    console.error('Error getting product:', error);
+    throw error;
+  }
+};
 
 // Create a new product
 export const createProduct = async (organizationId, productData, userId = null, branchId = null) => {
@@ -17,6 +111,24 @@ export const createProduct = async (organizationId, productData, userId = null, 
       throw new Error(`Product limit reached (${limitCheck.limit} products). Please upgrade your license to add more products.`);
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      // Create via API
+      const response = await api.products.create({
+        ...productData,
+        organization_id: organizationId,
+      });
+
+      const product = response.data;
+
+      // Cache in IndexedDB
+      await db.products.put(product);
+
+      return product;
+    }
+
+    // Offline: create locally
     const productId = generateId();
     const product = {
       id: productId,
@@ -46,10 +158,6 @@ export const createProduct = async (organizationId, productData, userId = null, 
           brand: product.brand,
           category_id: product.category_id,
           barcode: product.barcode,
-          dosage_form: product.dosage_form,
-          strength: product.strength,
-          unit_of_measure: product.unit_of_measure,
-          reorder_level: product.reorder_level,
         },
       });
     }
@@ -64,19 +172,31 @@ export const createProduct = async (organizationId, productData, userId = null, 
 // Update a product
 export const updateProduct = async (productId, productData, userId = null, branchId = null) => {
   try {
-    const existingProduct = await db.products.get(productId);
+    const existingProduct = await getProduct(productId);
     if (!existingProduct) {
       throw new Error('Product not found');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      // Update via API
+      const response = await api.products.update(productId, productData);
+      const updatedProduct = response.data;
+
+      // Update cache
+      await db.products.put(updatedProduct);
+
+      return updatedProduct;
+    }
+
+    // Offline: update locally
     const updates = {
       ...productData,
       updated_at: now(),
     };
 
     await db.products.update(productId, updates);
-
-    // Get updated product
     const updatedProduct = await db.products.get(productId);
 
     // Log product update
@@ -92,24 +212,10 @@ export const updateProduct = async (productId, productData, userId = null, branc
         oldValues: {
           name: existingProduct.name,
           generic_name: existingProduct.generic_name,
-          brand: existingProduct.brand,
-          category_id: existingProduct.category_id,
-          barcode: existingProduct.barcode,
-          dosage_form: existingProduct.dosage_form,
-          strength: existingProduct.strength,
-          unit_of_measure: existingProduct.unit_of_measure,
-          reorder_level: existingProduct.reorder_level,
         },
         newValues: {
           name: updatedProduct.name,
           generic_name: updatedProduct.generic_name,
-          brand: updatedProduct.brand,
-          category_id: updatedProduct.category_id,
-          barcode: updatedProduct.barcode,
-          dosage_form: updatedProduct.dosage_form,
-          strength: updatedProduct.strength,
-          unit_of_measure: updatedProduct.unit_of_measure,
-          reorder_level: updatedProduct.reorder_level,
         },
       });
     }
@@ -124,13 +230,21 @@ export const updateProduct = async (productId, productData, userId = null, branc
 // Delete a product (soft delete)
 export const deleteProduct = async (productId, userId = null, branchId = null) => {
   try {
-    const product = await db.products.get(productId);
+    const product = await getProduct(productId);
     if (!product) {
       throw new Error('Product not found');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      await api.products.delete(productId);
+    }
+
+    // Update local cache
     await db.products.update(productId, {
       deleted_at: now(),
+      is_active: 0,
     });
 
     // Log product deletion
@@ -146,8 +260,6 @@ export const deleteProduct = async (productId, userId = null, branchId = null) =
         oldValues: {
           name: product.name,
           generic_name: product.generic_name,
-          brand: product.brand,
-          category_id: product.category_id,
         },
       });
     }
@@ -175,7 +287,6 @@ export const bulkImportProducts = async (productsData, organizationId, userId = 
     throw new Error(`Product limit reached (${limitCheck.limit} products). Please upgrade your license to add more products.`);
   }
 
-  // Calculate how many products can still be added
   const remainingSlots = limitCheck.limit === 'Unlimited' ? Infinity : limitCheck.remaining;
   const importCount = Math.min(productsData.length, remainingSlots);
 
@@ -205,7 +316,6 @@ export const bulkImportProducts = async (productsData, organizationId, userId = 
 
     // Process each product
     for (let i = 0; i < productsData.length; i++) {
-      // Stop if we've reached the limit
       if (results.success >= remainingSlots) {
         results.limitReached = true;
         results.errors.push(`Product limit reached. ${productsData.length - i} products not imported.`);
@@ -219,7 +329,6 @@ export const bulkImportProducts = async (productsData, organizationId, userId = 
         let categoryId = categoryMap[productData.category.toLowerCase()];
 
         if (!categoryId) {
-          // Create new category
           const newCategoryId = generateId();
           await db.product_categories.add({
             id: newCategoryId,
@@ -305,7 +414,7 @@ export const bulkImportProducts = async (productsData, organizationId, userId = 
         branchId,
         userId,
         entityType: ENTITY_TYPES.PRODUCT,
-        entityId: null, // Bulk operation, no single entity
+        entityId: null,
         action: ACTION_TYPES.CREATE,
         description: `Bulk imported ${results.success} products (${results.failed} failed, ${results.skipped} skipped)`,
         metadata: {
@@ -328,11 +437,7 @@ export const bulkImportProducts = async (productsData, organizationId, userId = 
 // Export products to CSV data
 export const exportProductsToCSV = async (organizationId, userId = null, branchId = null) => {
   try {
-    const products = await db.products
-      .where('organization_id')
-      .equals(organizationId)
-      .filter(p => !p.deleted_at)
-      .toArray();
+    const products = await getProducts(organizationId);
 
     // Get categories
     const categories = await db.product_categories
@@ -365,7 +470,7 @@ export const exportProductsToCSV = async (organizationId, userId = null, branchI
         branchId,
         userId,
         entityType: ENTITY_TYPES.PRODUCT,
-        entityId: null, // Bulk operation
+        entityId: null,
         action: ACTION_TYPES.EXPORT,
         description: `Exported ${exportData.length} products to CSV`,
         metadata: {
@@ -383,6 +488,8 @@ export const exportProductsToCSV = async (organizationId, userId = null, branchI
 };
 
 export default {
+  getProducts,
+  getProduct,
   createProduct,
   updateProduct,
   deleteProduct,
