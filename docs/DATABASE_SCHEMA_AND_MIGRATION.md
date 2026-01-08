@@ -927,68 +927,168 @@ purchase_order_items    goods_receipt_items         supplier_invoice_items
 
 ---
 
-# Part 4: Migration Strategy
+# Part 4: Migration Strategy (Simplified, Tier-Based)
 
-## 4.1 Architecture Overview
+## 4.1 Design Principles
 
-### Current State
-```
-┌─────────────┐     ┌─────────────────┐
-│   React     │────▶│    Dexie.js     │
-│   Frontend  │     │   (IndexedDB)   │
-└─────────────┘     │   PRIMARY DB    │
-                    └─────────────────┘
-```
+### Core Constraints
+1. **IndexedDB = Cache + Offline Queue ONLY** (never authoritative)
+2. **Backend = Source of Truth** (SQLite or MySQL)
+3. **No premature abstractions** (no DataService, no hybrid layers until Phase 4)
+4. **Tier-based sync complexity** (ship simple first, add complexity per tier)
+5. **6 major phases** (not per-table micro phases)
 
-### Target State
-```
-┌─────────────┐     ┌─────────────────┐     ┌─────────────────┐
-│   React     │────▶│    IndexedDB    │     │    Backend      │
-│   Frontend  │     │   (CACHE ONLY)  │     │   (Express.js)  │
-└─────────────┘     └────────┬────────┘     └────────┬────────┘
-                             │                       │
-                    ┌────────▼────────┐     ┌────────▼────────┐
-                    │   Read Cache    │     │   SQLite (dev)  │
-                    │   Offline Queue │     │   MySQL (prod)  │
-                    └─────────────────┘     │   PRIMARY DB    │
-                                            └─────────────────┘
-```
+### Tier-Based Architecture
 
-## 4.2 Data Flow Rules
+| Tier | Backend Runtime | Database | Sync Model | Conflict Resolution |
+|------|-----------------|----------|------------|---------------------|
+| **Basic** | Embedded (Tauri/local) | SQLite | Single-user, no sync | None needed |
+| **Standard** | Embedded (Tauri/local) | SQLite | Single-user, no sync | None needed |
+| **Professional** | LAN Server | SQLite/MySQL | Shared DB on LAN | Last-write-wins |
+| **Enterprise** | Cloud Server | MySQL | Full sync engine | Configurable strategy |
 
-### WRITE Operations
-```
-1. Frontend initiates write
-2. Send to Backend API
-3. Backend writes to SQLite/MySQL
-4. On success: Backend returns result
-5. Frontend updates IndexedDB cache
-6. If offline: Queue in sync_queue, retry when online
-```
+## 4.2 Backend Runtime Assumptions
 
-### READ Operations
+### Option A: Tauri Desktop App (Basic/Standard/Professional)
 ```
-1. Frontend checks IndexedDB cache
-2. If cache hit and fresh: Return cached data
-3. If cache miss or stale: Fetch from Backend
-4. Update IndexedDB cache
-5. Return data to UI
+┌────────────────────────────────────────────────────────┐
+│                    Tauri App                           │
+│  ┌─────────────┐     ┌─────────────┐     ┌──────────┐ │
+│  │   React     │────▶│  Rust/Node  │────▶│  SQLite  │ │
+│  │   WebView   │     │  Sidecar    │     │  (local) │ │
+│  └─────────────┘     └─────────────┘     └──────────┘ │
+│         │                                              │
+│         ▼                                              │
+│  ┌─────────────┐                                       │
+│  │  IndexedDB  │  (cache only, for fast reads)        │
+│  └─────────────┘                                       │
+└────────────────────────────────────────────────────────┘
 ```
 
-### OFFLINE Mode
+### Option B: LAN Server (Professional Multi-User)
 ```
-1. All writes go to sync_queue
-2. Reads served from IndexedDB cache
-3. When online: Process sync_queue sequentially
-4. Handle conflicts with "last-write-wins" or merge strategy
+┌─────────────────┐         ┌─────────────────────────────┐
+│  Workstation 1  │         │      LAN Server             │
+│  ┌───────────┐  │   HTTP  │  ┌─────────┐  ┌──────────┐  │
+│  │  React +  │──┼────────▶│  │ Express │─▶│  SQLite/ │  │
+│  │  IDB Cache│  │         │  │   API   │  │  MySQL   │  │
+│  └───────────┘  │         │  └─────────┘  └──────────┘  │
+└─────────────────┘         └─────────────────────────────┘
+┌─────────────────┐                    ▲
+│  Workstation 2  │────────────────────┘
+└─────────────────┘
 ```
 
-## 4.3 Backend Database Schema
+### Option C: Cloud Backend (Enterprise)
+```
+┌─────────────────┐         ┌─────────────────────────────┐
+│   Browser/App   │         │      Cloud Server           │
+│  ┌───────────┐  │  HTTPS  │  ┌─────────┐  ┌──────────┐  │
+│  │  React +  │──┼────────▶│  │ Express │─▶│  MySQL   │  │
+│  │  IDB Cache│  │         │  │   API   │  │ (RDS)    │  │
+│  │  + Queue  │  │         │  └─────────┘  └──────────┘  │
+│  └───────────┘  │         │       │                     │
+└─────────────────┘         │  ┌────▼────┐                │
+                            │  │  Sync   │  (Enterprise)  │
+                            │  │ Engine  │                │
+                            │  └─────────┘                │
+                            └─────────────────────────────┘
+```
 
-The backend will use **identical table and column names**. Here's the SQLite/MySQL equivalent:
+## 4.3 Data Flow Rules
+
+### Basic/Standard Tier (Single User, Local Backend)
+```
+WRITE:
+1. Frontend calls API (localhost)
+2. Backend writes to SQLite
+3. Backend returns result
+4. Frontend updates IndexedDB cache
+5. Done (no sync needed - single user)
+
+READ:
+1. Frontend reads from IndexedDB cache
+2. If cache miss: fetch from API, update cache
+3. Return data
+```
+
+### Professional Tier (Multi-User, LAN Backend)
+```
+WRITE:
+1. Frontend calls API (LAN server)
+2. Backend writes to shared DB
+3. Backend returns result + server timestamp
+4. Frontend updates IndexedDB cache
+5. Other clients poll for updates (simple polling, no websockets)
+
+READ:
+1. Frontend reads from IndexedDB cache
+2. Background: poll API every 30s for changes
+3. If newer data: update cache silently
+```
+
+### Enterprise Tier (Cloud, Full Sync)
+```
+WRITE (Online):
+1. Frontend calls cloud API
+2. Backend writes to MySQL
+3. Backend returns result
+4. Frontend updates IndexedDB cache
+
+WRITE (Offline):
+1. Frontend writes to IndexedDB
+2. Frontend adds to sync_queue
+3. When online: process queue in order
+4. Conflict resolution per configured strategy
+
+READ:
+1. Frontend reads from IndexedDB cache
+2. WebSocket receives real-time updates
+3. Cache updated automatically
+```
+
+## 4.4 Sync Logic Per Tier
+
+### Basic/Standard: No Sync
+```javascript
+// Simple direct API calls, no sync logic
+const createProduct = async (data) => {
+  const result = await api.post('/products', data);
+  await db.products.put(result.data); // Update cache
+  return result.data;
+};
+```
+
+### Professional: Polling + Last-Write-Wins
+```javascript
+// Poll for updates, no conflict resolution UI
+const POLL_INTERVAL = 30000; // 30 seconds
+
+const startPolling = (table) => {
+  setInterval(async () => {
+    const lastSync = await getLastSync(table);
+    const updates = await api.get(`/${table}?since=${lastSync}`);
+    if (updates.data.length > 0) {
+      await db[table].bulkPut(updates.data); // Overwrites local
+      await setLastSync(table, Date.now());
+    }
+  }, POLL_INTERVAL);
+};
+```
+
+### Enterprise: Full Sync Engine (Phase 6 Only)
+```javascript
+// Conflict resolution, offline queue, real-time sync
+// See Phase 6 for implementation details
+```
+
+## 4.5 Backend Database Schema
+
+The backend uses **identical table and column names**. Example DDL:
 
 ```sql
--- Example: products table
+-- SQLite/MySQL compatible (use appropriate types per DB)
+
 CREATE TABLE products (
     id VARCHAR(36) PRIMARY KEY,
     organization_id VARCHAR(36) NOT NULL,
@@ -1002,21 +1102,16 @@ CREATE TABLE products (
     strength VARCHAR(100),
     unit_of_measure VARCHAR(50),
     reorder_level INT DEFAULT 10,
-    requires_prescription BOOLEAN DEFAULT FALSE,
+    requires_prescription TINYINT DEFAULT 0,
     is_active TINYINT DEFAULT 1,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
-    deleted_at DATETIME,
-
-    INDEX idx_organization (organization_id),
-    INDEX idx_category (category_id),
-    INDEX idx_name (name),
-    INDEX idx_barcode (barcode),
-    FOREIGN KEY (organization_id) REFERENCES organizations(id),
-    FOREIGN KEY (category_id) REFERENCES product_categories(id)
+    deleted_at DATETIME
 );
 
--- Example: inventory table (with composite unique constraint)
+CREATE INDEX idx_products_org ON products(organization_id);
+CREATE INDEX idx_products_barcode ON products(barcode);
+
 CREATE TABLE inventory (
     id VARCHAR(36) PRIMARY KEY,
     branch_id VARCHAR(36) NOT NULL,
@@ -1028,199 +1123,75 @@ CREATE TABLE inventory (
     selling_price DECIMAL(10,2) NOT NULL,
     supplier_id VARCHAR(36),
     date_received DATE,
-    invoice_number VARCHAR(100),
     grn_id VARCHAR(36),
     is_active TINYINT DEFAULT 1,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
 
-    UNIQUE INDEX idx_unique_batch (branch_id, product_id, batch_number),
-    INDEX idx_expiry (expiry_date),
-    FOREIGN KEY (branch_id) REFERENCES branches(id),
-    FOREIGN KEY (product_id) REFERENCES products(id),
-    FOREIGN KEY (supplier_id) REFERENCES suppliers(id),
-    FOREIGN KEY (grn_id) REFERENCES goods_receipts(id)
+    UNIQUE(branch_id, product_id, batch_number)
 );
+
+CREATE INDEX idx_inventory_expiry ON inventory(expiry_date);
 ```
 
 ---
 
-# Part 5: API Design
+# Part 5: API Design (Minimal Viable)
 
 ## 5.1 API Structure
 
-The API will mirror the existing Dexie service layer exactly:
+The API mirrors existing Dexie services. **Ship this in Phase 2, enhance later.**
 
 ```
 /api/v1/
 ├── auth/
 │   ├── POST   /login
 │   ├── POST   /logout
-│   ├── GET    /me
-│   └── POST   /change-password
+│   └── GET    /me
 │
-├── organizations/
-│   ├── GET    /:id
-│   └── PUT    /:id
+├── organizations/:id          GET, PUT
+├── branches/                  GET, POST, GET/:id, PUT/:id
+├── users/                     GET, POST, GET/:id, PUT/:id, DELETE/:id
 │
-├── branches/
-│   ├── GET    /                    # List by organization
-│   ├── GET    /:id
-│   ├── POST   /
-│   └── PUT    /:id
+├── product-categories/        GET, POST, PUT/:id, DELETE/:id
+├── products/                  GET, POST, GET/:id, PUT/:id, DELETE/:id
+├── inventory/                 GET, GET/:id, POST/adjust
 │
-├── users/
-│   ├── GET    /                    # List by organization
-│   ├── GET    /:id
-│   ├── POST   /
-│   ├── PUT    /:id
-│   ├── DELETE /:id
-│   └── POST   /:id/reset-password
+├── customers/                 GET, POST, GET/:id, PUT/:id, DELETE/:id
+├── suppliers/                 GET, POST, GET/:id, PUT/:id, DELETE/:id
 │
-├── products/
-│   ├── GET    /                    # List by organization
-│   ├── GET    /:id
-│   ├── POST   /
-│   ├── PUT    /:id
-│   ├── DELETE /:id
-│   └── POST   /bulk-import
+├── purchase-orders/           GET, POST, GET/:id, PUT/:id
+│   └── /:id/approve, /:id/cancel, /:id/close
+├── goods-receipts/            GET, POST, GET/:id, PUT/:id
+│   └── /:id/post, /:id/cancel
+├── supplier-invoices/         GET, POST, GET/:id, PUT/:id
+│   └── /:id/post, /:id/cancel
+├── supplier-payments/         GET, POST
 │
-├── product-categories/
-│   ├── GET    /
-│   ├── POST   /
-│   ├── PUT    /:id
-│   └── DELETE /:id
+├── sales/                     GET, POST, GET/:id
+├── returns/                   GET, POST, GET/:id
+├── cash-sessions/             GET, GET/current, POST/open, POST/:id/close
+├── held-carts/                GET, POST, GET/:id, PUT/:id, DELETE/:id
+├── prescriptions/             GET, POST, GET/:id, PUT/:id
 │
-├── inventory/
-│   ├── GET    /                    # List by branch
-│   ├── GET    /:id
-│   ├── GET    /product/:productId  # All batches for product
-│   └── POST   /adjust              # Stock adjustment
+├── audit-logs/                GET
+├── reports/                   GET/sales, GET/inventory, GET/expiry
+├── licenses/                  GET/current, POST/activate
 │
-├── customers/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /
-│   ├── PUT    /:id
-│   ├── DELETE /:id
-│   └── GET    /:id/history
-│
-├── suppliers/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /
-│   ├── PUT    /:id
-│   ├── DELETE /:id
-│   └── GET    /:id/performance
-│
-├── purchase-orders/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /
-│   ├── PUT    /:id
-│   ├── POST   /:id/approve
-│   ├── POST   /:id/send
-│   ├── POST   /:id/cancel
-│   └── POST   /:id/close
-│
-├── goods-receipts/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /                    # Create draft
-│   ├── PUT    /:id                 # Update draft
-│   ├── POST   /:id/post            # Post GRN (updates inventory)
-│   ├── POST   /:id/cancel
-│   └── POST   /quick-receive       # Create and post in one step
-│
-├── supplier-invoices/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /
-│   ├── PUT    /:id
-│   ├── POST   /:id/post
-│   ├── POST   /:id/cancel
-│   ├── POST   /:id/void
-│   └── POST   /from-grn/:grnId
-│
-├── supplier-payments/
-│   ├── GET    /
-│   ├── POST   /
-│   └── GET    /account/:supplierId
-│
-├── sales/
-│   ├── GET    /                    # List by branch
-│   ├── GET    /:id
-│   ├── POST   /                    # Create sale
-│   └── GET    /:id/receipt
-│
-├── returns/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /                    # Process refund
-│   └── GET    /sale/:saleId
-│
-├── cash-sessions/
-│   ├── GET    /
-│   ├── GET    /current
-│   ├── POST   /open
-│   └── POST   /:id/close
-│
-├── held-carts/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /
-│   ├── PUT    /:id
-│   ├── DELETE /:id
-│   └── POST   /:id/restore
-│
-├── prescriptions/
-│   ├── GET    /
-│   ├── GET    /:id
-│   ├── POST   /
-│   └── PUT    /:id
-│
-├── audit-logs/
-│   ├── GET    /
-│   └── GET    /entity/:type/:id
-│
-├── reports/
-│   ├── GET    /sales
-│   ├── GET    /inventory
-│   ├── GET    /expiry
-│   ├── GET    /low-stock
-│   └── GET    /supplier-accounts
-│
-├── licenses/
-│   ├── GET    /current
-│   ├── POST   /activate
-│   ├── POST   /deactivate
-│   └── POST   /verify
-│
-├── backup/
-│   ├── GET    /
-│   ├── POST   /create
-│   ├── POST   /restore
-│   └── GET    /schedule
-│
-└── sync/
-    ├── GET    /status
-    ├── POST   /push                # Push offline changes
-    ├── GET    /pull/:table         # Pull updates for table
-    └── GET    /pull-all            # Full sync
+└── sync/                      (Phase 5+ only)
+    ├── GET    /changes?since=timestamp    # For polling (Professional)
+    ├── POST   /push                        # For offline queue (Enterprise)
+    └── WS     /realtime                    # WebSocket (Enterprise only)
 ```
 
 ## 5.2 Request/Response Format
 
-### Standard Response Envelope
+### Standard Response
 ```json
 {
   "success": true,
   "data": { ... },
-  "meta": {
-    "timestamp": "2024-01-15T10:30:00Z",
-    "requestId": "uuid",
-    "cached": false
-  }
+  "timestamp": "2024-01-15T10:30:00Z"
 }
 ```
 
@@ -1230,435 +1201,751 @@ The API will mirror the existing Dexie service layer exactly:
   "success": false,
   "error": {
     "code": "VALIDATION_ERROR",
-    "message": "Product name is required",
-    "field": "name"
-  },
-  "meta": {
-    "timestamp": "2024-01-15T10:30:00Z",
-    "requestId": "uuid"
+    "message": "Product name is required"
   }
 }
 ```
 
-### Pagination
+### List Response (with simple pagination)
 ```json
 {
   "success": true,
   "data": [ ... ],
-  "meta": {
-    "page": 1,
-    "limit": 50,
-    "total": 245,
-    "hasMore": true
-  }
+  "total": 245,
+  "page": 1,
+  "limit": 50
 }
 ```
 
-## 5.3 Sync Header Protocol
+## 5.3 Headers (Keep Simple)
 
-Every request includes sync metadata:
-
+**Request:**
 ```http
+Authorization: Bearer <jwt>
 X-Organization-Id: uuid
 X-Branch-Id: uuid
-X-Client-Timestamp: 2024-01-15T10:30:00Z
-X-Last-Sync: 2024-01-15T09:00:00Z
 ```
 
-Every response includes:
-
+**Response:**
 ```http
-X-Server-Timestamp: 2024-01-15T10:30:01Z
-X-Cache-TTL: 300
+X-Server-Time: 2024-01-15T10:30:01Z
 ```
+
+**No complex sync headers until Phase 5 (Enterprise).**
 
 ---
 
-# Part 6: Caching Strategy
+# Part 6: Caching Strategy (Tier-Based)
 
-## 6.1 Cache Layer Design
+## 6.1 Basic/Standard Tier: Simple Cache
 
-### IndexedDB Cache Structure
+IndexedDB is a **read-through cache**. No TTL tracking, no sync queue.
+
 ```javascript
-// Cache metadata table (new)
-const CACHE_SCHEMA = {
-  cache_meta: "table_name, last_synced, etag, version"
+// Simple pattern - no abstractions
+const getProducts = async (organizationId) => {
+  // Try cache first
+  let products = await db.products
+    .where('organization_id')
+    .equals(organizationId)
+    .toArray();
+
+  // If empty, fetch from API
+  if (products.length === 0) {
+    const response = await api.get('/products');
+    products = response.data;
+    await db.products.bulkPut(products);
+  }
+
+  return products;
 };
 
-// Example cache_meta record
-{
-  table_name: "products",
-  last_synced: "2024-01-15T10:30:00Z",
-  etag: "abc123",
-  version: 5,
-  record_count: 150
-}
+const createProduct = async (data) => {
+  // Write to API first (source of truth)
+  const response = await api.post('/products', data);
+  const product = response.data;
+
+  // Update cache
+  await db.products.put(product);
+
+  return product;
+};
 ```
 
-## 6.2 Cache Invalidation Rules
+## 6.2 Professional Tier: Add Polling
 
-| Table | TTL | Invalidation Trigger |
-|-------|-----|---------------------|
-| organizations | 1 hour | On update |
-| branches | 1 hour | On update |
-| users | 30 min | On update |
-| products | 5 min | On create/update/delete |
-| inventory | 1 min | On sale, GRN post, adjustment |
-| sales | Immediate | Always fetch fresh |
-| customers | 10 min | On update |
-| suppliers | 10 min | On update |
-
-## 6.3 Sync Queue Management
+Add background polling for multi-user freshness. Still no offline queue.
 
 ```javascript
-// sync_queue table structure (existing, enhanced)
+// Add to existing services - not a new abstraction layer
+let lastSync = {};
+
+const startCacheRefresh = () => {
+  setInterval(async () => {
+    const tables = ['products', 'inventory', 'customers', 'suppliers'];
+
+    for (const table of tables) {
+      try {
+        const since = lastSync[table] || 0;
+        const response = await api.get(`/${table}?updated_since=${since}`);
+
+        if (response.data.length > 0) {
+          await db[table].bulkPut(response.data);
+          lastSync[table] = Date.now();
+        }
+      } catch (e) {
+        console.warn(`Failed to refresh ${table}:`, e);
+      }
+    }
+  }, 30000); // 30 second polling
+};
+```
+
+## 6.3 Enterprise Tier: Full Sync (Phase 6 Only)
+
+Only Enterprise tier gets:
+- Offline write queue (`sync_queue` table)
+- Conflict detection and resolution
+- Real-time WebSocket updates
+
+```javascript
+// sync_queue structure (Enterprise only)
 {
   id: "uuid",
-  status: "pending", // pending, processing, completed, failed
-  priority: 10,      // Higher = more urgent
   entity_type: "sales",
   entity_id: "uuid",
   operation: "create",
-  data: { /* full entity data */ },
-  error_message: null,
+  data: { /* full payload */ },
+  status: "pending",  // pending, syncing, failed
   retry_count: 0,
-  max_retries: 3,
-  created_at: "2024-01-15T10:30:00Z",
-  processed_at: null,
-  conflict_resolution: "client_wins" // or "server_wins", "merge"
+  created_at: "2024-01-15T10:30:00Z"
 }
 ```
 
-### Queue Processing Order
-1. Priority (descending)
-2. Created timestamp (ascending)
-3. Entity type dependency order:
-   - organizations → branches → users
-   - product_categories → products → inventory
-   - customers → prescriptions → sales
-   - suppliers → purchase_orders → goods_receipts → supplier_invoices
-
-## 6.4 Conflict Resolution
-
-```javascript
-// Conflict detection
-const detectConflict = (localRecord, serverRecord) => {
-  return new Date(localRecord.updated_at) < new Date(serverRecord.updated_at);
-};
-
-// Resolution strategies
-const CONFLICT_STRATEGIES = {
-  CLIENT_WINS: (local, server) => local,
-  SERVER_WINS: (local, server) => server,
-  MERGE: (local, server) => ({
-    ...server,
-    // Preserve specific local fields
-    local_changes: local.local_changes
-  }),
-  MANUAL: (local, server) => {
-    throw new ConflictError({ local, server });
-  }
-};
-```
+**Do not implement sync_queue until Phase 6.**
 
 ---
 
-# Part 7: Incremental Migration Plan
+# Part 7: Six-Phase Migration Plan
 
-## Phase 1: Infrastructure Setup (Week 1-2)
+## Overview
 
-### 1.1 Backend Project Setup
+| Phase | Focus | Tiers Affected | Deliverable |
+|-------|-------|----------------|-------------|
+| **1** | Backend Foundation | All | Working API + SQLite |
+| **2** | Frontend Integration | Basic/Standard | Direct API calls, IDB cache |
+| **3** | Data Migration | All | Existing data moved to backend |
+| **4** | Service Abstraction | All | Clean service layer (optional) |
+| **5** | Multi-User Sync | Professional | Polling + LAN support |
+| **6** | Enterprise Sync | Enterprise | Offline queue, conflict resolution |
+
+---
+
+## Phase 1: Backend Foundation
+
+**Goal:** Working Express + SQLite backend with all 36 tables.
+
+### 1.1 Project Structure
 ```
 backend/
 ├── src/
+│   ├── index.js              # Express app entry
 │   ├── config/
-│   │   ├── database.js       # SQLite/MySQL config
-│   │   └── index.js
-│   ├── models/               # Sequelize/Knex models
+│   │   └── database.js       # SQLite/MySQL connection
 │   ├── routes/
-│   ├── controllers/
-│   ├── services/             # Business logic (mirror frontend services)
-│   ├── middleware/
 │   │   ├── auth.js
-│   │   ├── organization.js   # Multi-tenant isolation
-│   │   └── sync.js           # Sync headers
-│   └── utils/
-├── migrations/               # Database migrations
-├── seeds/                    # Seed data
-└── package.json
+│   │   ├── products.js
+│   │   ├── inventory.js
+│   │   ├── sales.js
+│   │   └── ...               # One file per resource
+│   ├── middleware/
+│   │   ├── auth.js           # JWT verification
+│   │   └── tenant.js         # Organization isolation
+│   └── db/
+│       ├── migrations/       # Knex migrations
+│       └── seeds/            # Test data
+├── package.json
+└── knexfile.js
 ```
 
 ### 1.2 Database Setup
-- Create all 36 tables with exact same schema
-- Set up migrations for version control
-- Configure SQLite for development
-- Configure MySQL for production
-
-### 1.3 API Gateway
-- Set up Express.js with middleware
-- Implement authentication (JWT)
-- Set up organization/branch isolation
-
----
-
-## Phase 2: Service Layer Abstraction (Week 3-4)
-
-### 2.1 Create DataService Interface
 ```javascript
-// src/services/DataService.js
-class DataService {
-  constructor(entityType) {
-    this.entityType = entityType;
-    this.isOnline = navigator.onLine;
-  }
-
-  async get(id) {
-    // Try cache first, then API
-  }
-
-  async getAll(filters) {
-    // Check cache freshness, fetch if stale
-  }
-
-  async create(data) {
-    // Write to API, update cache on success
-    // Queue if offline
-  }
-
-  async update(id, data) {
-    // Write to API, update cache on success
-    // Queue if offline
-  }
-
-  async delete(id) {
-    // Write to API, update cache on success
-    // Queue if offline
-  }
-}
-```
-
-### 2.2 Wrap Existing Services
-```javascript
-// src/services/products.js (modified)
-import { DataService } from './DataService';
-import db from './database/db';
-
-class ProductService extends DataService {
-  constructor() {
-    super('products');
-  }
-
-  async createProduct(organizationId, productData, userId, branchId) {
-    // Same business logic
-    // Different storage layer
-    return this.create({
-      organization_id: organizationId,
-      ...productData,
-      created_by: userId
-    });
-  }
-}
-
-export const productService = new ProductService();
-```
-
----
-
-## Phase 3: Module-by-Module Migration (Week 5-10)
-
-### Migration Order (by dependency and risk)
-
-#### Batch 1: Low-Risk, Self-Contained (Week 5)
-1. **product_categories** - Simple CRUD, no dependencies
-2. **suppliers** - Simple CRUD, few dependencies
-3. **customers** - Simple CRUD, optional in sales
-
-#### Batch 2: Core Product Management (Week 6)
-4. **products** - Core entity, depends on categories
-5. **product_barcodes** - Depends on products
-
-#### Batch 3: User & Access (Week 7)
-6. **users** - Core but isolated
-7. **user_permissions** - Depends on users
-8. **sessions** - Depends on users
-
-#### Batch 4: Procurement (Week 8)
-9. **purchase_orders** + **purchase_order_items**
-10. **goods_receipts** + **goods_receipt_items** (CRITICAL - affects inventory)
-11. **supplier_invoices** + **supplier_invoice_items**
-12. **supplier_payments** + **supplier_accounts**
-
-#### Batch 5: Inventory (Week 9)
-13. **inventory** (CRITICAL)
-14. **stock_movements**
-
-#### Batch 6: Sales (Week 10)
-15. **sales** + **sale_items** + **sale_payments** (CRITICAL - high volume)
-16. **returns** + **return_items**
-17. **prescriptions** + **prescription_items**
-
-#### Batch 7: Operations & System (Week 11)
-18. **cash_sessions**
-19. **held_carts**
-20. **notifications**
-21. **audit_logs**
-22. **system_settings**
-23. **licenses**
-24. **backup_history** + **backup_schedules**
-25. **sync_queue**
-
-### Migration Pattern Per Module
-
-```javascript
-// Step 1: Add API client
-// src/api/products.js
-import { apiClient } from './client';
-
-export const productsApi = {
-  getAll: (params) => apiClient.get('/products', { params }),
-  get: (id) => apiClient.get(`/products/${id}`),
-  create: (data) => apiClient.post('/products', data),
-  update: (id, data) => apiClient.put(`/products/${id}`, data),
-  delete: (id) => apiClient.delete(`/products/${id}`),
-};
-
-// Step 2: Create hybrid service
-// src/services/products.hybrid.js
-import { productsApi } from '../api/products';
-import db from './database/db';
-import { cacheManager } from './cache';
-import { syncQueue } from './syncQueue';
-
-export const createProduct = async (orgId, data, userId, branchId) => {
-  // Check limit (still local)
-  const limitCheck = await checkLimit(orgId, 'products');
-  if (!limitCheck.withinLimit) throw new Error('Product limit reached');
-
-  if (navigator.onLine) {
-    try {
-      // Write to backend
-      const result = await productsApi.create({
-        organization_id: orgId,
-        ...data,
-        created_by: userId
-      });
-
-      // Update cache
-      await db.products.put(result.data);
-      await cacheManager.markFresh('products');
-
-      return result.data;
-    } catch (error) {
-      if (error.isNetworkError) {
-        // Fall through to offline handling
-      } else {
-        throw error;
-      }
+// knexfile.js
+module.exports = {
+  development: {
+    client: 'sqlite3',
+    connection: { filename: './data/pharmacy.db' },
+    useNullAsDefault: true
+  },
+  production: {
+    client: 'mysql2',
+    connection: {
+      host: process.env.DB_HOST,
+      user: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+      database: process.env.DB_NAME
     }
   }
+};
+```
 
-  // Offline: Write to cache and queue
+### 1.3 Migration Files
+Create Knex migrations for all 36 tables with **exact same column names**.
+
+```javascript
+// migrations/001_create_organizations.js
+exports.up = function(knex) {
+  return knex.schema.createTable('organizations', table => {
+    table.string('id', 36).primary();
+    table.string('name').notNullable();
+    table.string('email');
+    table.string('phone');
+    table.string('address');
+    table.string('subscription_tier').defaultTo('basic');
+    table.string('license_key');
+    table.integer('is_active').defaultTo(1);
+    table.datetime('created_at').notNullable();
+    table.datetime('updated_at').notNullable();
+  });
+};
+```
+
+### 1.4 Simple Route Pattern
+```javascript
+// routes/products.js
+const express = require('express');
+const router = express.Router();
+const db = require('../config/database');
+
+// GET /api/v1/products
+router.get('/', async (req, res) => {
+  const { organization_id } = req.user;
+  const products = await db('products')
+    .where({ organization_id, is_active: 1 });
+  res.json({ success: true, data: products });
+});
+
+// POST /api/v1/products
+router.post('/', async (req, res) => {
+  const { organization_id } = req.user;
   const product = {
     id: generateId(),
+    organization_id,
+    ...req.body,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  };
+  await db('products').insert(product);
+  res.json({ success: true, data: product });
+});
+
+module.exports = router;
+```
+
+### 1.5 Deliverables
+- [ ] All 36 tables created via migrations
+- [ ] CRUD routes for all entities
+- [ ] JWT authentication working
+- [ ] Multi-tenant isolation (organization_id filtering)
+- [ ] SQLite working locally
+- [ ] MySQL config ready (not deployed yet)
+
+---
+
+## Phase 2: Frontend Integration (Basic/Standard)
+
+**Goal:** Frontend calls API instead of Dexie directly. IndexedDB becomes cache.
+
+### 2.1 API Client Setup
+```javascript
+// src/api/client.js
+import axios from 'axios';
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api/v1';
+
+export const api = axios.create({
+  baseURL: API_URL,
+  headers: { 'Content-Type': 'application/json' }
+});
+
+// Add auth token to requests
+api.interceptors.request.use(config => {
+  const token = localStorage.getItem('auth_token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+```
+
+### 2.2 Modify Existing Services (No New Abstractions)
+
+**IMPORTANT:** Do NOT create DataService, hybrid services, or cache managers yet.
+Simply modify existing service files to call API first, then update cache.
+
+```javascript
+// src/services/products.js - MODIFIED (not new file)
+import db, { generateId, now } from './database/db';
+import { api } from '../api/client';
+
+// BEFORE (IndexedDB primary):
+// export const createProduct = async (orgId, data, userId, branchId) => {
+//   const product = { id: generateId(), ... };
+//   await db.products.add(product);
+//   return product;
+// };
+
+// AFTER (API primary, IDB cache):
+export const createProduct = async (orgId, data, userId, branchId) => {
+  // Call API (source of truth)
+  const response = await api.post('/products', {
     organization_id: orgId,
     ...data,
-    _pendingSync: true,
-    created_at: now(),
-    updated_at: now()
-  };
-
-  await db.products.add(product);
-  await syncQueue.add({
-    entity_type: 'products',
-    entity_id: product.id,
-    operation: 'create',
-    data: product
+    created_by: userId
   });
+
+  const product = response.data.data;
+
+  // Update cache
+  await db.products.put(product);
+
+  // Audit log still works (backend handles it too)
+  await logAuditEvent({ ... });
 
   return product;
 };
 
-// Step 3: Update component imports (no changes to components!)
-// Components still call same functions, just routed differently
-```
+export const getProducts = async (organizationId, options = {}) => {
+  try {
+    // Try API first
+    const response = await api.get('/products', {
+      params: { organization_id: organizationId, ...options }
+    });
+    const products = response.data.data;
 
----
+    // Update cache
+    await db.products.bulkPut(products);
 
-## Phase 4: Testing & Validation (Week 11-12)
-
-### 4.1 Test Scenarios
-1. **Online CRUD** - All operations work via API
-2. **Offline CRUD** - Operations queue correctly
-3. **Reconnection** - Queue processes in order
-4. **Conflict Resolution** - Concurrent edits handled
-5. **Cache Invalidation** - Stale data refreshed
-6. **Data Integrity** - Transactions maintain consistency
-
-### 4.2 Rollback Plan
-- Keep Dexie as cache means data is always available
-- Feature flag to switch between IndexedDB-primary and Backend-primary
-- Per-module rollback capability
-
----
-
-## Phase 5: Cutover (Week 13)
-
-### 5.1 Data Migration Script
-```javascript
-// migrate-data.js
-async function migrateToBackend(organizationId) {
-  const tables = [
-    'organizations', 'branches', 'users', 'product_categories',
-    'products', 'suppliers', 'customers', 'inventory', 'sales', ...
-  ];
-
-  for (const table of tables) {
-    const records = await db[table]
+    return products;
+  } catch (error) {
+    // Fallback to cache if API fails
+    console.warn('API failed, using cache:', error.message);
+    return db.products
       .where('organization_id')
       .equals(organizationId)
       .toArray();
-
-    // Batch upload to backend
-    await apiClient.post(`/sync/import/${table}`, { records });
   }
-}
+};
 ```
 
-### 5.2 Verification Checklist
-- [ ] All tables migrated
-- [ ] Record counts match
-- [ ] Relationships intact
-- [ ] Audit logs preserved
-- [ ] User passwords working
-- [ ] License activation working
+### 2.3 Auth Flow Update
+```javascript
+// src/services/auth.js - MODIFIED
+export const login = async (username, password) => {
+  // Call backend auth
+  const response = await api.post('/auth/login', { username, password });
+  const { token, user, organization, branch } = response.data.data;
+
+  // Store token
+  localStorage.setItem('auth_token', token);
+
+  // Cache user data locally
+  await db.users.put(user);
+  await db.organizations.put(organization);
+  if (branch) await db.branches.put(branch);
+
+  return { user, organization, branch };
+};
+```
+
+### 2.4 Deliverables
+- [ ] API client configured
+- [ ] All service files modified (API first, cache fallback)
+- [ ] Auth flow uses backend
+- [ ] App works with local backend running
+- [ ] No new abstraction layers introduced
+
+---
+
+## Phase 3: Data Migration
+
+**Goal:** Move existing IndexedDB data to backend database.
+
+### 3.1 Migration Script (Run Once Per Installation)
+```javascript
+// src/utils/migrateToBackend.js
+export const migrateToBackend = async () => {
+  const migrationOrder = [
+    'organizations',
+    'branches',
+    'users',
+    'product_categories',
+    'products',
+    'product_barcodes',
+    'suppliers',
+    'customers',
+    'inventory',
+    'stock_movements',
+    'purchase_orders',
+    'purchase_order_items',
+    'goods_receipts',
+    'goods_receipt_items',
+    'supplier_invoices',
+    'supplier_invoice_items',
+    'supplier_accounts',
+    'supplier_payments',
+    'prescriptions',
+    'prescription_items',
+    'sales',
+    'sale_items',
+    'sale_payments',
+    'returns',
+    'return_items',
+    'cash_sessions',
+    'held_carts',
+    'notifications',
+    'audit_logs',
+    'system_settings',
+    'licenses'
+  ];
+
+  for (const table of migrationOrder) {
+    console.log(`Migrating ${table}...`);
+
+    const records = await db[table].toArray();
+    if (records.length === 0) continue;
+
+    // Batch upload (100 at a time)
+    for (let i = 0; i < records.length; i += 100) {
+      const batch = records.slice(i, i + 100);
+      await api.post(`/sync/import/${table}`, { records: batch });
+    }
+
+    console.log(`  Migrated ${records.length} records`);
+  }
+
+  // Mark migration complete
+  localStorage.setItem('migration_complete', 'true');
+};
+```
+
+### 3.2 Migration UI
+```jsx
+// Show migration prompt on first run after update
+const MigrationPrompt = () => {
+  const [migrating, setMigrating] = useState(false);
+  const [progress, setProgress] = useState('');
+
+  const handleMigrate = async () => {
+    setMigrating(true);
+    try {
+      await migrateToBackend();
+      window.location.reload();
+    } catch (error) {
+      alert('Migration failed: ' + error.message);
+    }
+    setMigrating(false);
+  };
+
+  return (
+    <div>
+      <h2>Database Upgrade Required</h2>
+      <p>Your data needs to be migrated to the new backend.</p>
+      <button onClick={handleMigrate} disabled={migrating}>
+        {migrating ? 'Migrating...' : 'Start Migration'}
+      </button>
+    </div>
+  );
+};
+```
+
+### 3.3 Deliverables
+- [ ] Migration script tested
+- [ ] Backend import endpoint working
+- [ ] Data integrity verified (counts match)
+- [ ] Rollback procedure documented
+- [ ] Migration flag prevents re-running
+
+---
+
+## Phase 4: Service Abstraction (Optional Refactor)
+
+**Goal:** Clean up service layer IF needed. Skip if Phase 2 code is maintainable.
+
+### 4.1 Only If Needed
+If the modified services from Phase 2 are getting messy, NOW introduce a thin abstraction:
+
+```javascript
+// src/services/api/base.js
+export const createApiService = (endpoint) => ({
+  getAll: async (params) => {
+    const response = await api.get(endpoint, { params });
+    return response.data.data;
+  },
+
+  get: async (id) => {
+    const response = await api.get(`${endpoint}/${id}`);
+    return response.data.data;
+  },
+
+  create: async (data) => {
+    const response = await api.post(endpoint, data);
+    return response.data.data;
+  },
+
+  update: async (id, data) => {
+    const response = await api.put(`${endpoint}/${id}`, data);
+    return response.data.data;
+  },
+
+  delete: async (id) => {
+    await api.delete(`${endpoint}/${id}`);
+  }
+});
+
+// Usage in services:
+const productsApi = createApiService('/products');
+```
+
+### 4.2 Deliverables
+- [ ] Services cleaned up (if needed)
+- [ ] No breaking changes to components
+- [ ] Code review completed
+
+---
+
+## Phase 5: Multi-User Sync (Professional Tier)
+
+**Goal:** Support multiple users on LAN with shared database.
+
+### 5.1 Backend: Add Change Tracking
+```sql
+-- Add to all tables that need sync
+ALTER TABLE products ADD COLUMN updated_at_seq BIGINT;
+CREATE INDEX idx_products_seq ON products(updated_at_seq);
+
+-- Trigger to auto-update sequence (MySQL example)
+CREATE TRIGGER products_seq_update
+BEFORE UPDATE ON products
+FOR EACH ROW
+SET NEW.updated_at_seq = UNIX_TIMESTAMP(NOW(6)) * 1000000;
+```
+
+### 5.2 Backend: Changes Endpoint
+```javascript
+// routes/sync.js
+router.get('/changes', async (req, res) => {
+  const { since } = req.query; // Timestamp in ms
+  const { organization_id } = req.user;
+
+  const tables = ['products', 'inventory', 'customers', 'suppliers', 'sales'];
+  const changes = {};
+
+  for (const table of tables) {
+    changes[table] = await db(table)
+      .where('organization_id', organization_id)
+      .where('updated_at_seq', '>', since)
+      .select('*');
+  }
+
+  res.json({
+    success: true,
+    data: changes,
+    server_time: Date.now()
+  });
+});
+```
+
+### 5.3 Frontend: Polling Service
+```javascript
+// src/services/sync/polling.js
+let pollInterval = null;
+let lastSyncTime = Date.now();
+
+export const startPolling = () => {
+  if (pollInterval) return;
+
+  pollInterval = setInterval(async () => {
+    try {
+      const response = await api.get('/sync/changes', {
+        params: { since: lastSyncTime }
+      });
+
+      const { data, server_time } = response.data;
+
+      // Update local cache
+      for (const [table, records] of Object.entries(data)) {
+        if (records.length > 0) {
+          await db[table].bulkPut(records);
+        }
+      }
+
+      lastSyncTime = server_time;
+    } catch (error) {
+      console.warn('Sync poll failed:', error.message);
+    }
+  }, 30000); // 30 seconds
+};
+
+export const stopPolling = () => {
+  if (pollInterval) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
+};
+```
+
+### 5.4 Deliverables
+- [ ] Change tracking on backend
+- [ ] Polling service on frontend
+- [ ] Multi-user tested on LAN
+- [ ] Last-write-wins confirmed working
+
+---
+
+## Phase 6: Enterprise Sync (Enterprise Tier Only)
+
+**Goal:** Full offline support with conflict resolution.
+
+### 6.1 Offline Queue
+```javascript
+// src/services/sync/queue.js
+export const queueOfflineOperation = async (operation) => {
+  await db.sync_queue.add({
+    id: generateId(),
+    entity_type: operation.entity_type,
+    entity_id: operation.entity_id,
+    operation: operation.type, // create, update, delete
+    data: operation.data,
+    status: 'pending',
+    retry_count: 0,
+    created_at: new Date().toISOString()
+  });
+};
+
+export const processOfflineQueue = async () => {
+  const pending = await db.sync_queue
+    .where('status')
+    .equals('pending')
+    .toArray();
+
+  for (const item of pending) {
+    try {
+      await db.sync_queue.update(item.id, { status: 'syncing' });
+
+      // Push to server
+      await api.post('/sync/push', {
+        entity_type: item.entity_type,
+        entity_id: item.entity_id,
+        operation: item.operation,
+        data: item.data,
+        client_timestamp: item.created_at
+      });
+
+      // Success - remove from queue
+      await db.sync_queue.delete(item.id);
+    } catch (error) {
+      // Failed - increment retry
+      await db.sync_queue.update(item.id, {
+        status: 'pending',
+        retry_count: item.retry_count + 1,
+        error_message: error.message
+      });
+    }
+  }
+};
+```
+
+### 6.2 Conflict Resolution (Simple)
+```javascript
+// Backend: /sync/push
+router.post('/push', async (req, res) => {
+  const { entity_type, entity_id, operation, data, client_timestamp } = req.body;
+
+  // Check for conflict
+  const existing = await db(entity_type).where('id', entity_id).first();
+
+  if (existing && new Date(existing.updated_at) > new Date(client_timestamp)) {
+    // Conflict detected - server wins by default
+    return res.json({
+      success: false,
+      conflict: true,
+      server_version: existing,
+      message: 'Server has newer version'
+    });
+  }
+
+  // No conflict - apply change
+  if (operation === 'create') {
+    await db(entity_type).insert(data);
+  } else if (operation === 'update') {
+    await db(entity_type).where('id', entity_id).update(data);
+  } else if (operation === 'delete') {
+    await db(entity_type).where('id', entity_id).update({ is_active: 0 });
+  }
+
+  res.json({ success: true });
+});
+```
+
+### 6.3 WebSocket (Optional Enhancement)
+```javascript
+// Only for Enterprise tier real-time updates
+const io = require('socket.io')(server);
+
+io.on('connection', (socket) => {
+  const { organization_id } = socket.user;
+  socket.join(`org:${organization_id}`);
+});
+
+// Broadcast changes after any write
+const broadcastChange = (organization_id, table, record) => {
+  io.to(`org:${organization_id}`).emit('change', { table, record });
+};
+```
+
+### 6.4 Deliverables
+- [ ] Offline queue working
+- [ ] Queue processes on reconnect
+- [ ] Conflicts detected and resolved
+- [ ] WebSocket updates (optional)
+- [ ] Enterprise-only feature flag
 
 ---
 
 # Summary
 
-## What Changes
-1. **Data storage**: Backend (SQLite/MySQL) becomes primary
-2. **IndexedDB role**: Becomes read cache + offline queue only
-3. **Service layer**: Wrapped with API calls + caching logic
-4. **Sync mechanism**: New sync_queue processing for offline support
+## What We're Building
+
+| Phase | What Ships | Risk Level |
+|-------|------------|------------|
+| 1 | Backend + SQLite | Low |
+| 2 | Frontend → API | Medium |
+| 3 | Data Migration | Medium |
+| 4 | Code Cleanup | Low |
+| 5 | Multi-User (Pro) | Low |
+| 6 | Offline (Enterprise) | High |
 
 ## What Stays The Same
-1. **Table names**: All 36 tables keep exact same names
-2. **Column names**: All columns keep exact same names
-3. **Business logic**: All validation, calculations, workflows unchanged
-4. **UI components**: No changes to React components
-5. **User experience**: Transparent to end users
+1. **All 36 table names** - unchanged
+2. **All column names** - unchanged
+3. **All business logic** - unchanged
+4. **React components** - unchanged
+5. **User workflows** - unchanged
 
-## Key Files to Create
-1. `backend/` - New Node.js backend project
-2. `src/api/` - API client modules
-3. `src/services/*.hybrid.js` - Hybrid service wrappers
-4. `src/services/cache.js` - Cache management
-5. `src/services/syncQueue.js` - Offline queue management
-6. `src/services/DataService.js` - Base service class
+## Key Rules
+1. **No premature abstractions** - add complexity only when needed
+2. **Ship Basic/Standard first** - single-user is simpler
+3. **Professional = polling** - no offline queue
+4. **Enterprise = full sync** - queue + conflict resolution
+5. **IndexedDB = cache only** - never authoritative after Phase 2
 
-## Risk Mitigation
-1. **Feature flags** for gradual rollout
-2. **Per-module migration** allows partial rollback
-3. **IndexedDB cache** ensures offline capability
-4. **Audit logging** tracks all changes during migration
+## Files Changed (Not Created)
+- `src/services/*.js` - Modified to call API first
+- `src/services/auth.js` - Backend auth
+- `src/api/client.js` - New (small)
+
+## Files Created
+- `backend/` - New project (Phase 1)
+- `src/services/sync/polling.js` - Phase 5 only
+- `src/services/sync/queue.js` - Phase 6 only
