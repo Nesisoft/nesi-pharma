@@ -254,6 +254,8 @@ export const api = {
     changes: (since) => api.get('/sync/changes', { since }),
     import: (table, records) => api.post(`/sync/import/${table}`, { records }),
     push: (data) => api.post('/sync/push', data),
+    migrationStatus: () => api.get('/sync/migration-status'),
+    verifyMigration: (expected_counts) => api.post('/sync/verify-migration', { expected_counts }),
   },
 };
 

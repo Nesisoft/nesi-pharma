@@ -83,6 +83,8 @@ router.post('/import/:table', requireRole('admin'), async (req, res, next) => {
     // Insert records in batches
     const batchSize = 100;
     let imported = 0;
+    let skipped = 0;
+    const errors = [];
 
     for (let i = 0; i < records.length; i += batchSize) {
       const batch = records.slice(i, i + batchSize);
@@ -91,13 +93,92 @@ router.post('/import/:table', requireRole('admin'), async (req, res, next) => {
         imported += batch.length;
       } catch (e) {
         console.error(`Error importing to ${table}:`, e.message);
+        // Try individual inserts for failed batch
+        for (const record of batch) {
+          try {
+            await db(table).insert(record).onConflict('id').merge();
+            imported++;
+          } catch (individualError) {
+            skipped++;
+            errors.push({ id: record.id, error: individualError.message });
+          }
+        }
       }
     }
 
     res.json(successResponse({
       table,
       imported,
-      total: records.length
+      skipped,
+      total: records.length,
+      errors: errors.length > 0 ? errors.slice(0, 10) : undefined // Return first 10 errors
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/sync/migration-status - Check migration status
+router.get('/migration-status', async (req, res, next) => {
+  try {
+    const counts = {};
+    const tables = [
+      'organizations', 'branches', 'users', 'products', 'product_categories',
+      'customers', 'suppliers', 'inventory', 'sales', 'purchase_orders'
+    ];
+
+    for (const table of tables) {
+      try {
+        const result = await db(table).count('id as count').first();
+        counts[table] = parseInt(result.count) || 0;
+      } catch (e) {
+        counts[table] = 0;
+      }
+    }
+
+    res.json(successResponse({
+      counts,
+      timestamp: new Date().toISOString()
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/sync/verify-migration - Verify migration data integrity
+router.post('/verify-migration', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { expected_counts } = req.body;
+    const results = {};
+    let allMatch = true;
+
+    for (const [table, expectedCount] of Object.entries(expected_counts)) {
+      try {
+        const result = await db(table).count('id as count').first();
+        const actualCount = parseInt(result.count) || 0;
+        const matches = actualCount >= expectedCount;
+
+        results[table] = {
+          expected: expectedCount,
+          actual: actualCount,
+          matches
+        };
+
+        if (!matches) allMatch = false;
+      } catch (e) {
+        results[table] = {
+          expected: expectedCount,
+          actual: 0,
+          matches: false,
+          error: e.message
+        };
+        allMatch = false;
+      }
+    }
+
+    res.json(successResponse({
+      verified: allMatch,
+      results
     }));
   } catch (error) {
     next(error);
