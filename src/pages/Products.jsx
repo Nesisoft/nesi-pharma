@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Button, Input, Select, Modal, Table, Badge, ExportButton } from '@/components/common';
-import { ProductImport } from '@/components/features';
-import { Plus, Search, Edit2, Trash2, Package, Upload } from 'lucide-react';
+import { ProductImport, CategoryManager } from '@/components/features';
+import { Plus, Search, Edit2, Trash2, Package, Upload, Tag } from 'lucide-react';
 import db, { generateId, now } from '@/services/database/db';
+import { api, isBackendAvailable } from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { createProduct, updateProduct, deleteProduct, bulkImportProducts } from '@/services/products';
 import { useFormValidation } from '@/hooks/useFormValidation';
@@ -16,6 +17,7 @@ export const Products = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
 
   // Product form validation
@@ -84,17 +86,51 @@ export const Products = () => {
     }
   };
 
+  /**
+   * Load categories using API-first pattern
+   * Fetches from backend API first, caches in IndexedDB, falls back to cache on failure
+   */
   const loadCategories = async () => {
     if (!organizationId) return;
 
     try {
+      const backendAvailable = await isBackendAvailable();
+
+      if (backendAvailable) {
+        // Fetch from API first
+        const response = await api.get('/product-categories', {
+          organization_id: organizationId,
+        });
+
+        if (response.data && response.data.length > 0) {
+          // Update local cache
+          await db.product_categories.bulkPut(response.data);
+          setCategories(response.data.filter(c => c.is_active === 1));
+          return;
+        }
+      }
+
+      // Fallback to local cache
       const cats = await db.product_categories
         .where('organization_id')
         .equals(organizationId)
+        .filter(c => c.is_active === 1)
         .toArray();
       setCategories(cats);
     } catch (error) {
-      console.error('Error loading categories:', error);
+      console.error('Error loading categories from API:', error);
+
+      // Fallback to cache on error
+      try {
+        const cats = await db.product_categories
+          .where('organization_id')
+          .equals(organizationId)
+          .filter(c => c.is_active === 1)
+          .toArray();
+        setCategories(cats);
+      } catch (cacheError) {
+        console.error('Error loading categories from cache:', cacheError);
+      }
     }
   };
 
@@ -226,6 +262,13 @@ export const Products = () => {
                 filename="products"
                 sheetName="Products"
               />
+              <Button
+                  variant="secondary"
+                  icon={Tag}
+                  onClick={() => setShowCategoryModal(true)}
+              >
+                  Categories
+              </Button>
               <Button
                   variant="secondary"
                   icon={Upload}
@@ -413,6 +456,13 @@ export const Products = () => {
         isOpen={showImportModal}
         onClose={() => setShowImportModal(false)}
         onImportComplete={handleImportComplete}
+    />
+
+    {/* Category Manager Modal */}
+    <CategoryManager
+        isOpen={showCategoryModal}
+        onClose={() => setShowCategoryModal(false)}
+        onCategoriesChanged={loadCategories}
     />
 </div>
 );

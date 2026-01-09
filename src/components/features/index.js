@@ -5,3 +5,4 @@ export { Receipt } from './Receipt';
 export { HeldCartsDrawer } from './HeldCartsDrawer';
 export { ProductImport } from './ProductImport';
 export { OpenCashSessionModal } from './OpenCashSessionModal';
+export { CategoryManager } from './CategoryManager';
