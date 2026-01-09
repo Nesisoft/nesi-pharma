@@ -3,28 +3,16 @@ import { RouterProvider } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from './hooks/useAuth';
 import { FeaturesProvider } from './hooks/useFeatures';
+import { DataAccessProvider } from './hooks/useDataAccess';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HelpButton } from './components/UserGuide';
 import { router } from './router';
-import { seedDatabase } from './services/database/seeds';
 import { useThemeStore } from './hooks/useTheme';
 
 function AppContent() {
   const { initializeTheme, updateSystemTheme, effectiveTheme } = useThemeStore();
 
   useEffect(() => {
-    // Initialize database on app load
-    const initDb = async () => {
-      try {
-        await seedDatabase();
-        console.log('Database initialized successfully');
-      } catch (error) {
-        console.error('Failed to initialize database:', error);
-      }
-    };
-
-    initDb();
-
     // Initialize theme
     initializeTheme();
 
@@ -72,9 +60,11 @@ function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <FeaturesProvider>
-          <AppContent />
-        </FeaturesProvider>
+        <DataAccessProvider>
+          <FeaturesProvider>
+            <AppContent />
+          </FeaturesProvider>
+        </DataAccessProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

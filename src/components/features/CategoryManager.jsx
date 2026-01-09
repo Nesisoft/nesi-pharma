@@ -1,21 +1,25 @@
 /**
  * Category Manager Component
  *
- * Manages product categories with API-first pattern.
- * - Creates categories via API first, then updates local cache
- * - Fetches categories from API and caches in IndexedDB
+ * Manages product categories with tier-aware data access.
+ * - Basic/Standard/Professional(Local): Direct API only
+ * - Professional(Online)/Enterprise: API with IndexedDB cache
  */
 
 import React, { useState, useEffect } from 'react';
 import { Button, Input, Modal } from '@/components/common';
 import { Plus, Edit2, Trash2, Tag, X, Check, Loader2 } from 'lucide-react';
-import { api, isBackendAvailable } from '@/api/client';
-import db, { generateId, now } from '@/services/database/db';
+import { api } from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useDataService, useIsCachingEnabled } from '@/hooks/useDataAccess';
+import db from '@/services/database/db';
 import toast from 'react-hot-toast';
 
 export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
   const { organizationId } = useAuth();
+  const categoriesService = useDataService('productCategories');
+  const cachingEnabled = useIsCachingEnabled();
+
   const [categories, setCategories] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [editingId, setEditingId] = useState(null);
@@ -27,62 +31,34 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
-    if (isOpen && organizationId) {
+    if (isOpen && organizationId && categoriesService) {
       loadCategories();
     }
-  }, [isOpen, organizationId]);
+  }, [isOpen, organizationId, categoriesService]);
 
   /**
-   * Load categories using API-first pattern
+   * Load categories using tier-aware data service
    */
   const loadCategories = async () => {
+    if (!categoriesService) return;
+
     setIsLoading(true);
     try {
-      const backendAvailable = await isBackendAvailable();
-
-      if (backendAvailable) {
-        // Fetch from API
-        const response = await api.get('/product-categories', {
-          organization_id: organizationId,
-        });
-
-        if (response.data) {
-          // Update local cache
-          await db.product_categories.bulkPut(response.data);
-          setCategories(response.data.filter(c => c.is_active === 1));
-          return;
-        }
-      }
-
-      // Fallback to local cache
-      const cached = await db.product_categories
-        .where('organization_id')
-        .equals(organizationId)
-        .filter(c => c.is_active === 1)
-        .toArray();
-      setCategories(cached);
+      const data = await categoriesService.list({
+        organization_id: organizationId,
+      });
+      setCategories(data.filter(c => c.is_active === 1));
     } catch (error) {
       console.error('Error loading categories:', error);
-
-      // Fallback to cache on error
-      try {
-        const cached = await db.product_categories
-          .where('organization_id')
-          .equals(organizationId)
-          .filter(c => c.is_active === 1)
-          .toArray();
-        setCategories(cached);
-      } catch (cacheError) {
-        console.error('Cache fallback failed:', cacheError);
-        toast.error('Failed to load categories');
-      }
+      toast.error('Failed to load categories');
+      setCategories([]);
     } finally {
       setIsLoading(false);
     }
   };
 
   /**
-   * Create a new category - API first, then cache
+   * Create a new category
    */
   const handleCreate = async () => {
     if (!newName.trim()) {
@@ -90,41 +66,20 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
       return;
     }
 
+    if (!categoriesService) return;
+
     setIsSaving(true);
     try {
-      const backendAvailable = await isBackendAvailable();
-      const timestamp = now();
-
       const categoryData = {
-        id: generateId(),
         organization_id: organizationId,
         name: newName.trim(),
         description: newDescription.trim() || null,
         is_active: 1,
-        created_at: timestamp,
-        updated_at: timestamp,
       };
 
-      if (backendAvailable) {
-        // Create via API
-        const response = await api.post('/product-categories', categoryData);
-
-        if (response.data) {
-          // Cache the response
-          await db.product_categories.put(response.data);
-          setCategories([...categories, response.data]);
-          toast.success('Category created successfully');
-        }
-      } else {
-        // Offline - save to cache with pending sync flag
-        const offlineData = {
-          ...categoryData,
-          _pending_sync: true,
-        };
-        await db.product_categories.put(offlineData);
-        setCategories([...categories, offlineData]);
-        toast.success('Category saved locally (will sync when online)');
-      }
+      const created = await categoriesService.create(categoryData);
+      setCategories([...categories, created]);
+      toast.success('Category created successfully');
 
       // Reset form
       setNewName('');
@@ -140,7 +95,7 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
   };
 
   /**
-   * Update a category - API first, then cache
+   * Update a category
    */
   const handleUpdate = async (categoryId) => {
     if (!editName.trim()) {
@@ -148,39 +103,18 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
       return;
     }
 
+    if (!categoriesService) return;
+
     setIsSaving(true);
     try {
-      const backendAvailable = await isBackendAvailable();
-      const timestamp = now();
-
       const updateData = {
         name: editName.trim(),
         description: editDescription.trim() || null,
-        updated_at: timestamp,
       };
 
-      if (backendAvailable) {
-        // Update via API
-        const response = await api.put(`/product-categories/${categoryId}`, updateData);
-
-        if (response.data) {
-          // Update cache
-          await db.product_categories.put(response.data);
-          setCategories(categories.map(c => c.id === categoryId ? response.data : c));
-          toast.success('Category updated successfully');
-        }
-      } else {
-        // Offline - update cache with pending sync flag
-        const existing = await db.product_categories.get(categoryId);
-        const offlineData = {
-          ...existing,
-          ...updateData,
-          _pending_sync: true,
-        };
-        await db.product_categories.put(offlineData);
-        setCategories(categories.map(c => c.id === categoryId ? offlineData : c));
-        toast.success('Category updated locally (will sync when online)');
-      }
+      const updated = await categoriesService.update(categoryId, updateData);
+      setCategories(categories.map(c => c.id === categoryId ? updated : c));
+      toast.success('Category updated successfully');
 
       setEditingId(null);
       setEditName('');
@@ -195,54 +129,38 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
   };
 
   /**
-   * Delete (deactivate) a category - API first, then cache
+   * Delete (deactivate) a category
    */
   const handleDelete = async (categoryId) => {
-    // Check if category has products
-    const productCount = await db.products
-      .where('category_id')
-      .equals(categoryId)
-      .count();
+    // Check if category has products (only if caching is enabled)
+    if (cachingEnabled) {
+      try {
+        const productCount = await db.products
+          .where('category_id')
+          .equals(categoryId)
+          .count();
 
-    if (productCount > 0) {
-      toast.error(`Cannot delete category with ${productCount} product(s). Reassign products first.`);
-      return;
+        if (productCount > 0) {
+          toast.error(`Cannot delete category with ${productCount} product(s). Reassign products first.`);
+          return;
+        }
+      } catch (e) {
+        // If cache check fails, proceed with API delete (API will validate)
+        console.warn('Could not check product count from cache:', e);
+      }
     }
 
     if (!confirm('Are you sure you want to delete this category?')) {
       return;
     }
 
+    if (!categoriesService) return;
+
     setIsSaving(true);
     try {
-      const backendAvailable = await isBackendAvailable();
-
-      if (backendAvailable) {
-        // Soft delete via API
-        await api.delete(`/product-categories/${categoryId}`);
-
-        // Update cache
-        const existing = await db.product_categories.get(categoryId);
-        if (existing) {
-          await db.product_categories.put({ ...existing, is_active: 0, deleted_at: now() });
-        }
-
-        toast.success('Category deleted successfully');
-      } else {
-        // Offline - mark for deletion in cache
-        const existing = await db.product_categories.get(categoryId);
-        if (existing) {
-          await db.product_categories.put({
-            ...existing,
-            is_active: 0,
-            deleted_at: now(),
-            _pending_sync: true,
-          });
-        }
-        toast.success('Category marked for deletion (will sync when online)');
-      }
-
+      await categoriesService.remove(categoryId);
       setCategories(categories.filter(c => c.id !== categoryId));
+      toast.success('Category deleted successfully');
       onCategoriesChanged?.();
     } catch (error) {
       console.error('Error deleting category:', error);
@@ -385,11 +303,6 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
                           <span className="font-medium text-slate-900 dark:text-white">
                             {category.name}
                           </span>
-                          {category._pending_sync && (
-                            <span className="text-xs px-1.5 py-0.5 bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400 rounded">
-                              Pending sync
-                            </span>
-                          )}
                         </div>
                         {category.description && (
                           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 ml-6">
