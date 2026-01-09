@@ -1,15 +1,17 @@
 import db, { generateId, now } from './database/db';
+import { api, isBackendAvailable } from '../api/client';
 import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
 
 /**
- * Supplier Service
- * Handles all supplier management operations
+ * Supplier Service - Phase 2: API-First with IndexedDB Cache
+ *
+ * All supplier operations go through the backend API first.
+ * IndexedDB is used as cache for offline support.
  */
 
 // Get all suppliers for an organization
 export const getSuppliers = async (organizationId, options = {}) => {
   try {
-    // Guard against invalid organizationId
     if (!organizationId) {
       console.warn('getSuppliers: organizationId is required');
       return [];
@@ -17,17 +19,40 @@ export const getSuppliers = async (organizationId, options = {}) => {
 
     const { searchTerm, includeInactive = false } = options;
 
+    // Try API first
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.suppliers.list({
+          search: searchTerm,
+          is_active: includeInactive ? undefined : 1,
+          limit: 1000,
+        });
+
+        const suppliers = response.data;
+
+        // Cache in IndexedDB
+        for (const supplier of suppliers) {
+          await db.suppliers.put(supplier);
+        }
+
+        return suppliers;
+      } catch (apiError) {
+        console.warn('API getSuppliers failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB cache
     let suppliers = await db.suppliers
       .where('organization_id')
       .equals(organizationId)
       .toArray();
 
-    // Filter inactive suppliers unless explicitly requested
     if (!includeInactive) {
       suppliers = suppliers.filter(s => s.is_active !== 0);
     }
 
-    // Filter by search term
     if (searchTerm) {
       const search = searchTerm.toLowerCase();
       suppliers = suppliers.filter(s =>
@@ -38,7 +63,6 @@ export const getSuppliers = async (organizationId, options = {}) => {
       );
     }
 
-    // Sort by name
     suppliers.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 
     return suppliers;
@@ -51,6 +75,24 @@ export const getSuppliers = async (organizationId, options = {}) => {
 // Get a single supplier by ID
 export const getSupplier = async (supplierId) => {
   try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.suppliers.get(supplierId);
+        const supplier = response.data;
+
+        await db.suppliers.put(supplier);
+
+        return supplier;
+      } catch (apiError) {
+        if (apiError.status === 404) {
+          return null;
+        }
+        console.warn('API getSupplier failed, using cache:', apiError.message);
+      }
+    }
+
     return await db.suppliers.get(supplierId);
   } catch (error) {
     console.error('Error getting supplier:', error);
@@ -79,17 +121,35 @@ export const isSupplierNameAvailable = async (organizationId, name, excludeSuppl
 // Create a new supplier
 export const createSupplier = async (organizationId, supplierData, userId = null, branchId = null) => {
   try {
-    // Validate required fields
     if (!supplierData.name?.trim()) {
       throw new Error('Supplier name is required');
     }
 
-    // Check if name is available
     const nameAvailable = await isSupplierNameAvailable(organizationId, supplierData.name);
     if (!nameAvailable) {
       throw new Error('A supplier with this name already exists');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      const response = await api.suppliers.create({
+        name: supplierData.name.trim(),
+        contact_person: supplierData.contact_person?.trim() || null,
+        phone: supplierData.phone?.trim() || null,
+        email: supplierData.email?.trim().toLowerCase() || null,
+        address: supplierData.address?.trim() || null,
+        notes: supplierData.notes?.trim() || null,
+        payment_terms: supplierData.payment_terms?.trim() || null,
+      });
+
+      const supplier = response.data;
+      await db.suppliers.put(supplier);
+
+      return supplier;
+    }
+
+    // Offline: create locally
     const supplier = {
       id: generateId(),
       organization_id: organizationId,
@@ -107,7 +167,6 @@ export const createSupplier = async (organizationId, supplierData, userId = null
 
     await db.suppliers.add(supplier);
 
-    // Log supplier creation
     if (userId) {
       await logAuditEvent({
         organizationId,
@@ -136,25 +195,15 @@ export const createSupplier = async (organizationId, supplierData, userId = null
 // Update a supplier
 export const updateSupplier = async (supplierId, supplierData, userId = null, branchId = null) => {
   try {
-    console.log('[suppliers.js] updateSupplier called with:', {
-      supplierId,
-      supplierData,
-      userId,
-      branchId
-    });
-
     if (!supplierId) {
       throw new Error('Supplier ID is required');
     }
 
-    const existingSupplier = await db.suppliers.get(supplierId);
-    console.log('[suppliers.js] Existing supplier:', existingSupplier);
-
+    const existingSupplier = await getSupplier(supplierId);
     if (!existingSupplier) {
       throw new Error('Supplier not found');
     }
 
-    // Check if name is available (if changed)
     if (supplierData.name && supplierData.name !== existingSupplier.name) {
       const nameAvailable = await isSupplierNameAvailable(
         existingSupplier.organization_id,
@@ -166,40 +215,39 @@ export const updateSupplier = async (supplierId, supplierData, userId = null, br
       }
     }
 
-    const updates = {
-      updated_at: now(),
-    };
+    const backendAvailable = await isBackendAvailable();
 
-    // Only update provided fields
-    if (supplierData.name !== undefined) {
-      updates.name = supplierData.name.trim();
-    }
-    if (supplierData.contact_person !== undefined) {
-      updates.contact_person = supplierData.contact_person?.trim() || null;
-    }
-    if (supplierData.phone !== undefined) {
-      updates.phone = supplierData.phone?.trim() || null;
-    }
-    if (supplierData.email !== undefined) {
-      updates.email = supplierData.email?.trim().toLowerCase() || null;
-    }
-    if (supplierData.address !== undefined) {
-      updates.address = supplierData.address?.trim() || null;
-    }
-    if (supplierData.notes !== undefined) {
-      updates.notes = supplierData.notes?.trim() || null;
-    }
-    if (supplierData.payment_terms !== undefined) {
-      updates.payment_terms = supplierData.payment_terms?.trim() || null;
+    if (backendAvailable) {
+      const response = await api.suppliers.update(supplierId, {
+        name: supplierData.name?.trim(),
+        contact_person: supplierData.contact_person?.trim() || null,
+        phone: supplierData.phone?.trim() || null,
+        email: supplierData.email?.trim().toLowerCase() || null,
+        address: supplierData.address?.trim() || null,
+        notes: supplierData.notes?.trim() || null,
+        payment_terms: supplierData.payment_terms?.trim() || null,
+      });
+
+      const updatedSupplier = response.data;
+      await db.suppliers.put(updatedSupplier);
+
+      return updatedSupplier;
     }
 
-    console.log('[suppliers.js] Updating supplier with:', updates);
+    // Offline: update locally
+    const updates = { updated_at: now() };
+
+    if (supplierData.name !== undefined) updates.name = supplierData.name.trim();
+    if (supplierData.contact_person !== undefined) updates.contact_person = supplierData.contact_person?.trim() || null;
+    if (supplierData.phone !== undefined) updates.phone = supplierData.phone?.trim() || null;
+    if (supplierData.email !== undefined) updates.email = supplierData.email?.trim().toLowerCase() || null;
+    if (supplierData.address !== undefined) updates.address = supplierData.address?.trim() || null;
+    if (supplierData.notes !== undefined) updates.notes = supplierData.notes?.trim() || null;
+    if (supplierData.payment_terms !== undefined) updates.payment_terms = supplierData.payment_terms?.trim() || null;
+
     await db.suppliers.update(supplierId, updates);
-
     const updatedSupplier = await getSupplier(supplierId);
-    console.log('[suppliers.js] Updated supplier:', updatedSupplier);
 
-    // Log supplier update
     if (userId) {
       await logAuditEvent({
         organizationId: existingSupplier.organization_id,
@@ -212,22 +260,17 @@ export const updateSupplier = async (supplierId, supplierData, userId = null, br
         oldValues: {
           name: existingSupplier.name,
           contact_person: existingSupplier.contact_person,
-          phone: existingSupplier.phone,
-          email: existingSupplier.email,
         },
         newValues: {
           name: updatedSupplier.name,
           contact_person: updatedSupplier.contact_person,
-          phone: updatedSupplier.phone,
-          email: updatedSupplier.email,
         },
       });
     }
 
-    console.log('[suppliers.js] Supplier update complete');
     return updatedSupplier;
   } catch (error) {
-    console.error('[suppliers.js] Error updating supplier:', error);
+    console.error('Error updating supplier:', error);
     throw error;
   }
 };
@@ -235,19 +278,24 @@ export const updateSupplier = async (supplierId, supplierData, userId = null, br
 // Toggle supplier active status
 export const toggleSupplierStatus = async (supplierId, userId = null, branchId = null) => {
   try {
-    const supplier = await db.suppliers.get(supplierId);
+    const supplier = await getSupplier(supplierId);
     if (!supplier) {
       throw new Error('Supplier not found');
     }
 
     const newStatus = supplier.is_active === 0 ? 1 : 0;
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      await api.suppliers.update(supplierId, { is_active: newStatus });
+    }
+
     await db.suppliers.update(supplierId, {
       is_active: newStatus,
       updated_at: now(),
     });
 
-    // Log status change
     if (userId) {
       await logAuditEvent({
         organizationId: supplier.organization_id,
@@ -272,31 +320,27 @@ export const toggleSupplierStatus = async (supplierId, userId = null, branchId =
 // Delete supplier (soft delete)
 export const deleteSupplier = async (supplierId, userId = null, branchId = null) => {
   try {
-    console.log('[suppliers.js] deleteSupplier called with:', {
-      supplierId,
-      userId,
-      branchId
-    });
-
     if (!supplierId) {
       throw new Error('Supplier ID is required');
     }
 
-    const supplier = await db.suppliers.get(supplierId);
-    console.log('[suppliers.js] Supplier to delete:', supplier);
-
+    const supplier = await getSupplier(supplierId);
     if (!supplier) {
       throw new Error('Supplier not found');
     }
 
-    console.log('[suppliers.js] Soft deleting supplier (setting is_active to 0)');
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      await api.suppliers.delete(supplierId);
+    }
+
     await db.suppliers.update(supplierId, {
       is_active: 0,
       updated_at: now(),
     });
 
-    // Log supplier deletion
-    if (userId && supplier) {
+    if (userId) {
       await logAuditEvent({
         organizationId: supplier.organization_id,
         branchId,
@@ -307,18 +351,14 @@ export const deleteSupplier = async (supplierId, userId = null, branchId = null)
         description: `Deleted supplier: ${supplier.name}`,
         oldValues: {
           name: supplier.name,
-          contact_person: supplier.contact_person,
-          phone: supplier.phone,
-          email: supplier.email,
           is_active: supplier.is_active,
         },
       });
     }
 
-    console.log('[suppliers.js] Supplier deletion complete');
     return true;
   } catch (error) {
-    console.error('[suppliers.js] Error deleting supplier:', error);
+    console.error('Error deleting supplier:', error);
     throw error;
   }
 };
@@ -326,22 +366,18 @@ export const deleteSupplier = async (supplierId, userId = null, branchId = null)
 // Get supplier purchase history (stock entries from this supplier)
 export const getSupplierPurchaseHistory = async (supplierId, branchId, limit = 50) => {
   try {
-    // Get all inventory entries for this supplier
     const inventoryRecords = await db.inventory
       .where('branch_id')
       .equals(branchId)
       .filter(inv => inv.supplier_id === supplierId)
       .toArray();
 
-    // Sort by date received, most recent first
     inventoryRecords.sort((a, b) =>
       new Date(b.date_received || b.created_at) - new Date(a.date_received || a.created_at)
     );
 
-    // Limit results
     const limitedRecords = inventoryRecords.slice(0, limit);
 
-    // Enrich with product details
     const enrichedRecords = await Promise.all(
       limitedRecords.map(async (record) => {
         const product = await db.products.get(record.product_id);
@@ -363,14 +399,12 @@ export const getSupplierPurchaseHistory = async (supplierId, branchId, limit = 5
 // Get supplier statistics
 export const getSupplierStats = async (supplierId, branchId) => {
   try {
-    // Get all inventory entries for this supplier
     const inventoryRecords = await db.inventory
       .where('branch_id')
       .equals(branchId)
       .filter(inv => inv.supplier_id === supplierId)
       .toArray();
 
-    // Calculate statistics
     const totalPurchases = inventoryRecords.length;
     const totalValue = inventoryRecords.reduce((sum, inv) => {
       return sum + ((inv.cost_price || 0) * (inv.quantity_received || inv.quantity_in_stock || 0));
@@ -379,10 +413,8 @@ export const getSupplierStats = async (supplierId, branchId) => {
       return sum + (inv.quantity_received || inv.quantity_in_stock || 0);
     }, 0);
 
-    // Unique products from this supplier
     const uniqueProducts = new Set(inventoryRecords.map(inv => inv.product_id)).size;
 
-    // Last purchase
     const sortedRecords = inventoryRecords.sort((a, b) =>
       new Date(b.date_received || b.created_at) - new Date(a.date_received || a.created_at)
     );
@@ -405,6 +437,21 @@ export const getSupplierStats = async (supplierId, branchId) => {
 export const searchSuppliers = async (organizationId, searchTerm) => {
   try {
     if (!searchTerm || searchTerm.length < 2) return [];
+
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.suppliers.list({
+          search: searchTerm,
+          is_active: 1,
+          limit: 10,
+        });
+        return response.data;
+      } catch (apiError) {
+        console.warn('API searchSuppliers failed, using cache:', apiError.message);
+      }
+    }
 
     const search = searchTerm.toLowerCase();
     const suppliers = await db.suppliers
@@ -444,26 +491,21 @@ export const countActiveSuppliers = async (organizationId) => {
 // Get supplier performance metrics
 export const getSupplierPerformance = async (supplierId, branchId) => {
   try {
-    // Get all goods receipts for this supplier
     const receipts = await db.goods_receipts
       .filter(gr => gr.supplier_id === supplierId && (!branchId || gr.branch_id === branchId))
       .toArray();
 
-    // Get all purchase orders for this supplier
     const orders = await db.purchase_orders
       .filter(po => po.supplier_id === supplierId && (!branchId || po.branch_id === branchId))
       .toArray();
 
-    // Calculate metrics
     const totalOrders = orders.length;
     const completedOrders = orders.filter(po => po.status === 'received' || po.status === 'closed').length;
     const cancelledOrders = orders.filter(po => po.status === 'cancelled').length;
     const pendingOrders = orders.filter(po => ['draft', 'approved', 'sent', 'partial'].includes(po.status)).length;
 
-    // Calculate order completion rate
     const completionRate = totalOrders > 0 ? (completedOrders / totalOrders * 100).toFixed(1) : 0;
 
-    // Calculate average delivery time (days between PO approval and GRN posting)
     let totalDeliveryDays = 0;
     let deliveryCount = 0;
     for (const order of orders.filter(po => po.status === 'received' || po.status === 'closed')) {
@@ -479,19 +521,16 @@ export const getSupplierPerformance = async (supplierId, branchId) => {
     }
     const avgDeliveryDays = deliveryCount > 0 ? (totalDeliveryDays / deliveryCount).toFixed(1) : 'N/A';
 
-    // Get total value of goods received
     const receiptItems = await db.goods_receipt_items
       .filter(item => receipts.some(r => r.id === item.goods_receipt_id))
       .toArray();
     const totalGoodsValue = receiptItems.reduce((sum, item) => sum + ((item.unit_cost || 0) * (item.quantity_received || 0)), 0);
 
-    // Calculate total orders value
     const orderItems = await db.purchase_order_items
       .filter(item => orders.some(o => o.id === item.purchase_order_id))
       .toArray();
     const totalOrdersValue = orderItems.reduce((sum, item) => sum + ((item.unit_cost || 0) * (item.quantity || 0)), 0);
 
-    // Get recent activity (last 30 days)
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const recentOrders = orders.filter(po => new Date(po.created_at) >= thirtyDaysAgo).length;
@@ -526,7 +565,6 @@ export const getSupplierPurchaseOrders = async (supplierId, branchId, limit = 20
 
     orders = orders.slice(0, limit);
 
-    // Enrich with item counts and totals
     const enrichedOrders = await Promise.all(
       orders.map(async (order) => {
         const items = await db.purchase_order_items
@@ -561,7 +599,6 @@ export const getSupplierGoodsReceipts = async (supplierId, branchId, limit = 20)
 
     receipts = receipts.slice(0, limit);
 
-    // Enrich with item counts and totals
     const enrichedReceipts = await Promise.all(
       receipts.map(async (receipt) => {
         const items = await db.goods_receipt_items

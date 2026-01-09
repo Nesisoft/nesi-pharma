@@ -1,9 +1,12 @@
 import db, { generateId, now } from './database/db';
+import { api, isBackendAvailable } from '../api/client';
 import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
 
 /**
- * Purchase Order Service
+ * Purchase Order Service - Phase 2: API-First with IndexedDB Cache
+ *
  * Handles purchase order management (Intent/Planning stage)
+ * All operations go through the backend API first with IndexedDB fallback.
  *
  * IMPORTANT: Purchase Orders do NOT affect inventory.
  * Only Goods Receipts (GRN) can update inventory.
@@ -77,6 +80,37 @@ export const createPurchaseOrder = async (poData, items, userId, branchId) => {
     if (!supplierId) throw new Error('Supplier is required');
     if (!items || items.length === 0) throw new Error('At least one item is required');
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.purchaseOrders.create({
+          supplier_id: supplierId,
+          expected_date: expectedDate || null,
+          notes: notes?.trim() || null,
+          items: items.map(item => ({
+            product_id: item.product_id,
+            expected_quantity: item.quantity,
+            unit_cost: item.unit_cost || 0,
+          })),
+        });
+
+        const po = response.data;
+
+        // Cache in IndexedDB
+        await db.purchase_orders.put({
+          ...po,
+          organization_id: organizationId,
+          branch_id: branchId,
+        });
+
+        return { id: po.id, po_number: po.po_number };
+      } catch (apiError) {
+        console.warn('API createPurchaseOrder failed, creating locally:', apiError.message);
+      }
+    }
+
+    // Offline: Create locally
     // Generate PO number
     const poNumber = await generatePONumber(organizationId);
 
@@ -153,8 +187,39 @@ export const getPurchaseOrders = async (organizationId, options = {}) => {
       return [];
     }
 
-    const { branchId, supplierId, status, startDate, endDate, searchTerm } = options;
+    const { branchId, supplierId, status, startDate, endDate, searchTerm, limit = 100, offset = 0 } = options;
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.purchaseOrders.list({
+          supplier_id: supplierId,
+          status,
+          start_date: startDate,
+          end_date: endDate,
+          search: searchTerm,
+          limit,
+          offset,
+        });
+
+        const orders = response.data;
+
+        // Cache in IndexedDB
+        for (const order of orders) {
+          await db.purchase_orders.put({
+            ...order,
+            organization_id: organizationId,
+          });
+        }
+
+        return orders;
+      } catch (apiError) {
+        console.warn('API getPurchaseOrders failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB
     let orders = await db.purchase_orders
       .where('organization_id')
       .equals(organizationId)
@@ -189,7 +254,7 @@ export const getPurchaseOrders = async (organizationId, options = {}) => {
 
     // Enrich with supplier and item details
     const enrichedOrders = await Promise.all(
-      orders.map(async (order) => {
+      orders.slice(offset, offset + limit).map(async (order) => {
         const supplier = await db.suppliers.get(order.supplier_id);
         const items = await db.purchase_order_items
           .where('po_id')
@@ -216,6 +281,32 @@ export const getPurchaseOrders = async (organizationId, options = {}) => {
 // Get a single purchase order with full details
 export const getPurchaseOrder = async (poId) => {
   try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.purchaseOrders.get(poId);
+        const order = response.data;
+
+        await db.purchase_orders.put(order);
+
+        // Cache items
+        if (order.items) {
+          for (const item of order.items) {
+            await db.purchase_order_items.put(item);
+          }
+        }
+
+        return order;
+      } catch (apiError) {
+        if (apiError.status === 404) {
+          throw new Error('Purchase order not found');
+        }
+        console.warn('API getPurchaseOrder failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB
     const order = await db.purchase_orders.get(poId);
     if (!order) {
       throw new Error('Purchase order not found');
@@ -273,6 +364,31 @@ export const updatePurchaseOrder = async (poId, updates, items, userId, branchId
       throw new Error('Only draft purchase orders can be edited');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.purchaseOrders.update(poId, {
+          supplier_id: updates.supplierId,
+          expected_date: updates.expectedDate,
+          notes: updates.notes?.trim() || null,
+          items: items ? items.map(item => ({
+            product_id: item.product_id,
+            expected_quantity: item.quantity,
+            unit_cost: item.unit_cost || 0,
+          })) : undefined,
+        });
+
+        const po = response.data;
+        await db.purchase_orders.put(po);
+
+        return po;
+      } catch (apiError) {
+        console.warn('API updatePurchaseOrder failed, updating locally:', apiError.message);
+      }
+    }
+
+    // Offline: Update locally
     return await db.transaction('rw', db.purchase_orders, db.purchase_order_items, db.audit_logs, async () => {
       // Calculate new totals if items provided
       let totalEstimatedCost = existingPO.total_estimated_cost;
@@ -344,6 +460,20 @@ export const approvePurchaseOrder = async (poId, userId, branchId) => {
       throw new Error('Only draft purchase orders can be approved');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.put(`/purchase-orders/${poId}/approve`);
+        const po = response.data;
+        await db.purchase_orders.put(po);
+        return po;
+      } catch (apiError) {
+        console.warn('API approvePurchaseOrder failed, approving locally:', apiError.message);
+      }
+    }
+
+    // Offline: Approve locally
     await db.purchase_orders.update(poId, {
       status: PO_STATUS.APPROVED,
       approved_by: userId,
@@ -383,6 +513,20 @@ export const markPOAsSent = async (poId, userId, branchId) => {
       throw new Error('Only approved purchase orders can be marked as sent');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.put(`/purchase-orders/${poId}/send`);
+        const po = response.data;
+        await db.purchase_orders.put(po);
+        return po;
+      } catch (apiError) {
+        console.warn('API markPOAsSent failed, updating locally:', apiError.message);
+      }
+    }
+
+    // Offline: Update locally
     await db.purchase_orders.update(poId, {
       status: PO_STATUS.SENT,
       sent_at: now(),
@@ -433,6 +577,20 @@ export const cancelPurchaseOrder = async (poId, reason, userId, branchId) => {
       throw new Error('Cannot cancel a purchase order with received items');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.put(`/purchase-orders/${poId}/cancel`, { reason: reason?.trim() });
+        const po = response.data;
+        await db.purchase_orders.put(po);
+        return po;
+      } catch (apiError) {
+        console.warn('API cancelPurchaseOrder failed, cancelling locally:', apiError.message);
+      }
+    }
+
+    // Offline: Cancel locally
     await db.purchase_orders.update(poId, {
       status: PO_STATUS.CANCELLED,
       cancellation_reason: reason?.trim() || null,
@@ -603,6 +761,20 @@ export const closePurchaseOrder = async (poId, userId, branchId) => {
       throw new Error('Only fully received purchase orders can be closed');
     }
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.put(`/purchase-orders/${poId}/close`);
+        const po = response.data;
+        await db.purchase_orders.put(po);
+        return po;
+      } catch (apiError) {
+        console.warn('API closePurchaseOrder failed, closing locally:', apiError.message);
+      }
+    }
+
+    // Offline: Close locally
     await db.purchase_orders.update(poId, {
       status: PO_STATUS.CLOSED,
       closed_at: now(),

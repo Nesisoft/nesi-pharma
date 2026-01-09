@@ -1,9 +1,12 @@
 import db, { generateId, now } from './database/db';
+import { api, isBackendAvailable } from '../api/client';
 import { logAuditEvent, ENTITY_TYPES, ACTION_TYPES } from './auditTrail';
 
 /**
- * Returns & Refunds Service
- * Handles all return and refund processing operations
+ * Returns & Refunds Service - Phase 2: API-First with IndexedDB Cache
+ *
+ * All return operations go through the backend API first.
+ * IndexedDB is used as cache for offline support.
  */
 
 // Refund reason options
@@ -28,6 +31,36 @@ export const REFUND_REASON_LABELS = {
 // Get sale details for refund processing
 export const getSaleForRefund = async (saleId) => {
   try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.sales.get(saleId);
+        const sale = response.data;
+
+        if (sale.status === 'refunded') {
+          throw new Error('This sale has already been fully refunded');
+        }
+
+        // Cache sale in IndexedDB
+        await db.sales.put(sale);
+
+        // Return with items enriched
+        return {
+          ...sale,
+          items: (sale.items || []).filter(item => (item.max_returnable || item.quantity - (item.quantity_refunded || 0)) > 0),
+          refund_total: sale.refund_total || 0,
+          net_amount: sale.net_amount ?? sale.total_amount,
+        };
+      } catch (apiError) {
+        if (apiError.message?.includes('refunded')) {
+          throw apiError;
+        }
+        console.warn('API getSaleForRefund failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB
     const sale = await db.sales.get(saleId);
     if (!sale) {
       throw new Error('Sale not found');
@@ -91,6 +124,81 @@ export const processRefund = async (refundData) => {
     if (!items || items.length === 0) throw new Error('No items selected for refund');
     if (!reason) throw new Error('Refund reason is required');
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.returns.create({
+          sale_id: saleId,
+          return_reason: reason,
+          refund_method: refundMethod || 'cash',
+          notes: notes?.trim() || null,
+          items: items.map(item => ({
+            sale_item_id: item.saleItemId,
+            quantity_returned: item.quantityToReturn,
+            restore_inventory: item.restoreInventory !== false,
+          })),
+        });
+
+        const returnRecord = response.data;
+
+        // Cache return in IndexedDB
+        await db.returns.put({
+          id: returnRecord.id,
+          return_number: returnRecord.return_number,
+          sale_id: saleId,
+          branch_id: branchId,
+          return_date: returnRecord.return_date || now(),
+          total_refund_amount: returnRecord.total_refund_amount,
+          refund_reason: reason,
+          refund_method: refundMethod || 'cash',
+          notes: notes?.trim() || null,
+          processed_by: userId,
+          created_at: returnRecord.created_at || now(),
+        });
+
+        // Update local inventory for returned items
+        for (const item of items) {
+          if (item.restoreInventory !== false) {
+            const saleItem = await db.sale_items.get(item.saleItemId);
+            if (saleItem) {
+              const inventory = await db.inventory
+                .where('branch_id')
+                .equals(branchId)
+                .filter(inv =>
+                  inv.product_id === saleItem.product_id &&
+                  inv.batch_number === saleItem.batch_number
+                )
+                .first();
+
+              if (inventory) {
+                await db.inventory.update(inventory.id, {
+                  quantity_in_stock: inventory.quantity_in_stock + item.quantityToReturn,
+                  updated_at: now(),
+                });
+              }
+
+              // Update sale item refunded quantity
+              await db.sale_items.update(saleItem.id, {
+                quantity_refunded: (saleItem.quantity_refunded || 0) + item.quantityToReturn,
+                updated_at: now(),
+              });
+            }
+          }
+        }
+
+        return {
+          returnRecord,
+          returnItems: returnRecord.items || [],
+          totalRefundAmount: returnRecord.total_refund_amount,
+          isFullRefund: returnRecord.is_full_refund || false,
+        };
+      } catch (apiError) {
+        console.warn('API processRefund failed, processing locally:', apiError.message);
+      }
+    }
+
+    // Offline: Process locally
     const sale = await db.sales.get(saleId);
     if (!sale) throw new Error('Sale not found');
     if (sale.status === 'refunded') throw new Error('Sale already fully refunded');
@@ -271,8 +379,34 @@ export const processRefund = async (refundData) => {
 // Get all returns for a branch
 export const getReturns = async (branchId, options = {}) => {
   try {
-    const { startDate, endDate, searchTerm } = options;
+    const { startDate, endDate, searchTerm, limit = 100, offset = 0 } = options;
 
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.returns.list({
+          start_date: startDate,
+          end_date: endDate,
+          search: searchTerm,
+          limit,
+          offset,
+        });
+
+        const returns = response.data;
+
+        // Cache in IndexedDB
+        for (const ret of returns) {
+          await db.returns.put(ret);
+        }
+
+        return returns;
+      } catch (apiError) {
+        console.warn('API getReturns failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB
     let returns = await db.returns
       .where('branch_id')
       .equals(branchId)
@@ -300,7 +434,7 @@ export const getReturns = async (branchId, options = {}) => {
 
     // Enrich with user info
     const enrichedReturns = await Promise.all(
-      returns.map(async (ret) => {
+      returns.slice(offset, offset + limit).map(async (ret) => {
         const user = await db.users.get(ret.processed_by);
         return {
           ...ret,
@@ -316,9 +450,59 @@ export const getReturns = async (branchId, options = {}) => {
   }
 };
 
+// Get a single return by ID
+export const getReturn = async (returnId) => {
+  try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.returns.get(returnId);
+        const returnRecord = response.data;
+
+        await db.returns.put(returnRecord);
+
+        return returnRecord;
+      } catch (apiError) {
+        if (apiError.status === 404) {
+          return null;
+        }
+        console.warn('API getReturn failed, using cache:', apiError.message);
+      }
+    }
+
+    return await db.returns.get(returnId);
+  } catch (error) {
+    console.error('Error getting return:', error);
+    throw error;
+  }
+};
+
 // Get return details with items
 export const getReturnDetails = async (returnId) => {
   try {
+    const backendAvailable = await isBackendAvailable();
+
+    if (backendAvailable) {
+      try {
+        const response = await api.returns.get(returnId);
+        const returnRecord = response.data;
+
+        // Cache return and items
+        await db.returns.put(returnRecord);
+        if (returnRecord.items) {
+          for (const item of returnRecord.items) {
+            await db.return_items.put(item);
+          }
+        }
+
+        return returnRecord;
+      } catch (apiError) {
+        console.warn('API getReturnDetails failed, using cache:', apiError.message);
+      }
+    }
+
+    // Fallback to IndexedDB
     const returnRecord = await db.returns.get(returnId);
     if (!returnRecord) {
       throw new Error('Return not found');
@@ -430,6 +614,7 @@ export default {
   getSaleForRefund,
   processRefund,
   getReturns,
+  getReturn,
   getReturnDetails,
   getReturnsSummary,
   getSaleReturns,
