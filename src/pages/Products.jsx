@@ -47,9 +47,9 @@ export const Products = () => {
     },
     async (formValues) => {
       try {
+        // Note: organization_id is derived from JWT on backend
         const productData = {
           ...formValues,
-          organization_id: organizationId,
           requires_prescription: formValues.requires_prescription ? 1 : 0,
         };
 
@@ -81,15 +81,15 @@ export const Products = () => {
 
   /**
    * Load products from API (tier-aware via dataService)
+   * Note: organization_id is derived from JWT on backend
    */
   const loadProducts = async () => {
-    if (!organizationId || !productsService) return;
+    if (!productsService) return;
 
     setIsLoading(true);
     try {
-      const allProducts = await productsService.list({
-        organization_id: organizationId,
-      });
+      // No need to send organization_id - backend derives from JWT
+      const allProducts = await productsService.list();
       // Filter out deleted products
       setProducts(allProducts.filter(p => !p.deleted_at));
     } catch (error) {
@@ -103,14 +103,14 @@ export const Products = () => {
 
   /**
    * Load categories from API (tier-aware via dataService)
+   * Note: organization_id is derived from JWT on backend
    */
   const loadCategories = async () => {
-    if (!organizationId || !categoriesService) return;
+    if (!categoriesService) return;
 
     try {
-      const cats = await categoriesService.list({
-        organization_id: organizationId,
-      });
+      // No need to send organization_id - backend derives from JWT
+      const cats = await categoriesService.list();
       setCategories(cats.filter(c => c.is_active === 1));
     } catch (error) {
       console.error('Error loading categories:', error);
@@ -152,11 +152,9 @@ export const Products = () => {
   const handleImportComplete = async (productsData) => {
     try {
       // Import products via API
+      // Note: organization_id is derived from JWT on backend
       const response = await api.post('/products/bulk', {
-        products: productsData.map(p => ({
-          ...p,
-          organization_id: organizationId,
-        })),
+        products: productsData,
       });
 
       const results = response.data || { success: 0, failed: 0, skipped: 0 };

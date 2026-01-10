@@ -6,11 +6,32 @@
  *
  * - Basic/Standard/Professional(Local): Direct API only
  * - Professional(Online)/Enterprise: API + IndexedDB cache
+ *
+ * SECURITY: Frontend NEVER sends organization_id or branch_id.
+ * Backend derives these from JWT (req.user).
  */
 
 import { api } from '@/api/client';
 import db, { generateId, now } from '@/services/database/db';
 import { isCachingEnabled, getDataAccessConfig } from '@/config/dataAccess';
+
+/**
+ * Fields that should never be sent from frontend (security)
+ */
+const PROTECTED_FIELDS = ['organization_id', 'branch_id'];
+
+/**
+ * Remove protected fields from data before sending to API
+ */
+function sanitizeData(data) {
+  if (!data || typeof data !== 'object') return data;
+
+  const sanitized = { ...data };
+  PROTECTED_FIELDS.forEach(field => {
+    delete sanitized[field];
+  });
+  return sanitized;
+}
 
 /**
  * Create a data service for an entity
@@ -20,17 +41,21 @@ export function createDataService(config) {
     endpoint,           // API endpoint (e.g., '/products')
     tableName,          // IndexedDB table name (e.g., 'products')
     idField = 'id',     // ID field name
-    orgField = null,    // Organization field (if any)
-    branchField = null, // Branch field (if any)
+    orgField = null,    // Organization field (for cache filtering)
+    branchField = null, // Branch field (for cache filtering)
   } = config;
 
   return {
     /**
      * List all records
+     * Note: organization_id/branch_id are derived from JWT on backend
      */
     async list(params = {}) {
+      // Sanitize params - never send org_id/branch_id
+      const sanitizedParams = sanitizeData(params);
+
       // Always fetch from API
-      const response = await api.get(endpoint, params);
+      const response = await api.get(endpoint, sanitizedParams);
       const data = response.data || [];
 
       // If caching is enabled, update cache
@@ -67,10 +92,14 @@ export function createDataService(config) {
 
     /**
      * Create a new record
+     * Note: organization_id/branch_id are derived from JWT on backend
      */
     async create(data) {
+      // Sanitize data - never send org_id/branch_id
+      const sanitizedData = sanitizeData(data);
+
       // Always create via API
-      const response = await api.post(endpoint, data);
+      const response = await api.post(endpoint, sanitizedData);
       const created = response.data;
 
       // If caching is enabled, add to cache
@@ -87,10 +116,14 @@ export function createDataService(config) {
 
     /**
      * Update an existing record
+     * Note: organization_id/branch_id are derived from JWT on backend
      */
     async update(id, data) {
+      // Sanitize data - never send org_id/branch_id
+      const sanitizedData = sanitizeData(data);
+
       // Always update via API
-      const response = await api.put(`${endpoint}/${id}`, data);
+      const response = await api.put(`${endpoint}/${id}`, sanitizedData);
       const updated = response.data;
 
       // If caching is enabled, update cache
@@ -126,9 +159,13 @@ export function createDataService(config) {
 
     /**
      * Bulk create records
+     * Note: organization_id/branch_id are derived from JWT on backend
      */
     async bulkCreate(records) {
-      const response = await api.post(`${endpoint}/bulk`, { records });
+      // Sanitize each record
+      const sanitizedRecords = records.map(r => sanitizeData(r));
+
+      const response = await api.post(`${endpoint}/bulk`, { records: sanitizedRecords });
       const created = response.data || [];
 
       // If caching is enabled, add to cache

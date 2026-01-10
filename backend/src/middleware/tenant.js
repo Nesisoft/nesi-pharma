@@ -18,21 +18,10 @@ export const tenantIsolation = (req, res, next) => {
     });
   }
 
-  // Add helper function to get organization-scoped query
+  // SECURITY: Always derive organization_id and branch_id from JWT
+  // Never allow frontend to override these values
   req.organizationId = req.user.organization_id;
   req.branchId = req.user.branch_id;
-
-  // Allow override via header for admin users
-  const headerOrgId = req.headers['x-organization-id'];
-  const headerBranchId = req.headers['x-branch-id'];
-
-  if (headerOrgId && req.user.role === 'admin') {
-    req.organizationId = headerOrgId;
-  }
-
-  if (headerBranchId) {
-    req.branchId = headerBranchId;
-  }
 
   next();
 };

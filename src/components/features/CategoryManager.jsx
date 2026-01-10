@@ -31,22 +31,22 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
-    if (isOpen && organizationId && categoriesService) {
+    if (isOpen && categoriesService) {
       loadCategories();
     }
-  }, [isOpen, organizationId, categoriesService]);
+  }, [isOpen, categoriesService]);
 
   /**
    * Load categories using tier-aware data service
+   * Note: organization_id is derived from JWT on backend
    */
   const loadCategories = async () => {
     if (!categoriesService) return;
 
     setIsLoading(true);
     try {
-      const data = await categoriesService.list({
-        organization_id: organizationId,
-      });
+      // No need to send organization_id - backend derives from JWT
+      const data = await categoriesService.list();
       setCategories(data.filter(c => c.is_active === 1));
     } catch (error) {
       console.error('Error loading categories:', error);
@@ -59,6 +59,7 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
 
   /**
    * Create a new category
+   * Note: organization_id is derived from JWT on backend
    */
   const handleCreate = async () => {
     if (!newName.trim()) {
@@ -70,8 +71,8 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
 
     setIsSaving(true);
     try {
+      // No need to send organization_id - backend derives from JWT
       const categoryData = {
-        organization_id: organizationId,
         name: newName.trim(),
         description: newDescription.trim() || null,
         is_active: 1,
