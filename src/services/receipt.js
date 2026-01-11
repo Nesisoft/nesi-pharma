@@ -1,92 +1,66 @@
-import db from './database/db';
+import api from '../api/client';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
 /**
  * Receipt Service
- * Handles receipt generation and printing
+ * Handles receipt generation and printing via backend API
  */
 
-// Get organization settings for receipt
-export const getReceiptSettings = async (organizationId) => {
+// Get organization settings for receipt via API
+export const getReceiptSettings = async () => {
   try {
-    const org = await db.organizations.get(organizationId);
-    const settings = await db.system_settings
-      .where('organization_id')
-      .equals(organizationId)
-      .toArray();
-
-    const settingsObj = {};
-    settings.forEach(s => {
-      settingsObj[s.setting_key] = s.setting_value;
-    });
-
-    return {
-      pharmacyName: org?.name || 'Pharmacy',
-      address: org?.address || '',
-      phone: org?.phone || '',
-      email: org?.email || '',
-      taxNumber: org?.tax_number || '',
-      currency: settingsObj.currency || 'GHS',
-      taxRate: parseFloat(settingsObj.tax_rate) || 0,
-      receiptHeader: settingsObj.receipt_header || '',
-      receiptFooter: settingsObj.receipt_footer || 'Thank you for your patronage!',
-    };
+    const response = await api.get('/settings/receipt');
+    if (!response.success) {
+      return getDefaultReceiptSettings();
+    }
+    return response.data || getDefaultReceiptSettings();
   } catch (error) {
     console.error('Error loading receipt settings:', error);
-    return {
-      pharmacyName: 'Pharmacy',
-      address: '',
-      phone: '',
-      email: '',
-      taxNumber: '',
-      currency: 'GHS',
-      taxRate: 0,
-      receiptHeader: '',
-      receiptFooter: 'Thank you for your patronage!',
-    };
+    return getDefaultReceiptSettings();
   }
 };
 
-// Get sale details for receipt
+// Default receipt settings
+const getDefaultReceiptSettings = () => ({
+  pharmacyName: 'Pharmacy',
+  address: '',
+  phone: '',
+  email: '',
+  taxNumber: '',
+  currency: 'GHS',
+  taxRate: 0,
+  receiptHeader: '',
+  receiptFooter: 'Thank you for your patronage!',
+});
+
+// Get sale details for receipt via API
 export const getSaleDetails = async (saleId) => {
   try {
-    const sale = await db.sales.get(saleId);
-    if (!sale) return null;
+    const response = await api.get(`/sales/${saleId}/receipt`);
+    if (!response.success || !response.data) {
+      return null;
+    }
 
-    const saleItems = await db.sale_items
-      .where('sale_id')
-      .equals(saleId)
-      .toArray();
+    const sale = response.data;
 
-    // Get product details for each item (including refund info)
-    const itemsWithProducts = await Promise.all(
-      saleItems.map(async (item) => {
-        const product = await db.products.get(item.product_id);
-        // Calculate net quantity and amount after refunds
-        const netQuantity = item.quantity - (item.quantity_refunded || 0);
-        const netAmount = (item.subtotal || 0) - (item.refunded_amount || 0);
-        return {
-          ...item,
-          productName: product?.name || 'Unknown Product',
-          genericName: product?.generic_name || '',
-          // Original values
-          original_quantity: item.quantity,
-          original_subtotal: item.subtotal || 0,
-          // Refund values
-          quantity_refunded: item.quantity_refunded || 0,
-          refunded_amount: item.refunded_amount || 0,
-          // Net values (after refunds)
-          net_quantity: netQuantity,
-          net_subtotal: netAmount,
-          // Has refunds flag
-          hasRefunds: (item.quantity_refunded || 0) > 0,
-        };
-      })
-    );
-
-    // Get cashier info
-    const cashier = await db.users.get(sale.created_by);
+    // Calculate refund info for items
+    const itemsWithProducts = (sale.items || []).map(item => {
+      const netQuantity = item.quantity - (item.quantity_refunded || 0);
+      const netAmount = (item.subtotal || 0) - (item.refunded_amount || 0);
+      return {
+        ...item,
+        productName: item.product_name || item.productName || 'Unknown Product',
+        genericName: item.generic_name || item.genericName || '',
+        original_quantity: item.quantity,
+        original_subtotal: item.subtotal || 0,
+        quantity_refunded: item.quantity_refunded || 0,
+        refunded_amount: item.refunded_amount || 0,
+        net_quantity: netQuantity,
+        net_subtotal: netAmount,
+        hasRefunds: (item.quantity_refunded || 0) > 0,
+      };
+    });
 
     // Calculate totals
     const originalTotal = sale.total_amount || 0;
@@ -97,13 +71,11 @@ export const getSaleDetails = async (saleId) => {
     return {
       ...sale,
       items: itemsWithProducts,
-      cashierName: cashier?.full_name || cashier?.username || 'Unknown',
-      // Original and net amounts
+      cashierName: sale.cashier_name || sale.cashierName || 'Unknown',
       original_total: originalTotal,
       refund_total: refundTotal,
       net_total: netTotal,
       hasRefunds,
-      // Filter out fully refunded items for display
       activeItems: itemsWithProducts.filter(item => item.net_quantity > 0),
     };
   } catch (error) {
@@ -113,9 +85,9 @@ export const getSaleDetails = async (saleId) => {
 };
 
 // Generate receipt data
-export const generateReceiptData = async (saleId, organizationId) => {
+export const generateReceiptData = async (saleId) => {
   const [settings, saleDetails] = await Promise.all([
-    getReceiptSettings(organizationId),
+    getReceiptSettings(),
     getSaleDetails(saleId),
   ]);
 
@@ -391,12 +363,6 @@ const convertModernColorToRgb = (colorStr) => {
   const linearToSrgb = (c) => {
     if (c <= 0.0031308) return 12.92 * c;
     return 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
-  };
-
-  // Helper: Convert sRGB to linear sRGB
-  const srgbToLinear = (c) => {
-    if (c <= 0.04045) return c / 12.92;
-    return Math.pow((c + 0.055) / 1.055, 2.4);
   };
 
   // Helper: Clamp and convert to 0-255

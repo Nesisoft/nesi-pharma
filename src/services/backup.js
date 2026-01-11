@@ -1,9 +1,10 @@
-import db, { generateId, now } from './database/db';
+import api from '../api/client';
 
 /**
  * Backup Service
- * Handles database backup/restore, Google Drive integration,
- * backup history tracking, and automatic backup scheduling
+ * Handles database backup/restore via backend API,
+ * Google Drive integration, backup history tracking,
+ * and automatic backup scheduling
  */
 
 // Backup scheduler state
@@ -144,48 +145,14 @@ export const signOutGoogle = () => {
 };
 
 /**
- * Get all database tables and their data
+ * Get all database tables and their data via API
  */
 export const getAllTableData = async () => {
-  const tables = [
-    'organizations',
-    'branches',
-    'users',
-    'sessions',
-    'product_categories',
-    'products',
-    'product_barcodes',
-    'inventory',
-    'stock_movements',
-    'customers',
-    'prescriptions',
-    'prescription_items',
-    'sales',
-    'sale_items',
-    'suppliers',
-    'audit_logs',
-    'system_settings',
-    'licenses',
-    'sync_queue',
-  ];
-
-  const data = {
-    version: 1,
-    timestamp: new Date().toISOString(),
-    tables: {},
-  };
-
-  for (const tableName of tables) {
-    try {
-      const tableData = await db[tableName].toArray();
-      data.tables[tableName] = tableData;
-    } catch (error) {
-      console.warn(`Could not export table ${tableName}:`, error);
-      data.tables[tableName] = [];
-    }
+  const response = await api.get('/backup/export');
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to export backup data');
   }
-
-  return data;
+  return response.data;
 };
 
 /**
@@ -220,7 +187,7 @@ export const restoreFromLocalBackup = async (file) => {
       try {
         const data = JSON.parse(event.target.result);
         await restoreData(data);
-        resolve({ success: true, tables: Object.keys(data.tables).length });
+        resolve({ success: true, tables: Object.keys(data.tables || {}).length });
       } catch (error) {
         reject(new Error('Invalid backup file format'));
       }
@@ -232,48 +199,18 @@ export const restoreFromLocalBackup = async (file) => {
 };
 
 /**
- * Restore data to database
+ * Restore data to database via API
  */
 const restoreData = async (data) => {
   if (!data.tables) {
     throw new Error('Invalid backup format: missing tables');
   }
 
-  // Clear existing data and restore in order
-  const orderedTables = [
-    'organizations',
-    'branches',
-    'users',
-    'sessions',
-    'product_categories',
-    'products',
-    'product_barcodes',
-    'inventory',
-    'stock_movements',
-    'customers',
-    'prescriptions',
-    'prescription_items',
-    'sales',
-    'sale_items',
-    'suppliers',
-    'audit_logs',
-    'system_settings',
-    'licenses',
-    'sync_queue',
-  ];
-
-  for (const tableName of orderedTables) {
-    if (data.tables[tableName] && Array.isArray(data.tables[tableName])) {
-      try {
-        await db[tableName].clear();
-        if (data.tables[tableName].length > 0) {
-          await db[tableName].bulkAdd(data.tables[tableName]);
-        }
-      } catch (error) {
-        console.warn(`Failed to restore table ${tableName}:`, error);
-      }
-    }
+  const response = await api.post('/backup/restore', { data });
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to restore backup');
   }
+  return response.data;
 };
 
 /**
@@ -396,7 +333,7 @@ export const restoreFromGoogleDrive = async (fileId) => {
 
   await restoreData(data);
 
-  return { success: true, tables: Object.keys(data.tables).length };
+  return { success: true, tables: Object.keys(data.tables || {}).length };
 };
 
 /**
@@ -415,24 +352,14 @@ export const deleteGoogleDriveBackup = async (fileId) => {
 };
 
 /**
- * Get backup statistics
+ * Get backup statistics via API
  */
 export const getBackupStats = async () => {
-  const data = await getAllTableData();
-
-  let totalRecords = 0;
-  const tableStats = {};
-
-  for (const [tableName, records] of Object.entries(data.tables)) {
-    tableStats[tableName] = records.length;
-    totalRecords += records.length;
+  const response = await api.get('/backup/stats');
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to get backup stats');
   }
-
-  return {
-    totalRecords,
-    tableStats,
-    estimatedSize: new Blob([JSON.stringify(data)]).size,
-  };
+  return response.data;
 };
 
 // ============================================
@@ -440,90 +367,36 @@ export const getBackupStats = async () => {
 // ============================================
 
 /**
- * Record a backup in history
+ * Record a backup in history via API
  */
-export const recordBackupHistory = async (organizationId, backupData) => {
-  try {
-    const historyRecord = {
-      id: generateId(),
-      organization_id: organizationId,
-      backup_type: backupData.type, // 'local', 'google_drive', 'auto_local', 'auto_google_drive'
-      status: backupData.status, // 'success', 'failed'
-      filename: backupData.filename || null,
-      file_id: backupData.fileId || null, // For Google Drive backups
-      file_size: backupData.size || 0,
-      record_count: backupData.recordCount || 0,
-      error_message: backupData.errorMessage || null,
-      created_at: now(),
-    };
-
-    await db.backup_history.add(historyRecord);
-    return historyRecord;
-  } catch (error) {
-    console.error('Error recording backup history:', error);
-    throw error;
+export const recordBackupHistory = async (backupData) => {
+  const response = await api.post('/backup/history', backupData);
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to record backup history');
   }
+  return response.data;
 };
 
 /**
- * Get backup history for an organization
+ * Get backup history via API
  */
-export const getBackupHistory = async (organizationId, options = {}) => {
-  try {
-    const { limit = 50, type = null, status = null } = options;
-
-    let history = await db.backup_history
-      .where('organization_id')
-      .equals(organizationId)
-      .reverse()
-      .sortBy('created_at');
-
-    // Filter by type
-    if (type) {
-      history = history.filter(h => h.backup_type === type || h.backup_type.includes(type));
-    }
-
-    // Filter by status
-    if (status) {
-      history = history.filter(h => h.status === status);
-    }
-
-    // Limit results
-    if (limit > 0) {
-      history = history.slice(0, limit);
-    }
-
-    return history;
-  } catch (error) {
-    console.error('Error getting backup history:', error);
-    throw error;
+export const getBackupHistory = async (options = {}) => {
+  const response = await api.get('/backup/history', options);
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to get backup history');
   }
+  return response.data || [];
 };
 
 /**
- * Delete old backup history records (keep last N records)
+ * Delete old backup history records via API
  */
-export const cleanupBackupHistory = async (organizationId, keepLast = 100) => {
-  try {
-    const history = await db.backup_history
-      .where('organization_id')
-      .equals(organizationId)
-      .reverse()
-      .sortBy('created_at');
-
-    if (history.length > keepLast) {
-      const toDelete = history.slice(keepLast);
-      for (const record of toDelete) {
-        await db.backup_history.delete(record.id);
-      }
-      return toDelete.length;
-    }
-
-    return 0;
-  } catch (error) {
-    console.error('Error cleaning up backup history:', error);
-    throw error;
+export const cleanupBackupHistory = async (keepLast = 100) => {
+  const response = await api.post('/backup/history/cleanup', { keepLast });
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to cleanup backup history');
   }
+  return response.data?.deleted || 0;
 };
 
 // ============================================
@@ -540,241 +413,71 @@ export const SCHEDULE_TYPES = {
 };
 
 /**
- * Get or create backup schedule settings
+ * Get backup schedule settings via API
  */
-export const getBackupSchedule = async (organizationId) => {
-  try {
-    let schedule = await db.backup_schedules
-      .where('organization_id')
-      .equals(organizationId)
-      .first();
-
-    if (!schedule) {
-      // Create default schedule (disabled)
-      schedule = {
-        id: generateId(),
-        organization_id: organizationId,
-        schedule_type: SCHEDULE_TYPES.DAILY,
-        enabled: false,
-        backup_destination: 'local', // 'local' or 'google_drive'
-        preferred_time: '02:00', // For daily backups (2 AM)
-        preferred_day: 0, // For weekly backups (Sunday = 0)
-        last_run: null,
-        next_run: null,
-        created_at: now(),
-        updated_at: now(),
-      };
-      await db.backup_schedules.add(schedule);
-    }
-
-    return schedule;
-  } catch (error) {
-    console.error('Error getting backup schedule:', error);
-    throw error;
-  }
-};
-
-/**
- * Update backup schedule settings
- */
-export const updateBackupSchedule = async (organizationId, settings) => {
-  try {
-    let schedule = await getBackupSchedule(organizationId);
-
-    const updates = {
-      ...settings,
-      updated_at: now(),
+export const getBackupSchedule = async () => {
+  const response = await api.get('/backup/schedule');
+  if (!response.success) {
+    // Return default schedule if not found
+    return {
+      schedule_type: SCHEDULE_TYPES.DAILY,
+      enabled: false,
+      backup_destination: 'local',
+      preferred_time: '02:00',
+      preferred_day: 0,
+      last_run: null,
+      next_run: null,
     };
-
-    // Calculate next run time if enabling
-    if (settings.enabled && !schedule.enabled) {
-      updates.next_run = calculateNextRun(
-        settings.schedule_type || schedule.schedule_type,
-        settings.preferred_time || schedule.preferred_time,
-        settings.preferred_day || schedule.preferred_day
-      );
-    }
-
-    await db.backup_schedules.update(schedule.id, updates);
-    return await getBackupSchedule(organizationId);
-  } catch (error) {
-    console.error('Error updating backup schedule:', error);
-    throw error;
   }
+  return response.data;
 };
 
 /**
- * Calculate next run time based on schedule type
+ * Update backup schedule settings via API
  */
-const calculateNextRun = (scheduleType, preferredTime = '02:00', preferredDay = 0) => {
-  const now = new Date();
-  let next = new Date();
-  const [hours, minutes] = preferredTime.split(':').map(Number);
-
-  switch (scheduleType) {
-    case SCHEDULE_TYPES.HOURLY:
-      next.setHours(now.getHours() + 1, 0, 0, 0);
-      break;
-
-    case SCHEDULE_TYPES.DAILY:
-      next.setHours(hours, minutes, 0, 0);
-      if (next <= now) {
-        next.setDate(next.getDate() + 1);
-      }
-      break;
-
-    case SCHEDULE_TYPES.WEEKLY:
-      next.setHours(hours, minutes, 0, 0);
-      const daysUntil = (preferredDay + 7 - now.getDay()) % 7 || 7;
-      next.setDate(now.getDate() + daysUntil);
-      if (next <= now) {
-        next.setDate(next.getDate() + 7);
-      }
-      break;
-
-    default:
-      next.setDate(next.getDate() + 1);
+export const updateBackupSchedule = async (settings) => {
+  const response = await api.put('/backup/schedule', settings);
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to update backup schedule');
   }
-
-  return next.toISOString();
+  return response.data;
 };
 
 /**
- * Run scheduled backup for an organization
+ * Run scheduled backup via API
  */
-export const runScheduledBackup = async (organizationId) => {
-  try {
-    const schedule = await getBackupSchedule(organizationId);
-
-    if (!schedule.enabled) {
-      return null;
-    }
-
-    const stats = await getBackupStats();
-    let result;
-    let backupType;
-
-    if (schedule.backup_destination === 'google_drive' && isGoogleConfigured()) {
-      try {
-        result = await uploadToGoogleDrive();
-        backupType = 'auto_google_drive';
-
-        // Record success
-        await recordBackupHistory(organizationId, {
-          type: backupType,
-          status: 'success',
-          filename: result.filename,
-          fileId: result.fileId,
-          size: stats.estimatedSize,
-          recordCount: stats.totalRecords,
-        });
-      } catch (error) {
-        // If Google Drive fails, fall back to local
-        console.warn('Google Drive backup failed, attempting local backup:', error);
-        backupType = 'auto_local';
-        result = await createLocalBackupInternal(organizationId);
-      }
-    } else {
-      // Local backup
-      backupType = 'auto_local';
-      result = await createLocalBackupInternal(organizationId);
-    }
-
-    // Update schedule with last run and calculate next run
-    await db.backup_schedules.update(schedule.id, {
-      last_run: now(),
-      next_run: calculateNextRun(
-        schedule.schedule_type,
-        schedule.preferred_time,
-        schedule.preferred_day
-      ),
-      updated_at: now(),
-    });
-
-    return result;
-  } catch (error) {
-    console.error('Error running scheduled backup:', error);
-
-    // Record failure
-    await recordBackupHistory(organizationId, {
-      type: 'auto_unknown',
-      status: 'failed',
-      errorMessage: error.message,
-    });
-
-    throw error;
+export const runScheduledBackup = async () => {
+  const response = await api.post('/backup/run-scheduled');
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Failed to run scheduled backup');
   }
-};
-
-/**
- * Internal function to create local backup and record history
- */
-const createLocalBackupInternal = async (organizationId) => {
-  const data = await getAllTableData();
-  const content = JSON.stringify(data, null, 2);
-  const blob = new Blob([content], { type: 'application/json' });
-  const filename = `pharmacy-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-
-  // Store in IndexedDB for auto-backups (don't trigger download)
-  const backupRecord = {
-    id: generateId(),
-    organization_id: organizationId,
-    filename,
-    content,
-    size: blob.size,
-    created_at: now(),
-  };
-
-  // Store backup data (optional - could be removed if storage is a concern)
-  try {
-    // We don't store the actual content in backup_history to save space
-    // Just record the metadata
-  } catch (e) {
-    console.warn('Could not store backup locally:', e);
-  }
-
-  // Record in history
-  await recordBackupHistory(organizationId, {
-    type: 'auto_local',
-    status: 'success',
-    filename,
-    size: blob.size,
-    recordCount: Object.values(data.tables).reduce((sum, table) => sum + table.length, 0),
-  });
-
-  return { filename, size: blob.size };
+  return response.data;
 };
 
 /**
  * Check if any scheduled backups need to run
  */
-export const checkScheduledBackups = async (organizationId) => {
-  try {
-    const schedule = await getBackupSchedule(organizationId);
+export const checkScheduledBackups = async () => {
+  const schedule = await getBackupSchedule();
 
-    if (!schedule.enabled || !schedule.next_run) {
-      return null;
-    }
-
-    const nextRun = new Date(schedule.next_run);
-    const currentTime = new Date();
-
-    if (currentTime >= nextRun) {
-      // Time to run backup
-      return await runScheduledBackup(organizationId);
-    }
-
-    return null;
-  } catch (error) {
-    console.error('Error checking scheduled backups:', error);
+  if (!schedule.enabled || !schedule.next_run) {
     return null;
   }
+
+  const nextRun = new Date(schedule.next_run);
+  const currentTime = new Date();
+
+  if (currentTime >= nextRun) {
+    return await runScheduledBackup();
+  }
+
+  return null;
 };
 
 /**
  * Start the backup scheduler (call on app init)
  */
-export const startBackupScheduler = (organizationId, checkIntervalMinutes = 5) => {
+export const startBackupScheduler = (checkIntervalMinutes = 5) => {
   if (schedulerInterval) {
     clearInterval(schedulerInterval);
   }
@@ -782,15 +485,15 @@ export const startBackupScheduler = (organizationId, checkIntervalMinutes = 5) =
   // Check every N minutes
   schedulerInterval = setInterval(async () => {
     try {
-      await checkScheduledBackups(organizationId);
-      lastSchedulerCheck = now();
+      await checkScheduledBackups();
+      lastSchedulerCheck = new Date().toISOString();
     } catch (error) {
       console.error('Scheduler check failed:', error);
     }
   }, checkIntervalMinutes * 60 * 1000);
 
   // Also run immediately
-  checkScheduledBackups(organizationId).catch(console.error);
+  checkScheduledBackups().catch(console.error);
 
   return true;
 };
@@ -808,8 +511,8 @@ export const stopBackupScheduler = () => {
 /**
  * Get scheduler status
  */
-export const getSchedulerStatus = async (organizationId) => {
-  const schedule = await getBackupSchedule(organizationId);
+export const getSchedulerStatus = async () => {
+  const schedule = await getBackupSchedule();
 
   return {
     isRunning: schedulerInterval !== null,
@@ -828,12 +531,12 @@ export const getSchedulerStatus = async (organizationId) => {
 /**
  * Enhanced createLocalBackup that also records history
  */
-export const createLocalBackupWithHistory = async (organizationId) => {
+export const createLocalBackupWithHistory = async () => {
   try {
     const result = await createLocalBackup();
     const stats = await getBackupStats();
 
-    await recordBackupHistory(organizationId, {
+    await recordBackupHistory({
       type: 'local',
       status: 'success',
       filename: result.filename,
@@ -843,7 +546,7 @@ export const createLocalBackupWithHistory = async (organizationId) => {
 
     return result;
   } catch (error) {
-    await recordBackupHistory(organizationId, {
+    await recordBackupHistory({
       type: 'local',
       status: 'failed',
       errorMessage: error.message,
@@ -855,12 +558,12 @@ export const createLocalBackupWithHistory = async (organizationId) => {
 /**
  * Enhanced uploadToGoogleDrive that also records history
  */
-export const uploadToGoogleDriveWithHistory = async (organizationId) => {
+export const uploadToGoogleDriveWithHistory = async () => {
   try {
     const result = await uploadToGoogleDrive();
     const stats = await getBackupStats();
 
-    await recordBackupHistory(organizationId, {
+    await recordBackupHistory({
       type: 'google_drive',
       status: 'success',
       filename: result.filename,
@@ -871,7 +574,7 @@ export const uploadToGoogleDriveWithHistory = async (organizationId) => {
 
     return result;
   } catch (error) {
-    await recordBackupHistory(organizationId, {
+    await recordBackupHistory({
       type: 'google_drive',
       status: 'failed',
       errorMessage: error.message,

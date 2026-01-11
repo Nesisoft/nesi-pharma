@@ -1,6 +1,6 @@
-import db, { generateId, now } from './database/db';
 import { TIER_FEATURES, updateFeatureConfig } from '@/config/features';
 import * as licenseApi from './licenseApi';
+import api from '../api/client';
 
 /**
  * License Service
@@ -136,15 +136,67 @@ const mapServerLimitsToFrontend = (serverFeatures) => {
 };
 
 /**
- * Get current license for an organization
+ * Get current license for an organization via API
  */
-export const getCurrentLicense = async (organizationId) => {
-  const license = await db.licenses
-    .where('organization_id')
-    .equals(organizationId)
-    .first();
+export const getCurrentLicense = async () => {
+  try {
+    const response = await api.get('/license/current');
+    if (!response.success || !response.data) {
+      return {
+        active: false,
+        tier: 'basic',
+        tierName: 'Basic (Free)',
+        features: TIER_FEATURES.basic,
+        limits: TIER_LIMITS.basic,
+      };
+    }
 
-  if (!license) {
+    const license = response.data;
+    const isExpired = license.expires_at && new Date(license.expires_at) < new Date();
+
+    // Use stored features if available (from server during activation)
+    let features = TIER_FEATURES[license.tier] || TIER_FEATURES.basic;
+    if (license.features) {
+      try {
+        const storedFeatures = typeof license.features === 'string'
+          ? JSON.parse(license.features)
+          : license.features;
+        features = storedFeatures;
+      } catch (e) {
+        console.warn('Could not parse stored features, using tier defaults');
+      }
+    }
+
+    // Use stored limits if available (from server during activation)
+    let limits = TIER_LIMITS[license.tier] || TIER_LIMITS.basic;
+    if (license.limits) {
+      try {
+        const storedLimits = typeof license.limits === 'string'
+          ? JSON.parse(license.limits)
+          : license.limits;
+        limits = storedLimits;
+      } catch (e) {
+        console.warn('Could not parse stored limits, using tier defaults');
+      }
+    }
+
+    return {
+      id: license.id,
+      active: license.status === 'active' && !isExpired,
+      tier: license.tier,
+      tierName: TIER_DISPLAY_NAMES[license.tier],
+      licenseKey: maskLicenseKey(license.license_key),
+      activatedAt: license.activated_at,
+      expiresAt: license.expires_at,
+      validFrom: license.valid_from,
+      duration: license.duration,
+      isExpired,
+      features,
+      limits,
+      activationId: license.activation_id,
+    };
+  } catch (error) {
+    console.error('Error getting current license:', error);
     return {
       active: false,
       tier: 'basic',
@@ -153,54 +205,6 @@ export const getCurrentLicense = async (organizationId) => {
       limits: TIER_LIMITS.basic,
     };
   }
-
-  const isExpired = license.expires_at && new Date(license.expires_at) < new Date();
-
-  // Use ONLY stored features if available (from server during activation)
-  // Only fall back to tier defaults if no features were stored
-  let features = TIER_FEATURES[license.tier] || TIER_FEATURES.basic;
-  if (license.features) {
-    try {
-      const storedFeatures = typeof license.features === 'string'
-        ? JSON.parse(license.features)
-        : license.features;
-      // Use stored features directly - these are from the server
-      features = storedFeatures;
-    } catch (e) {
-      console.warn('Could not parse stored features, using tier defaults');
-    }
-  }
-
-  // Use ONLY stored limits if available (from server during activation)
-  // Only fall back to tier defaults if no limits were stored
-  let limits = TIER_LIMITS[license.tier] || TIER_LIMITS.basic;
-  if (license.limits) {
-    try {
-      const storedLimits = typeof license.limits === 'string'
-        ? JSON.parse(license.limits)
-        : license.limits;
-      // Use stored limits directly - these are from the server
-      limits = storedLimits;
-    } catch (e) {
-      console.warn('Could not parse stored limits, using tier defaults');
-    }
-  }
-
-  return {
-    id: license.id,
-    active: license.status === 'active' && !isExpired,
-    tier: license.tier,
-    tierName: TIER_DISPLAY_NAMES[license.tier],
-    licenseKey: maskLicenseKey(license.license_key),
-    activatedAt: license.activated_at,
-    expiresAt: license.expires_at,
-    validFrom: license.valid_from,
-    duration: license.duration,
-    isExpired,
-    features,
-    limits,
-    activationId: license.activation_id,
-  };
 };
 
 /**
@@ -316,185 +320,69 @@ const validateLicenseOffline = (licenseKey) => {
 };
 
 /**
- * Activate a license key via external API
+ * Activate a license key via backend API
  * Uses license data from API response (tier, duration, features, etc.)
  */
-export const activateLicense = async (organizationId, licenseKey, organizationName = '') => {
-  // Validate organizationId
-  if (!organizationId || typeof organizationId !== 'string') {
-    throw new Error('Organization ID is required for license activation');
-  }
-
+export const activateLicense = async (licenseKey, organizationName = '') => {
   // First verify the license
   const verification = await verifyLicenseKey(licenseKey);
   if (!verification.valid) {
     throw new Error(verification.error || 'Invalid license key');
   }
 
-  // Check if license key is already in use by another organization
-  const existingLicense = await db.licenses
-    .where('license_key')
-    .equals(licenseKey.trim().toUpperCase())
-    .first();
-
-  if (existingLicense && existingLicense.organization_id !== organizationId) {
-    throw new Error('This license key is already activated on another account');
-  }
-
-  // Activate via API
-  let apiResponse;
-  try {
-    apiResponse = await licenseApi.activateLicense(licenseKey, organizationName);
-  } catch (error) {
-    throw new Error(error.message || 'Failed to activate license with server');
-  }
-
-  if (!apiResponse.success) {
-    throw new Error(apiResponse.message || 'License activation failed');
-  }
-
-  // Extract license data from API response
-  const licenseData = apiResponse.license || {};
-  const activationData = apiResponse.activation || {};
-
-  // Normalize tier to lowercase (server may send "STANDARD", we need "standard")
-  const rawTier = licenseData.tier || verification.tier || 'basic';
-  const tier = typeof rawTier === 'string' ? rawTier.toLowerCase() : 'basic';
-
-  // Calculate dates from API response or use defaults
-  const duration = licenseData.duration || 365; // Default 1 year if not specified
-  const validFrom = licenseData.validFrom || new Date().toISOString();
-  const expiresAt = licenseData.expiresAt || calculateExpiryDate(validFrom, duration);
-
-  // Map server features to frontend format, or use tier defaults
-  const serverFeatures = licenseData.features;
-  const features = serverFeatures
-    ? mapServerFeaturesToFrontend(serverFeatures, tier)
-    : TIER_FEATURES[tier];
-
-  // Map server limits to frontend format, or use tier defaults
-  const serverLimits = mapServerLimitsToFrontend(serverFeatures);
-  const limits = serverLimits || TIER_LIMITS[tier];
-
-  console.log('License activation - tier:', tier, 'features:', features, 'limits:', limits);
-
-  // Deactivate any existing license for this organization
-  const currentLicense = await db.licenses
-    .where('organization_id')
-    .equals(organizationId)
-    .first();
-
-  if (currentLicense) {
-    await db.licenses.update(currentLicense.id, {
-      status: 'replaced',
-      updated_at: now(),
-    });
-  }
-
-  // Create new license record with API data
-  const normalizedKey = licenseKey.trim().toUpperCase();
-  const newLicense = {
-    id: generateId(),
-    organization_id: organizationId,
-    license_key: normalizedKey,
-    tier: tier,
-    status: 'active',
-    duration: duration,
-    valid_from: validFrom,
-    activated_at: now(),
-    expires_at: expiresAt,
-    features: JSON.stringify(features),
-    limits: JSON.stringify(limits),
-    activation_id: activationData.id || null,
-    server_license_id: licenseData.id || null,
-    created_at: now(),
-    updated_at: now(),
-  };
-
-  await db.licenses.add(newLicense);
-
-  // Store full license key for future deactivation
-  storeLicenseKey(normalizedKey);
-
-  // Update organization tier
-  await db.organizations.update(organizationId, {
-    subscription_tier: tier,
-    updated_at: now(),
+  // Activate via backend API
+  const response = await api.post('/license/activate', {
+    license_key: licenseKey.trim().toUpperCase(),
+    organization_name: organizationName,
   });
 
+  if (!response.success) {
+    throw new Error(response.error?.message || 'License activation failed');
+  }
+
+  const result = response.data;
+
+  // Store full license key for future deactivation
+  storeLicenseKey(licenseKey.trim().toUpperCase());
+
   // Update feature configuration based on tier/API features
-  await updateFeatureConfig(organizationId, features);
+  if (result.features) {
+    await updateFeatureConfig(result.features);
+  }
 
   return {
     success: true,
-    tier: tier,
-    tierName: TIER_DISPLAY_NAMES[tier],
-    duration: duration,
-    validFrom: validFrom,
-    expiresAt: expiresAt,
-    features: features,
-    limits: limits,
-    message: apiResponse.message || 'License activated successfully',
+    tier: result.tier,
+    tierName: TIER_DISPLAY_NAMES[result.tier],
+    duration: result.duration,
+    validFrom: result.valid_from,
+    expiresAt: result.expires_at,
+    features: result.features,
+    limits: result.limits,
+    message: result.message || 'License activated successfully',
   };
 };
 
 /**
- * Calculate expiry date from valid_from and duration (days)
+ * Deactivate current license via backend API
  */
-const calculateExpiryDate = (validFrom, durationDays) => {
-  const date = new Date(validFrom);
-  date.setDate(date.getDate() + durationDays);
-  return date.toISOString();
-};
-
-/**
- * Deactivate current license via external API
- */
-export const deactivateLicense = async (organizationId) => {
-  const license = await db.licenses
-    .where('organization_id')
-    .equals(organizationId)
-    .filter(l => l.status === 'active')
-    .first();
-
-  if (!license) {
-    throw new Error('No active license found');
-  }
-
+export const deactivateLicense = async () => {
   // Get the full license key for API deactivation
-  const fullLicenseKey = getStoredLicenseKey() || license.license_key;
+  const fullLicenseKey = getStoredLicenseKey();
 
-  // Attempt to deactivate via API
-  try {
-    const apiResponse = await licenseApi.deactivateLicense(fullLicenseKey);
-
-    if (!apiResponse.success) {
-      throw new Error(apiResponse.message || 'Deactivation failed');
-    }
-  } catch (error) {
-    // If API call fails, still proceed with local deactivation but warn
-    console.warn('API deactivation failed:', error.message);
-    // We'll still deactivate locally to allow offline operation
-  }
-
-  // Update local license status
-  await db.licenses.update(license.id, {
-    status: 'deactivated',
-    deactivated_at: now(),
-    updated_at: now(),
+  const response = await api.post('/license/deactivate', {
+    license_key: fullLicenseKey,
   });
+
+  if (!response.success) {
+    throw new Error(response.error?.message || 'Deactivation failed');
+  }
 
   // Clear stored license key
   clearStoredLicenseKey();
 
-  // Reset organization to basic tier
-  await db.organizations.update(organizationId, {
-    subscription_tier: 'basic',
-    updated_at: now(),
-  });
-
   // Reset features to basic tier
-  await updateFeatureConfig(organizationId, TIER_FEATURES.basic);
+  await updateFeatureConfig(TIER_FEATURES.basic);
 
   return {
     success: true,
@@ -553,35 +441,34 @@ export const getAllTiersSync = () => {
 };
 
 /**
- * Check if organization has reached a limit
+ * Check if organization has reached a limit via API
  */
-export const checkLimit = async (organizationId, limitType) => {
-  const license = await getCurrentLicense(organizationId);
+export const checkLimit = async (limitType) => {
+  const license = await getCurrentLicense();
   const limit = license.limits[limitType];
 
   if (limit === -1) {
     return { withinLimit: true, current: 0, limit: 'Unlimited' };
   }
 
+  // Get current counts from API
+  const response = await api.get('/license/limits');
+  if (!response.success) {
+    return { withinLimit: true, current: 0, limit };
+  }
+
+  const counts = response.data;
   let current = 0;
+
   switch (limitType) {
     case 'users':
-      current = await db.users
-        .where('organization_id')
-        .equals(organizationId)
-        .count();
+      current = counts.users || 0;
       break;
     case 'branches':
-      current = await db.branches
-        .where('organization_id')
-        .equals(organizationId)
-        .count();
+      current = counts.branches || 0;
       break;
     case 'products':
-      current = await db.products
-        .where('organization_id')
-        .equals(organizationId)
-        .count();
+      current = counts.products || 0;
       break;
     default:
       return { withinLimit: true, current: 0, limit };
@@ -596,81 +483,57 @@ export const checkLimit = async (organizationId, limitType) => {
 };
 
 /**
- * Get license history for an organization
+ * Get license history via API
  */
-export const getLicenseHistory = async (organizationId) => {
-  const licenses = await db.licenses
-    .where('organization_id')
-    .equals(organizationId)
-    .toArray();
+export const getLicenseHistory = async () => {
+  const response = await api.get('/license/history');
+  if (!response.success) {
+    return [];
+  }
 
-  return licenses
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-    .map(license => ({
-      id: license.id,
-      tier: license.tier,
-      tierName: TIER_DISPLAY_NAMES[license.tier],
-      status: license.status,
-      licenseKey: maskLicenseKey(license.license_key),
-      duration: license.duration,
-      validFrom: license.valid_from,
-      activatedAt: license.activated_at,
-      expiresAt: license.expires_at,
-      deactivatedAt: license.deactivated_at,
-      createdAt: license.created_at,
-    }));
+  return (response.data || []).map(license => ({
+    id: license.id,
+    tier: license.tier,
+    tierName: TIER_DISPLAY_NAMES[license.tier],
+    status: license.status,
+    licenseKey: maskLicenseKey(license.license_key),
+    duration: license.duration,
+    validFrom: license.valid_from,
+    activatedAt: license.activated_at,
+    expiresAt: license.expires_at,
+    deactivatedAt: license.deactivated_at,
+    createdAt: license.created_at,
+  }));
 };
 
 /**
  * Check license status with server (periodic verification)
  */
-export const verifyLicenseWithServer = async (organizationId) => {
+export const verifyLicenseWithServer = async () => {
   const storedKey = getStoredLicenseKey();
   if (!storedKey) {
     return { verified: false, message: 'No license key found' };
   }
 
   try {
-    const response = await licenseApi.verifyLicense(storedKey);
+    const response = await api.post('/license/verify', {
+      license_key: storedKey,
+    });
 
-    if (!response.valid) {
-      // License was revoked or expired on server - deactivate locally
-      await db.licenses
-        .where('organization_id')
-        .equals(organizationId)
-        .filter(l => l.status === 'active')
-        .modify({ status: 'revoked', updated_at: now() });
-
-      await db.organizations.update(organizationId, {
-        subscription_tier: 'basic',
-        updated_at: now(),
-      });
-
-      await updateFeatureConfig(organizationId, TIER_FEATURES.basic);
+    if (!response.success) {
+      // License was revoked or expired on server
+      await updateFeatureConfig(TIER_FEATURES.basic);
 
       return {
         verified: false,
         revoked: true,
-        message: response.message || 'License is no longer valid',
+        message: response.error?.message || 'License is no longer valid',
       };
-    }
-
-    // Update expiry if changed on server
-    const license = response.license;
-    if (license && license.expiresAt) {
-      await db.licenses
-        .where('organization_id')
-        .equals(organizationId)
-        .filter(l => l.status === 'active')
-        .modify({
-          expires_at: license.expiresAt,
-          updated_at: now(),
-        });
     }
 
     return {
       verified: true,
-      license: response.license,
+      license: response.data,
       message: 'License verified successfully',
     };
   } catch (error) {

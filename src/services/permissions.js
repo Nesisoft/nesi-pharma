@@ -1,8 +1,8 @@
-import db, { generateId, now } from './database/db';
+import api from '../api/client';
 
 /**
  * Permissions Service
- * Handles granular role-based access control
+ * Handles granular role-based access control via backend API
  */
 
 // All available permissions grouped by module
@@ -292,26 +292,12 @@ export const ROLE_DEFAULT_PERMISSIONS = {
 // Get permissions for a user (combines role defaults with custom permissions)
 export const getUserPermissions = async (userId) => {
   try {
-    const user = await db.users.get(userId);
-    if (!user) {
-      throw new Error('User not found');
+    const response = await api.get(`/users/${userId}/permissions`);
+    if (!response.success) {
+      console.error('Error getting user permissions:', response.error);
+      return [];
     }
-
-    // Start with role default permissions
-    const rolePermissions = ROLE_DEFAULT_PERMISSIONS[user.role] || [];
-
-    // Check for custom permissions override
-    const customPermissions = await db.user_permissions
-      ?.where('user_id')
-      .equals(userId)
-      .first();
-
-    if (customPermissions && customPermissions.permissions) {
-      // If custom permissions exist, use them instead of role defaults
-      return customPermissions.permissions;
-    }
-
-    return rolePermissions;
+    return response.data?.permissions || [];
   } catch (error) {
     console.error('Error getting user permissions:', error);
     // Return empty array on error (safe default)
@@ -361,35 +347,10 @@ export const setUserPermissions = async (userId, permissions) => {
       throw new Error(`Invalid permissions: ${invalidPermissions.join(', ')}`);
     }
 
-    // Check if user exists
-    const user = await db.users.get(userId);
-    if (!user) {
-      throw new Error('User not found');
+    const response = await api.put(`/users/${userId}/permissions`, { permissions });
+    if (!response.success) {
+      throw new Error(response.error?.message || 'Failed to set permissions');
     }
-
-    // Check if custom permissions already exist
-    const existing = await db.user_permissions
-      ?.where('user_id')
-      .equals(userId)
-      .first();
-
-    if (existing) {
-      // Update existing
-      await db.user_permissions.update(existing.id, {
-        permissions,
-        updated_at: now(),
-      });
-    } else {
-      // Create new
-      await db.user_permissions.add({
-        id: generateId(),
-        user_id: userId,
-        permissions,
-        created_at: now(),
-        updated_at: now(),
-      });
-    }
-
     return true;
   } catch (error) {
     console.error('Error setting user permissions:', error);
@@ -400,15 +361,10 @@ export const setUserPermissions = async (userId, permissions) => {
 // Reset user permissions to role defaults
 export const resetUserPermissions = async (userId) => {
   try {
-    const existing = await db.user_permissions
-      ?.where('user_id')
-      .equals(userId)
-      .first();
-
-    if (existing) {
-      await db.user_permissions.delete(existing.id);
+    const response = await api.delete(`/users/${userId}/permissions`);
+    if (!response.success) {
+      throw new Error(response.error?.message || 'Failed to reset permissions');
     }
-
     return true;
   } catch (error) {
     console.error('Error resetting user permissions:', error);
@@ -419,12 +375,11 @@ export const resetUserPermissions = async (userId) => {
 // Check if user has custom permissions (not using role defaults)
 export const hasCustomPermissions = async (userId) => {
   try {
-    const existing = await db.user_permissions
-      ?.where('user_id')
-      .equals(userId)
-      .first();
-
-    return !!existing;
+    const response = await api.get(`/users/${userId}/permissions/custom`);
+    if (!response.success) {
+      return false;
+    }
+    return response.data?.hasCustom || false;
   } catch (error) {
     console.error('Error checking custom permissions:', error);
     return false;
@@ -434,18 +389,11 @@ export const hasCustomPermissions = async (userId) => {
 // Get permissions difference from role defaults
 export const getPermissionsDiff = async (userId) => {
   try {
-    const user = await db.users.get(userId);
-    if (!user) {
-      throw new Error('User not found');
+    const response = await api.get(`/users/${userId}/permissions/diff`);
+    if (!response.success) {
+      throw new Error(response.error?.message || 'Failed to get permissions diff');
     }
-
-    const roleDefaults = ROLE_DEFAULT_PERMISSIONS[user.role] || [];
-    const currentPermissions = await getUserPermissions(userId);
-
-    const added = currentPermissions.filter(p => !roleDefaults.includes(p));
-    const removed = roleDefaults.filter(p => !currentPermissions.includes(p));
-
-    return { added, removed };
+    return response.data || { added: [], removed: [] };
   } catch (error) {
     console.error('Error getting permissions diff:', error);
     throw error;

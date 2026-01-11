@@ -1,9 +1,11 @@
-import db, { generateId, now } from './database/db';
-
 /**
- * Audit Trail Service
- * Handles tracking and viewing of system activity logs
+ * Audit Trail Service - API-Only Mode
+ *
+ * All audit operations go through the backend API.
+ * No IndexedDB caching or fallback.
  */
+
+import { api } from '../api/client';
 
 // Entity types for audit logging
 export const ENTITY_TYPES = {
@@ -81,7 +83,9 @@ export const ENTITY_LABELS = {
   [ENTITY_TYPES.SUPPLIER_PAYMENT]: 'Supplier Payment',
 };
 
-// Log an audit event
+/**
+ * Log an audit event via API
+ */
 export const logAuditEvent = async (eventData) => {
   try {
     const {
@@ -97,11 +101,7 @@ export const logAuditEvent = async (eventData) => {
       metadata,
     } = eventData;
 
-    const auditLog = {
-      id: generateId(),
-      organization_id: organizationId,
-      branch_id: branchId,
-      user_id: userId,
+    await api.post('/audit-logs', {
       entity_type: entityType,
       entity_id: entityId,
       action: action,
@@ -109,13 +109,10 @@ export const logAuditEvent = async (eventData) => {
       old_values: oldValues ? JSON.stringify(oldValues) : null,
       new_values: newValues ? JSON.stringify(newValues) : null,
       metadata: metadata ? JSON.stringify(metadata) : null,
-      ip_address: null, // Not available in browser
-      user_agent: navigator.userAgent,
-      created_at: now(),
-    };
+      user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
+    });
 
-    await db.audit_logs.add(auditLog);
-    return auditLog;
+    return true;
   } catch (error) {
     console.error('Error logging audit event:', error);
     // Don't throw - audit logging should not break main operations
@@ -123,7 +120,9 @@ export const logAuditEvent = async (eventData) => {
   }
 };
 
-// Get audit logs with filters
+/**
+ * Get audit logs with filters
+ */
 export const getAuditLogs = async (organizationId, options = {}) => {
   try {
     const {
@@ -138,65 +137,28 @@ export const getAuditLogs = async (organizationId, options = {}) => {
       offset = 0,
     } = options;
 
-    let logs = await db.audit_logs
-      .where('organization_id')
-      .equals(organizationId)
-      .toArray();
+    const response = await api.get('/audit-logs', {
+      branch_id: branchId,
+      user_id: userId,
+      entity_type: entityType,
+      action,
+      start_date: startDate,
+      end_date: endDate,
+      search: searchTerm,
+      limit,
+      offset,
+    });
 
-    // Apply filters
-    if (branchId) {
-      logs = logs.filter(l => l.branch_id === branchId);
-    }
-    if (userId) {
-      logs = logs.filter(l => l.user_id === userId);
-    }
-    if (entityType) {
-      logs = logs.filter(l => l.entity_type === entityType);
-    }
-    if (action) {
-      logs = logs.filter(l => l.action === action);
-    }
-    if (startDate) {
-      logs = logs.filter(l => new Date(l.created_at) >= new Date(startDate));
-    }
-    if (endDate) {
-      logs = logs.filter(l => new Date(l.created_at) <= new Date(endDate));
-    }
-    if (searchTerm) {
-      const search = searchTerm.toLowerCase();
-      logs = logs.filter(l =>
-        l.description?.toLowerCase().includes(search) ||
-        l.entity_type?.toLowerCase().includes(search) ||
-        l.action?.toLowerCase().includes(search)
-      );
-    }
-
-    // Sort by date descending
-    logs.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-    // Get total count before pagination
-    const totalCount = logs.length;
-
-    // Apply pagination
-    logs = logs.slice(offset, offset + limit);
-
-    // Enrich with user info
-    const enrichedLogs = await Promise.all(
-      logs.map(async (log) => {
-        const user = await db.users.get(log.user_id);
-        return {
-          ...log,
-          user_name: user?.full_name || user?.username || 'System',
-          user_role: user?.role || 'system',
-          old_values_parsed: log.old_values ? JSON.parse(log.old_values) : null,
-          new_values_parsed: log.new_values ? JSON.parse(log.new_values) : null,
-          metadata_parsed: log.metadata ? JSON.parse(log.metadata) : null,
-        };
-      })
-    );
+    const logs = response.data?.logs || response.data || [];
+    const totalCount = response.data?.totalCount || logs.length;
 
     return {
-      logs: enrichedLogs,
+      logs: logs.map(log => ({
+        ...log,
+        old_values_parsed: log.old_values ? JSON.parse(log.old_values) : null,
+        new_values_parsed: log.new_values ? JSON.parse(log.new_values) : null,
+        metadata_parsed: log.metadata ? JSON.parse(log.metadata) : null,
+      })),
       totalCount,
       hasMore: offset + limit < totalCount,
     };
@@ -206,62 +168,17 @@ export const getAuditLogs = async (organizationId, options = {}) => {
   }
 };
 
-// Get audit summary stats
+/**
+ * Get audit summary stats
+ */
 export const getAuditSummary = async (organizationId, period = 'today') => {
   try {
-    let logs = await db.audit_logs
-      .where('organization_id')
-      .equals(organizationId)
-      .toArray();
-
-    // Filter by period
-    const now_date = new Date();
-    let startDate;
-
-    switch (period) {
-      case 'today':
-        startDate = new Date(now_date.setHours(0, 0, 0, 0));
-        break;
-      case 'week':
-        startDate = new Date(now_date.setDate(now_date.getDate() - 7));
-        break;
-      case 'month':
-        startDate = new Date(now_date.setMonth(now_date.getMonth() - 1));
-        break;
-      default:
-        startDate = null;
-    }
-
-    if (startDate) {
-      logs = logs.filter(l => new Date(l.created_at) >= startDate);
-    }
-
-    // Count by entity type
-    const entityCounts = {};
-    for (const log of logs) {
-      const entity = log.entity_type || 'other';
-      entityCounts[entity] = (entityCounts[entity] || 0) + 1;
-    }
-
-    // Count by action
-    const actionCounts = {};
-    for (const log of logs) {
-      const action = log.action || 'other';
-      actionCounts[action] = (actionCounts[action] || 0) + 1;
-    }
-
-    // Count by user
-    const userCounts = {};
-    for (const log of logs) {
-      const userId = log.user_id || 'system';
-      userCounts[userId] = (userCounts[userId] || 0) + 1;
-    }
-
-    return {
-      totalEvents: logs.length,
-      entityCounts,
-      actionCounts,
-      userCounts,
+    const response = await api.get('/audit-logs/summary', { period });
+    return response.data || {
+      totalEvents: 0,
+      entityCounts: {},
+      actionCounts: {},
+      userCounts: {},
     };
   } catch (error) {
     console.error('Error getting audit summary:', error);
@@ -269,30 +186,13 @@ export const getAuditSummary = async (organizationId, period = 'today') => {
   }
 };
 
-// Get audit log for specific entity
+/**
+ * Get audit log for specific entity
+ */
 export const getEntityAuditHistory = async (entityType, entityId) => {
   try {
-    const logs = await db.audit_logs
-      .where('entity_type')
-      .equals(entityType)
-      .filter(l => l.entity_id === entityId)
-      .toArray();
-
-    // Sort by date descending
-    logs.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-    // Enrich with user info
-    const enrichedLogs = await Promise.all(
-      logs.map(async (log) => {
-        const user = await db.users.get(log.user_id);
-        return {
-          ...log,
-          user_name: user?.full_name || user?.username || 'System',
-        };
-      })
-    );
-
-    return enrichedLogs;
+    const response = await api.get(`/audit-logs/entity/${entityType}/${entityId}`);
+    return response.data || [];
   } catch (error) {
     console.error('Error getting entity audit history:', error);
     throw error;

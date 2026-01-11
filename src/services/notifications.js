@@ -1,16 +1,11 @@
-import db, { generateId, now } from './database/db';
-import { STOCK_STATUS } from './lowStockAlerts';
-
 /**
- * Notifications Service
- * Handles offline-capable browser notifications for the Basic Tier
+ * Notifications Service - API-Only Mode
  *
- * Features:
- * - Critical Stock Alerts
- * - Expiry Alerts
- * - Cash Session Reminders
- * - User Action Confirmations
+ * All notification operations go through the backend API.
+ * No IndexedDB caching or fallback.
  */
+
+import { api } from '../api/client';
 
 // Notification types
 export const NOTIFICATION_TYPES = {
@@ -32,7 +27,7 @@ const DEFAULT_SETTINGS = {
   enabled: true,
   stockAlerts: {
     enabled: true,
-    criticalThreshold: 25, // 25% of reorder level
+    criticalThreshold: 25,
   },
   expiryAlerts: {
     enabled: true,
@@ -100,25 +95,17 @@ export const updateNotificationSettings = (settings) => {
 };
 
 /**
- * Save notification to database
+ * Save notification to backend
  */
 export const saveNotification = async (organizationId, userId, type, data) => {
   try {
-    const notification = {
-      id: generateId(),
-      organization_id: organizationId,
-      user_id: userId,
+    const response = await api.notifications.create({
       type,
       title: data.title,
       message: data.message,
       data: JSON.stringify(data.metadata || {}),
-      read: false,
-      read_at: null,
-      created_at: now(),
-    };
-
-    await db.notifications.add(notification);
-    return notification;
+    });
+    return response.data;
   } catch (error) {
     console.error('Error saving notification:', error);
     return null;
@@ -132,32 +119,13 @@ export const getUserNotifications = async (userId, options = {}) => {
   try {
     const { unreadOnly = false, limit = 50, type = null } = options;
 
-    let query = db.notifications
-      .where('user_id')
-      .equals(userId);
+    const response = await api.notifications.list({
+      unread_only: unreadOnly,
+      limit,
+      type,
+    });
 
-    let notifications = await query.toArray();
-
-    // Filter by read status
-    if (unreadOnly) {
-      notifications = notifications.filter(n => !n.read);
-    }
-
-    // Filter by type
-    if (type) {
-      notifications = notifications.filter(n => n.type === type);
-    }
-
-    // Sort by created_at descending
-    notifications.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-    // Limit results
-    if (limit) {
-      notifications = notifications.slice(0, limit);
-    }
-
-    // Parse data JSON
-    return notifications.map(n => ({
+    return (response.data || []).map(n => ({
       ...n,
       data: n.data ? JSON.parse(n.data) : {},
     }));
@@ -172,10 +140,7 @@ export const getUserNotifications = async (userId, options = {}) => {
  */
 export const markNotificationAsRead = async (notificationId) => {
   try {
-    await db.notifications.update(notificationId, {
-      read: true,
-      read_at: now(),
-    });
+    await api.notifications.update(notificationId, { read: true });
     return true;
   } catch (error) {
     console.error('Error marking notification as read:', error);
@@ -188,19 +153,7 @@ export const markNotificationAsRead = async (notificationId) => {
  */
 export const markAllAsRead = async (userId) => {
   try {
-    const unreadNotifications = await db.notifications
-      .where('user_id')
-      .equals(userId)
-      .filter(n => !n.read)
-      .toArray();
-
-    for (const notification of unreadNotifications) {
-      await db.notifications.update(notification.id, {
-        read: true,
-        read_at: now(),
-      });
-    }
-
+    await api.post('/notifications/mark-all-read');
     return true;
   } catch (error) {
     console.error('Error marking all as read:', error);
@@ -213,13 +166,8 @@ export const markAllAsRead = async (userId) => {
  */
 export const getUnreadCount = async (userId) => {
   try {
-    const count = await db.notifications
-      .where('user_id')
-      .equals(userId)
-      .filter(n => !n.read)
-      .count();
-
-    return count;
+    const response = await api.get('/notifications/unread-count');
+    return response.data?.count || 0;
   } catch (error) {
     console.error('Error getting unread count:', error);
     return 0;
@@ -231,20 +179,8 @@ export const getUnreadCount = async (userId) => {
  */
 export const deleteOldNotifications = async (userId, daysOld = 30) => {
   try {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - daysOld);
-
-    const oldNotifications = await db.notifications
-      .where('user_id')
-      .equals(userId)
-      .filter(n => new Date(n.created_at) < cutoffDate && n.read)
-      .toArray();
-
-    for (const notification of oldNotifications) {
-      await db.notifications.delete(notification.id);
-    }
-
-    return oldNotifications.length;
+    const response = await api.post('/notifications/cleanup', { days_old: daysOld });
+    return response.data?.deleted || 0;
   } catch (error) {
     console.error('Error deleting old notifications:', error);
     return 0;
@@ -252,12 +188,12 @@ export const deleteOldNotifications = async (userId, daysOld = 30) => {
 };
 
 /**
- * Show a browser notification and save to database
+ * Show a browser notification
  */
 export const showNotification = async (title, options = {}, organizationId = null, userId = null, type = null) => {
   const settings = getNotificationSettings();
 
-  // Save to database first (even if browser notifications are disabled)
+  // Save to database first
   if (organizationId && userId && type) {
     await saveNotification(organizationId, userId, type, {
       title,
@@ -278,7 +214,6 @@ export const showNotification = async (title, options = {}, organizationId = nul
       ...options,
     });
 
-    // Auto-close after 10 seconds unless requireInteraction is true
     if (!options.requireInteraction) {
       setTimeout(() => notification.close(), 10000);
     }
@@ -295,60 +230,13 @@ export const showNotification = async (title, options = {}, organizationId = nul
  */
 export const checkStockAlerts = async (branchId) => {
   const settings = getNotificationSettings();
-
-  if (!settings.stockAlerts.enabled) {
-    return [];
-  }
+  if (!settings.stockAlerts.enabled) return [];
 
   try {
-    // Get all products with inventory
-    const products = await db.products.filter(p => !p.deleted_at).toArray();
-    const alerts = [];
-
-    for (const product of products) {
-      // Get total stock for this product
-      const inventoryItems = await db.inventory
-        .where({ branch_id: branchId, product_id: product.id })
-        .toArray();
-
-      const totalStock = inventoryItems.reduce((sum, inv) => sum + (inv.quantity_in_stock || 0), 0);
-      const reorderLevel = product.reorder_level || 10;
-      const criticalLevel = reorderLevel * (settings.stockAlerts.criticalThreshold / 100);
-
-      // Out of stock
-      if (totalStock === 0) {
-        alerts.push({
-          type: NOTIFICATION_TYPES.STOCK_OUT,
-          productId: product.id,
-          productName: product.name,
-          currentStock: 0,
-          reorderLevel,
-        });
-
-        showNotification('⚠️ Product Out of Stock', {
-          body: `${product.name} is out of stock. Reorder immediately!`,
-          tag: `stock-out-${product.id}`,
-          requireInteraction: true,
-        });
-      }
-      // Critical stock (below 25% of reorder level)
-      else if (totalStock <= criticalLevel && totalStock > 0) {
-        alerts.push({
-          type: NOTIFICATION_TYPES.STOCK_CRITICAL,
-          productId: product.id,
-          productName: product.name,
-          currentStock: totalStock,
-          reorderLevel,
-        });
-
-        showNotification('⚠️ Critical Stock Level', {
-          body: `${product.name} is critically low (${totalStock} units). Reorder soon.`,
-          tag: `stock-critical-${product.id}`,
-        });
-      }
-    }
-
-    return alerts;
+    const response = await api.get('/alerts/stock', {
+      threshold: settings.stockAlerts.criticalThreshold,
+    });
+    return response.data || [];
   } catch (error) {
     console.error('Error checking stock alerts:', error);
     return [];
@@ -360,94 +248,14 @@ export const checkStockAlerts = async (branchId) => {
  */
 export const checkExpiryAlerts = async (branchId) => {
   const settings = getNotificationSettings();
-
-  if (!settings.expiryAlerts.enabled) {
-    return [];
-  }
+  if (!settings.expiryAlerts.enabled) return [];
 
   try {
-    const now = new Date();
-    const warningDate = new Date();
-    warningDate.setDate(warningDate.getDate() + settings.expiryAlerts.warningDays);
-
-    const criticalDate = new Date();
-    criticalDate.setDate(criticalDate.getDate() + settings.expiryAlerts.criticalDays);
-
-    const inventory = await db.inventory
-      .where('branch_id')
-      .equals(branchId)
-      .filter(inv => inv.quantity_in_stock > 0 && inv.expiry_date)
-      .toArray();
-
-    const alerts = [];
-    const productIds = [...new Set(inventory.map(inv => inv.product_id))];
-    const products = await db.products
-      .filter(p => productIds.includes(p.id))
-      .toArray();
-
-    const productMap = products.reduce((acc, p) => {
-      acc[p.id] = p;
-      return acc;
-    }, {});
-
-    for (const inv of inventory) {
-      const expiryDate = new Date(inv.expiry_date);
-      const daysUntilExpiry = Math.ceil((expiryDate - now) / (1000 * 60 * 60 * 24));
-      const product = productMap[inv.product_id];
-
-      if (!product) continue;
-
-      // Expired
-      if (daysUntilExpiry < 0) {
-        alerts.push({
-          type: NOTIFICATION_TYPES.EXPIRY_CRITICAL,
-          productId: inv.product_id,
-          productName: product.name,
-          batchNumber: inv.batch_number,
-          expiryDate: inv.expiry_date,
-          daysUntilExpiry,
-          quantity: inv.quantity_in_stock,
-        });
-
-        showNotification('🚨 Expired Product Detected', {
-          body: `${product.name} (Batch ${inv.batch_number}) has expired! Remove from inventory.`,
-          tag: `expiry-critical-${inv.id}`,
-          requireInteraction: true,
-        });
-      }
-      // Critical (expiring within 7 days)
-      else if (expiryDate <= criticalDate) {
-        alerts.push({
-          type: NOTIFICATION_TYPES.EXPIRY_CRITICAL,
-          productId: inv.product_id,
-          productName: product.name,
-          batchNumber: inv.batch_number,
-          expiryDate: inv.expiry_date,
-          daysUntilExpiry,
-          quantity: inv.quantity_in_stock,
-        });
-
-        showNotification('⚠️ Product Expiring Soon', {
-          body: `${product.name} (Batch ${inv.batch_number}) expires in ${daysUntilExpiry} days!`,
-          tag: `expiry-critical-${inv.id}`,
-          requireInteraction: true,
-        });
-      }
-      // Warning (expiring within 30 days)
-      else if (expiryDate <= warningDate) {
-        alerts.push({
-          type: NOTIFICATION_TYPES.EXPIRY_SOON,
-          productId: inv.product_id,
-          productName: product.name,
-          batchNumber: inv.batch_number,
-          expiryDate: inv.expiry_date,
-          daysUntilExpiry,
-          quantity: inv.quantity_in_stock,
-        });
-      }
-    }
-
-    return alerts;
+    const response = await api.get('/alerts/expiry', {
+      warning_days: settings.expiryAlerts.warningDays,
+      critical_days: settings.expiryAlerts.criticalDays,
+    });
+    return response.data || [];
   } catch (error) {
     console.error('Error checking expiry alerts:', error);
     return [];
@@ -459,56 +267,14 @@ export const checkExpiryAlerts = async (branchId) => {
  */
 export const checkCashSessionAlerts = async (branchId, userId) => {
   const settings = getNotificationSettings();
-
-  if (!settings.cashSessionAlerts.enabled) {
-    return null;
-  }
+  if (!settings.cashSessionAlerts.enabled) return null;
 
   try {
-    const session = await db.cash_sessions
-      .where({ branch_id: branchId, status: 'open' })
-      .filter(s => s.user_id === userId)
-      .first();
-
-    if (!session) {
-      return null;
-    }
-
-    const openedAt = new Date(session.opened_at);
-    const now = new Date();
-    const hoursOpen = (now - openedAt) / (1000 * 60 * 60);
-
-    // Critical: over 12 hours
-    if (hoursOpen >= settings.cashSessionAlerts.criticalSessionHours) {
-      showNotification('🚨 Close Cash Session', {
-        body: `Your cash session has been open for ${Math.floor(hoursOpen)} hours. Please close it now!`,
-        tag: 'cash-session-critical',
-        requireInteraction: true,
-      });
-
-      return {
-        type: NOTIFICATION_TYPES.CASH_SESSION_CRITICAL,
-        sessionId: session.id,
-        sessionNumber: session.session_number,
-        hoursOpen: Math.floor(hoursOpen),
-      };
-    }
-    // Warning: over 8 hours
-    else if (hoursOpen >= settings.cashSessionAlerts.longSessionHours) {
-      showNotification('⏰ Cash Session Reminder', {
-        body: `Your cash session has been open for ${Math.floor(hoursOpen)} hours. Consider closing it.`,
-        tag: 'cash-session-long',
-      });
-
-      return {
-        type: NOTIFICATION_TYPES.CASH_SESSION_LONG,
-        sessionId: session.id,
-        sessionNumber: session.session_number,
-        hoursOpen: Math.floor(hoursOpen),
-      };
-    }
-
-    return null;
+    const response = await api.get('/alerts/cash-session', {
+      long_session_hours: settings.cashSessionAlerts.longSessionHours,
+      critical_session_hours: settings.cashSessionAlerts.criticalSessionHours,
+    });
+    return response.data;
   } catch (error) {
     console.error('Error checking cash session alerts:', error);
     return null;
@@ -517,23 +283,17 @@ export const checkCashSessionAlerts = async (branchId, userId) => {
 
 /**
  * Run all notification checks
- * Call this periodically (e.g., every hour or on app startup)
  */
 export const runNotificationChecks = async (branchId, userId) => {
   const settings = getNotificationSettings();
+  if (!settings.enabled) return null;
 
-  if (!settings.enabled) {
-    return null;
-  }
-
-  // Don't check too frequently (max once per hour)
+  // Don't check too frequently
   const lastCheck = localStorage.getItem(LAST_CHECK_KEY);
   if (lastCheck) {
     const lastCheckTime = new Date(lastCheck);
     const hoursSinceLastCheck = (new Date() - lastCheckTime) / (1000 * 60 * 60);
-    if (hoursSinceLastCheck < 1) {
-      return null;
-    }
+    if (hoursSinceLastCheck < 1) return null;
   }
 
   try {
@@ -543,7 +303,6 @@ export const runNotificationChecks = async (branchId, userId) => {
       checkCashSessionAlerts(branchId, userId),
     ]);
 
-    // Update last check time
     localStorage.setItem(LAST_CHECK_KEY, new Date().toISOString());
 
     return {
@@ -563,10 +322,7 @@ export const runNotificationChecks = async (branchId, userId) => {
  */
 export const showActionConfirmation = (message, options = {}) => {
   const settings = getNotificationSettings();
-
-  if (!settings.actionConfirmations.enabled) {
-    return null;
-  }
+  if (!settings.actionConfirmations.enabled) return null;
 
   return showNotification('✅ Action Confirmed', {
     body: message,
@@ -587,4 +343,9 @@ export default {
   checkCashSessionAlerts,
   runNotificationChecks,
   showActionConfirmation,
+  getUserNotifications,
+  markNotificationAsRead,
+  markAllAsRead,
+  getUnreadCount,
+  deleteOldNotifications,
 };
