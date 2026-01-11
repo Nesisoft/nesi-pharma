@@ -1,34 +1,21 @@
 /**
- * Data Access Configuration - Tier-Based Data Access
+ * Data Access Configuration - API-Only Mode
  *
- * Determines how data is accessed based on subscription tier and mode:
- *
- * - Basic & Standard: Direct API (no IndexedDB caching)
- * - Professional (Local): Direct API (no IndexedDB caching)
- * - Professional (Online/LAN): API + IndexedDB caching
- * - Enterprise: API + IndexedDB caching
+ * All tiers use direct API calls. No IndexedDB caching.
+ * Enterprise offline sync will be designed separately.
  */
 
 import { api } from '@/api/client';
 
-// Data access modes
+// Data access mode (API-only for now)
 export const DATA_ACCESS_MODE = {
-  API_ONLY: 'api_only',      // Direct API calls, no caching
-  API_WITH_CACHE: 'api_cache', // API calls with IndexedDB cache
+  API_ONLY: 'api_only',
 };
 
-// Professional tier network modes
+// Professional tier network modes (for future use)
 export const PROFESSIONAL_MODE = {
-  LOCAL: 'local',   // Single PC, local SQLite - no caching
-  ONLINE: 'online', // LAN/Network with MySQL - with caching
-};
-
-// Tier to data access mode mapping
-const TIER_DATA_ACCESS = {
-  basic: DATA_ACCESS_MODE.API_ONLY,
-  standard: DATA_ACCESS_MODE.API_ONLY,
-  professional: null, // Depends on professional_mode setting
-  enterprise: DATA_ACCESS_MODE.API_WITH_CACHE,
+  LOCAL: 'local',
+  ONLINE: 'online',
 };
 
 // Store current configuration in memory
@@ -65,33 +52,20 @@ export async function initializeDataAccess(organizationId) {
       }
     }
 
-    // Determine data access mode
-    let dataAccessMode;
-    if (tier === 'professional') {
-      dataAccessMode = professionalMode === PROFESSIONAL_MODE.ONLINE
-        ? DATA_ACCESS_MODE.API_WITH_CACHE
-        : DATA_ACCESS_MODE.API_ONLY;
-    } else {
-      dataAccessMode = TIER_DATA_ACCESS[tier] || DATA_ACCESS_MODE.API_ONLY;
-    }
-
-    // Update current config
+    // All tiers use API-only mode (no caching)
     currentConfig = {
       tier,
       professionalMode,
-      dataAccessMode,
+      dataAccessMode: DATA_ACCESS_MODE.API_ONLY,
       organizationId,
     };
 
-    // Notify listeners
     notifyListeners();
-
-    console.log(`Data access initialized: tier=${tier}, mode=${dataAccessMode}`);
+    console.log(`Data access initialized: tier=${tier}, mode=api_only`);
 
     return currentConfig;
   } catch (error) {
     console.error('Failed to initialize data access:', error);
-    // Default to API-only mode on error
     currentConfig = {
       tier: 'basic',
       professionalMode: PROFESSIONAL_MODE.LOCAL,
@@ -110,10 +84,10 @@ export function getDataAccessConfig() {
 }
 
 /**
- * Check if caching is enabled for current tier
+ * Check if caching is enabled (always false - no caching)
  */
 export function isCachingEnabled() {
-  return currentConfig.dataAccessMode === DATA_ACCESS_MODE.API_WITH_CACHE;
+  return false;
 }
 
 /**
@@ -140,18 +114,11 @@ export async function setProfessionalMode(mode, organizationId) {
   }
 
   try {
-    // Update on backend
     await api.put(`/organizations/${organizationId}`, {
       professional_mode: mode,
     });
 
-    // Update local config
     currentConfig.professionalMode = mode;
-    currentConfig.dataAccessMode = mode === PROFESSIONAL_MODE.ONLINE
-      ? DATA_ACCESS_MODE.API_WITH_CACHE
-      : DATA_ACCESS_MODE.API_ONLY;
-
-    // Notify listeners
     notifyListeners();
 
     return currentConfig;

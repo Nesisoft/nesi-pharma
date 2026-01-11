@@ -15,7 +15,7 @@ import {
   PROFESSIONAL_MODE,
   setProfessionalMode,
 } from '@/config/dataAccess';
-import { dataServices, usesCaching } from '@/services/dataService';
+import { dataServices } from '@/services/dataService';
 import { useAuth } from '@/hooks/useAuth';
 
 // Context for data access state
@@ -60,7 +60,7 @@ export function DataAccessProvider({ children }) {
     ...config,
     isInitialized,
     isLoading,
-    isCachingEnabled: config.dataAccessMode === DATA_ACCESS_MODE.API_WITH_CACHE,
+    isCachingEnabled: false, // No caching - all API-only
     services: dataServices,
   };
 
