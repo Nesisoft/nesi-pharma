@@ -1,6 +1,6 @@
-import { TIER_FEATURES, updateFeatureConfig } from '@/config/features';
-import * as licenseApi from './licenseApi';
-import api from '../api/client';
+import { TIER_FEATURES, updateFeatureConfig } from "@/config/features";
+import * as licenseApi from "./licenseApi";
+import api from "../api/client";
 
 /**
  * License Service
@@ -9,51 +9,51 @@ import api from '../api/client';
  */
 
 const TIER_DISPLAY_NAMES = {
-  basic: 'Basic',
-  standard: 'Standard',
-  professional: 'Professional',
-  enterprise: 'Enterprise',
+	basic: "Basic",
+	standard: "Standard",
+	professional: "Professional",
+	enterprise: "Enterprise",
 };
 
 const TIER_DESCRIPTIONS = {
-  basic: 'Essential features for small pharmacies',
-  standard: 'Advanced features for growing businesses',
-  professional: 'Full-featured solution for established pharmacies',
-  enterprise: 'Custom solutions for pharmacy chains',
+	basic: "Essential features for small pharmacies",
+	standard: "Advanced features for growing businesses",
+	professional: "Full-featured solution for established pharmacies",
+	enterprise: "Custom solutions for pharmacy chains",
 };
 
 const TIER_PRICES = {
-  basic: 0,
-  standard: 49.99,
-  professional: 99.99,
-  enterprise: 'Contact Sales',
+	basic: 0,
+	standard: 49.99,
+	professional: 99.99,
+	enterprise: "Contact Sales",
 };
 
 const TIER_LIMITS = {
-  basic: {
-    users: 1,
-    branches: 1,
-    products: 50,
-  },
-  standard: {
-    users: 3,
-    branches: 1,
-    products: 5000,
-  },
-  professional: {
-    users: 10,
-    branches: 3,
-    products: -1, // Unlimited
-  },
-  enterprise: {
-    users: -1, // Unlimited
-    branches: -1, // Unlimited
-    products: -1, // Unlimited
-  },
+	basic: {
+		users: 1,
+		branches: 1,
+		products: 50,
+	},
+	standard: {
+		users: 3,
+		branches: 1,
+		products: 5000,
+	},
+	professional: {
+		users: 10,
+		branches: 3,
+		products: -1, // Unlimited
+	},
+	enterprise: {
+		users: -1, // Unlimited
+		branches: -1, // Unlimited
+		products: -1, // Unlimited
+	},
 };
 
 // Storage key for the full license key (needed for deactivation)
-const LICENSE_KEY_STORAGE = 'pms_license_key';
+const LICENSE_KEY_STORAGE = "pms_license_key";
 
 /**
  * Map server features to frontend feature format
@@ -67,52 +67,52 @@ const LICENSE_KEY_STORAGE = 'pms_license_key';
  * @returns {object} - Features in frontend format
  */
 const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
-  // List of all frontend feature keys
-  const featureKeys = [
-    'customers',
-    'prescriptions',
-    'suppliers',
-    'barcodeScanning',
-    'multiUser',
-    'advancedReporting',
-    'stockAdjustments',
-    'auditLog',
-    'notifications',
-    'cartHolding',
-    'cashReconciliation',
-    'expiryAlerts',
-    'lowStockAlerts',
-    'purchaseOrders',
-    'goodsReceiving',
-    'supplierInvoicing',
-    'dashboardAnalytics',
-    'salesRefund',
-    'fefoRecommendations',
-    'inventoryReports',
-    'periodComparison',
-    'salesAnalytics',
-    'backupRestore',
-  ];
+	// List of all frontend feature keys
+	const featureKeys = [
+		"customers",
+		"prescriptions",
+		"suppliers",
+		"barcodeScanning",
+		"multiUser",
+		"advancedReporting",
+		"stockAdjustments",
+		"auditLog",
+		"notifications",
+		"cartHolding",
+		"cashReconciliation",
+		"expiryAlerts",
+		"lowStockAlerts",
+		"purchaseOrders",
+		"goodsReceiving",
+		"supplierInvoicing",
+		"dashboardAnalytics",
+		"salesRefund",
+		"fefoRecommendations",
+		"inventoryReports",
+		"periodComparison",
+		"salesAnalytics",
+		"backupRestore",
+	];
 
-  // If no server features provided, fall back to tier defaults
-  if (!serverFeatures || typeof serverFeatures !== 'object') {
-    return { ...TIER_FEATURES[tier] };
-  }
+	// If no server features provided, fall back to tier defaults
+	if (!serverFeatures || typeof serverFeatures !== "object") {
+		return { ...TIER_FEATURES[tier] };
+	}
 
-  // Initialize all features as false - only enable what server explicitly specifies
-  const frontendFeatures = {};
-  featureKeys.forEach((key) => {
-    frontendFeatures[key] = false;
-  });
+	// Initialize all features as false - only enable what server explicitly specifies
+	const frontendFeatures = {};
+	featureKeys.forEach((key) => {
+		frontendFeatures[key] = false;
+	});
 
-  // Apply ONLY features that server explicitly sends
-  featureKeys.forEach((key) => {
-    if (serverFeatures[key] !== undefined) {
-      frontendFeatures[key] = Boolean(serverFeatures[key]);
-    }
-  });
+	// Apply ONLY features that server explicitly sends
+	featureKeys.forEach((key) => {
+		if (serverFeatures[key] !== undefined) {
+			frontendFeatures[key] = Boolean(serverFeatures[key]);
+		}
+	});
 
-  return frontendFeatures;
+	return frontendFeatures;
 };
 
 /**
@@ -124,118 +124,121 @@ const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
  * @returns {object} - Limits in frontend format
  */
 const mapServerLimitsToFrontend = (serverFeatures) => {
-  if (!serverFeatures || typeof serverFeatures !== 'object') {
-    return null;
-  }
+	if (!serverFeatures || typeof serverFeatures !== "object") {
+		return null;
+	}
 
-  return {
-    users: serverFeatures.maxUsers ?? 1,
-    branches: serverFeatures.maxBranches ?? 1,
-    products: serverFeatures.maxProducts ?? 50,
-  };
+	return {
+		users: serverFeatures.maxUsers ?? 1,
+		branches: serverFeatures.maxBranches ?? 1,
+		products: serverFeatures.maxProducts ?? 50,
+	};
 };
 
 /**
  * Get current license for an organization via API
  */
 export const getCurrentLicense = async () => {
-  try {
-    const response = await api.get('/license/current');
-    if (!response.success || !response.data) {
-      return {
-        active: false,
-        tier: 'basic',
-        tierName: 'Basic (Free)',
-        features: TIER_FEATURES.basic,
-        limits: TIER_LIMITS.basic,
-      };
-    }
+	try {
+		const response = await api.get("/license/current");
+		if (!response.success || !response.data) {
+			return {
+				active: false,
+				tier: "basic",
+				tierName: "Basic (Free)",
+				features: TIER_FEATURES.basic,
+				limits: TIER_LIMITS.basic,
+			};
+		}
 
-    const license = response.data;
-    const isExpired = license.expires_at && new Date(license.expires_at) < new Date();
+		const license = response.data;
+		const isExpired =
+			license.expires_at && new Date(license.expires_at) < new Date();
 
-    // Use stored features if available (from server during activation)
-    let features = TIER_FEATURES[license.tier] || TIER_FEATURES.basic;
-    if (license.features) {
-      try {
-        const storedFeatures = typeof license.features === 'string'
-          ? JSON.parse(license.features)
-          : license.features;
-        features = storedFeatures;
-      } catch (e) {
-        console.warn('Could not parse stored features, using tier defaults');
-      }
-    }
+		// Use stored features if available (from server during activation)
+		let features = TIER_FEATURES[license.tier] || TIER_FEATURES.basic;
+		if (license.features) {
+			try {
+				const storedFeatures =
+					typeof license.features === "string"
+						? JSON.parse(license.features)
+						: license.features;
+				features = storedFeatures;
+			} catch (e) {
+				console.warn("Could not parse stored features, using tier defaults");
+			}
+		}
 
-    // Use stored limits if available (from server during activation)
-    let limits = TIER_LIMITS[license.tier] || TIER_LIMITS.basic;
-    if (license.limits) {
-      try {
-        const storedLimits = typeof license.limits === 'string'
-          ? JSON.parse(license.limits)
-          : license.limits;
-        limits = storedLimits;
-      } catch (e) {
-        console.warn('Could not parse stored limits, using tier defaults');
-      }
-    }
+		// Use stored limits if available (from server during activation)
+		let limits = TIER_LIMITS[license.tier] || TIER_LIMITS.basic;
+		if (license.limits) {
+			try {
+				const storedLimits =
+					typeof license.limits === "string"
+						? JSON.parse(license.limits)
+						: license.limits;
+				limits = storedLimits;
+			} catch (e) {
+				console.warn("Could not parse stored limits, using tier defaults");
+			}
+		}
 
-    return {
-      id: license.id,
-      active: license.status === 'active' && !isExpired,
-      tier: license.tier,
-      tierName: TIER_DISPLAY_NAMES[license.tier],
-      licenseKey: maskLicenseKey(license.license_key),
-      activatedAt: license.activated_at,
-      expiresAt: license.expires_at,
-      validFrom: license.valid_from,
-      duration: license.duration,
-      isExpired,
-      features,
-      limits,
-      activationId: license.activation_id,
-    };
-  } catch (error) {
-    console.error('Error getting current license:', error);
-    return {
-      active: false,
-      tier: 'basic',
-      tierName: 'Basic (Free)',
-      features: TIER_FEATURES.basic,
-      limits: TIER_LIMITS.basic,
-    };
-  }
+		return {
+			id: license.id,
+			active: license.status === "active" && !isExpired,
+			tier: license.tier,
+			tierName: TIER_DISPLAY_NAMES[license.tier],
+			licenseKey: maskLicenseKey(license.license_key),
+			activatedAt: license.activated_at,
+			expiresAt: license.expires_at,
+			validFrom: license.valid_from,
+			duration: license.duration,
+			isExpired,
+			features,
+			limits,
+			activationId: license.activation_id,
+		};
+	} catch (error) {
+		console.error("Error getting current license:", error);
+		return {
+			active: false,
+			tier: "basic",
+			tierName: "Basic (Free)",
+			features: TIER_FEATURES.basic,
+			limits: TIER_LIMITS.basic,
+		};
+	}
 };
 
 /**
  * Mask license key for display (show only first and last segments)
  */
 const maskLicenseKey = (key) => {
-  if (!key) return '';
-  const parts = key.split('-');
-  if (parts.length < 5) return key;
-  return `${parts[0]}-****-****-${parts[3]}-${parts[4]}`;
+	if (!key) return "";
+	const parts = key.split("-");
+	if (parts.length < 5) return key;
+	return `${parts[0]}-****-****-${parts[3]}-${parts[4]}`;
 };
 
 /**
  * Get the full (unmasked) license key for API operations
  */
 const getStoredLicenseKey = () => {
-  return localStorage.getItem(LICENSE_KEY_STORAGE);
+	return localStorage.getItem(LICENSE_KEY_STORAGE);
 };
 
 /**
  * Store the full license key securely
  */
 const storeLicenseKey = (key) => {
-  localStorage.setItem(LICENSE_KEY_STORAGE, key);
+	localStorage.setItem(LICENSE_KEY_STORAGE, key);
 };
 
 /**
  * Clear the stored license key
  */
 const clearStoredLicenseKey = () => {
-  localStorage.removeItem(LICENSE_KEY_STORAGE);
+	localStorage.removeItem(LICENSE_KEY_STORAGE);
 };
 
 /**
@@ -243,43 +246,50 @@ const clearStoredLicenseKey = () => {
  * Returns license information without activating
  */
 export const verifyLicenseKey = async (licenseKey) => {
-  try {
-    const response = await licenseApi.verifyLicense(licenseKey);
+	try {
+		const response = await licenseApi.verifyLicense(licenseKey);
 
-    if (!response.valid) {
-      return {
-        valid: false,
-        error: response.message || 'Invalid license key',
-      };
-    }
+		if (!response.valid) {
+			return {
+				valid: false,
+				error: response.message || "Invalid license key",
+			};
+		}
 
-    // Tier is already normalized to lowercase by licenseApi
-    const tier = response.tier || response.license?.tier?.toLowerCase();
+		// Tier is already normalized to lowercase by licenseApi
+		const tier = response.tier || response.license?.tier?.toLowerCase();
 
-    return {
-      valid: true,
-      tier: tier,
-      tierName: TIER_DISPLAY_NAMES[tier] || tier,
-      status: response.status || response.license?.status?.toLowerCase(),
-      license: response.license,
-      message: response.message,
-    };
-  } catch (error) {
-    // Check for CORS errors
-    if (error.message.includes('CORS')) {
-      console.warn('CORS error when verifying license, falling back to offline validation:', error.message);
-      const offlineResult = validateLicenseOffline(licenseKey);
-      if (offlineResult.valid) {
-        offlineResult.corsError = true;
-        offlineResult.message = 'License format validated offline (CORS issue - server verification unavailable)';
-      }
-      return offlineResult;
-    }
+		return {
+			valid: true,
+			tier: tier,
+			tierName: TIER_DISPLAY_NAMES[tier] || tier,
+			status: response.status || response.license?.status?.toLowerCase(),
+			license: response.license,
+			message: response.message,
+		};
+	} catch (error) {
+		// Check for CORS errors
+		if (error.message.includes("CORS")) {
+			console.warn(
+				"CORS error when verifying license, falling back to offline validation:",
+				error.message
+			);
+			const offlineResult = validateLicenseOffline(licenseKey);
+			if (offlineResult.valid) {
+				offlineResult.corsError = true;
+				offlineResult.message =
+					"License format validated offline (CORS issue - server verification unavailable)";
+			}
+			return offlineResult;
+		}
 
-    // If API is unreachable for other reasons, fall back to offline validation
-    console.warn('License API unreachable, falling back to offline validation:', error.message);
-    return validateLicenseOffline(licenseKey);
-  }
+		// If API is unreachable for other reasons, fall back to offline validation
+		console.warn(
+			"License API unreachable, falling back to offline validation:",
+			error.message
+		);
+		return validateLicenseOffline(licenseKey);
+	}
 };
 
 /**
@@ -291,278 +301,291 @@ export const verifyLicenseKey = async (licenseKey) => {
  * First character indicates tier: B=Basic, S=Standard, P=Professional, E=Enterprise
  */
 const validateLicenseOffline = (licenseKey) => {
-  if (!licenseKey || typeof licenseKey !== 'string') {
-    return { valid: false, error: 'License key is required' };
-  }
+	if (!licenseKey || typeof licenseKey !== "string") {
+		return { valid: false, error: "License key is required" };
+	}
 
-  const key = licenseKey.trim().toUpperCase();
+	const key = licenseKey.trim().toUpperCase();
 
-  // Pattern: 5 segments of 4 alphanumeric characters each
-  const pattern = /^([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})$/;
-  const match = key.match(pattern);
+	// Pattern: 5 segments of 4 alphanumeric characters each
+	const pattern =
+		/^([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})-([A-Z0-9]{4})$/;
+	const match = key.match(pattern);
 
-  if (!match) {
-    return { valid: false, error: 'Invalid license key format. Expected format: XXXX-XXXX-XXXX-XXXX-XXXX' };
-  }
+	if (!match) {
+		return {
+			valid: false,
+			error:
+				"Invalid license key format. Expected format: XXXX-XXXX-XXXX-XXXX-XXXX",
+		};
+	}
 
-  // First character of first segment indicates tier
-  const tierCode = match[1][0];
-  const CODE_TO_TIER = { B: 'basic', S: 'standard', P: 'professional', E: 'enterprise' };
-  const tier = CODE_TO_TIER[tierCode] || 'basic';
+	// First character of first segment indicates tier
+	const tierCode = match[1][0];
+	const CODE_TO_TIER = {
+		B: "basic",
+		S: "standard",
+		P: "professional",
+		E: "enterprise",
+	};
+	const tier = CODE_TO_TIER[tierCode] || "basic";
 
-  return {
-    valid: true,
-    tier,
-    tierName: TIER_DISPLAY_NAMES[tier],
-    offlineValidation: true,
-    message: 'License validated offline. Online verification recommended.',
-  };
+	return {
+		valid: true,
+		tier,
+		tierName: TIER_DISPLAY_NAMES[tier],
+		offlineValidation: true,
+		message: "License validated offline. Online verification recommended.",
+	};
 };
 
 /**
  * Activate a license key via backend API
  * Uses license data from API response (tier, duration, features, etc.)
  */
-export const activateLicense = async (licenseKey, organizationName = '') => {
-  // First verify the license
-  const verification = await verifyLicenseKey(licenseKey);
-  if (!verification.valid) {
-    throw new Error(verification.error || 'Invalid license key');
-  }
+export const activateLicense = async (licenseKey, organizationName = "") => {
+	// First verify the license
+	const verification = await verifyLicenseKey(licenseKey);
+	if (!verification.valid) {
+		throw new Error(verification.error || "Invalid license key");
+	}
 
-  // Activate via backend API
-  const response = await api.post('/license/activate', {
-    license_key: licenseKey.trim().toUpperCase(),
-    organization_name: organizationName,
-  });
+	// Activate via backend API
+	const response = await api.post("/license/activate", {
+		license_key: licenseKey.trim().toUpperCase(),
+		organization_name: organizationName,
+	});
 
-  if (!response.success) {
-    throw new Error(response.error?.message || 'License activation failed');
-  }
+	if (!response.success) {
+		throw new Error(response.error?.message || "License activation failed");
+	}
 
-  const result = response.data;
+	const result = response.data;
 
-  // Store full license key for future deactivation
-  storeLicenseKey(licenseKey.trim().toUpperCase());
+	// Store full license key for future deactivation
+	storeLicenseKey(licenseKey.trim().toUpperCase());
 
-  // Update feature configuration based on tier/API features
-  if (result.features) {
-    await updateFeatureConfig(result.features);
-  }
+	// Update feature configuration based on tier/API features
+	if (result.features) {
+		await updateFeatureConfig(result.features);
+	}
 
-  return {
-    success: true,
-    tier: result.tier,
-    tierName: TIER_DISPLAY_NAMES[result.tier],
-    duration: result.duration,
-    validFrom: result.valid_from,
-    expiresAt: result.expires_at,
-    features: result.features,
-    limits: result.limits,
-    message: result.message || 'License activated successfully',
-  };
+	return {
+		success: true,
+		tier: result.tier,
+		tierName: TIER_DISPLAY_NAMES[result.tier],
+		duration: result.duration,
+		validFrom: result.valid_from,
+		expiresAt: result.expires_at,
+		features: result.features,
+		limits: result.limits,
+		message: result.message || "License activated successfully",
+	};
 };
 
 /**
  * Deactivate current license via backend API
  */
 export const deactivateLicense = async () => {
-  // Get the full license key for API deactivation
-  const fullLicenseKey = getStoredLicenseKey();
+	// Get the full license key for API deactivation
+	const fullLicenseKey = getStoredLicenseKey();
 
-  const response = await api.post('/license/deactivate', {
-    license_key: fullLicenseKey,
-  });
+	const response = await api.post("/license/deactivate", {
+		license_key: fullLicenseKey,
+	});
 
-  if (!response.success) {
-    throw new Error(response.error?.message || 'Deactivation failed');
-  }
+	if (!response.success) {
+		throw new Error(response.error?.message || "Deactivation failed");
+	}
 
-  // Clear stored license key
-  clearStoredLicenseKey();
+	// Clear stored license key
+	clearStoredLicenseKey();
 
-  // Reset features to basic tier
-  await updateFeatureConfig(TIER_FEATURES.basic);
+	// Reset features to basic tier
+	await updateFeatureConfig(TIER_FEATURES.basic);
 
-  return {
-    success: true,
-    message: 'License deactivated successfully',
-  };
+	return {
+		success: true,
+		message: "License deactivated successfully",
+	};
 };
 
 /**
  * Get tier information
  */
 export const getTierInfo = (tier) => {
-  return {
-    name: TIER_DISPLAY_NAMES[tier] || tier,
-    description: TIER_DESCRIPTIONS[tier] || '',
-    price: TIER_PRICES[tier] ?? 0,
-    features: TIER_FEATURES[tier] || {},
-    limits: TIER_LIMITS[tier] || {},
-  };
+	return {
+		name: TIER_DISPLAY_NAMES[tier] || tier,
+		description: TIER_DESCRIPTIONS[tier] || "",
+		price: TIER_PRICES[tier] ?? 0,
+		features: TIER_FEATURES[tier] || {},
+		limits: TIER_LIMITS[tier] || {},
+	};
 };
 
 /**
  * Get all available tiers (from API or local fallback)
  */
 export const getAllTiers = async () => {
-  try {
-    const apiResponse = await licenseApi.getLicenseTiers();
-    if (apiResponse.tiers && Array.isArray(apiResponse.tiers)) {
-      return apiResponse.tiers.map(tier => ({
-        id: tier.id || tier.name?.toLowerCase(),
-        name: tier.name || TIER_DISPLAY_NAMES[tier.id],
-        description: tier.description || TIER_DESCRIPTIONS[tier.id],
-        price: tier.price ?? TIER_PRICES[tier.id],
-        features: tier.features || TIER_FEATURES[tier.id],
-        limits: tier.limits || TIER_LIMITS[tier.id],
-      }));
-    }
-  } catch (error) {
-    console.warn('Could not fetch tiers from API, using local defaults:', error.message);
-  }
+	try {
+		const apiResponse = await licenseApi.getLicenseTiers();
+		if (apiResponse.tiers && Array.isArray(apiResponse.tiers)) {
+			return apiResponse.tiers.map((tier) => ({
+				id: tier.id || tier.name?.toLowerCase(),
+				name: tier.name || TIER_DISPLAY_NAMES[tier.id],
+				description: tier.description || TIER_DESCRIPTIONS[tier.id],
+				price: tier.price ?? TIER_PRICES[tier.id],
+				features: tier.features || TIER_FEATURES[tier.id],
+				limits: tier.limits || TIER_LIMITS[tier.id],
+			}));
+		}
+	} catch (error) {
+		console.warn(
+			"Could not fetch tiers from API, using local defaults:",
+			error.message
+		);
+	}
 
-  // Fall back to local tier definitions
-  return Object.keys(TIER_DISPLAY_NAMES).map(tier => ({
-    id: tier,
-    ...getTierInfo(tier),
-  }));
+	// Fall back to local tier definitions
+	return Object.keys(TIER_DISPLAY_NAMES).map((tier) => ({
+		id: tier,
+		...getTierInfo(tier),
+	}));
 };
 
 /**
  * Get all available tiers (sync version for backward compatibility)
  */
 export const getAllTiersSync = () => {
-  return Object.keys(TIER_DISPLAY_NAMES).map(tier => ({
-    id: tier,
-    ...getTierInfo(tier),
-  }));
+	return Object.keys(TIER_DISPLAY_NAMES).map((tier) => ({
+		id: tier,
+		...getTierInfo(tier),
+	}));
 };
 
 /**
  * Check if organization has reached a limit via API
  */
 export const checkLimit = async (limitType) => {
-  const license = await getCurrentLicense();
-  const limit = license.limits[limitType];
+	const license = await getCurrentLicense();
+	const limit = license.limits[limitType];
 
-  if (limit === -1) {
-    return { withinLimit: true, current: 0, limit: 'Unlimited' };
-  }
+	if (limit === -1) {
+		return { withinLimit: true, current: 0, limit: "Unlimited" };
+	}
 
-  // Get current counts from API
-  const response = await api.get('/license/limits');
-  if (!response.success) {
-    return { withinLimit: true, current: 0, limit };
-  }
+	// Get current counts from API
+	const response = await api.get("/license/limits");
+	if (!response.success) {
+		return { withinLimit: true, current: 0, limit };
+	}
 
-  const counts = response.data;
-  let current = 0;
+	const counts = response.data;
+	let current = 0;
 
-  switch (limitType) {
-    case 'users':
-      current = counts.users || 0;
-      break;
-    case 'branches':
-      current = counts.branches || 0;
-      break;
-    case 'products':
-      current = counts.products || 0;
-      break;
-    default:
-      return { withinLimit: true, current: 0, limit };
-  }
+	switch (limitType) {
+		case "users":
+			current = counts.users || 0;
+			break;
+		case "branches":
+			current = counts.branches || 0;
+			break;
+		case "products":
+			current = counts.products || 0;
+			break;
+		default:
+			return { withinLimit: true, current: 0, limit };
+	}
 
-  return {
-    withinLimit: current < limit,
-    current,
-    limit,
-    remaining: Math.max(0, limit - current),
-  };
+	return {
+		withinLimit: current < limit,
+		current,
+		limit,
+		remaining: Math.max(0, limit - current),
+	};
 };
 
 /**
  * Get license history via API
  */
 export const getLicenseHistory = async () => {
-  const response = await api.get('/license/history');
-  if (!response.success) {
-    return [];
-  }
+	const response = await api.get("/license/history");
+	if (!response.success) {
+		return [];
+	}
 
-  return (response.data || []).map(license => ({
-    id: license.id,
-    tier: license.tier,
-    tierName: TIER_DISPLAY_NAMES[license.tier],
-    status: license.status,
-    licenseKey: maskLicenseKey(license.license_key),
-    duration: license.duration,
-    validFrom: license.valid_from,
-    activatedAt: license.activated_at,
-    expiresAt: license.expires_at,
-    deactivatedAt: license.deactivated_at,
-    createdAt: license.created_at,
-  }));
+	return (response.data || []).map((license) => ({
+		id: license.id,
+		tier: license.tier,
+		tierName: TIER_DISPLAY_NAMES[license.tier],
+		status: license.status,
+		licenseKey: maskLicenseKey(license.license_key),
+		duration: license.duration,
+		validFrom: license.valid_from,
+		activatedAt: license.activated_at,
+		expiresAt: license.expires_at,
+		deactivatedAt: license.deactivated_at,
+		createdAt: license.created_at,
+	}));
 };
 
 /**
  * Check license status with server (periodic verification)
  */
 export const verifyLicenseWithServer = async () => {
-  const storedKey = getStoredLicenseKey();
-  if (!storedKey) {
-    return { verified: false, message: 'No license key found' };
-  }
+	const storedKey = getStoredLicenseKey();
+	if (!storedKey) {
+		return { verified: false, message: "No license key found" };
+	}
 
-  try {
-    const response = await api.post('/license/verify', {
-      license_key: storedKey,
-    });
+	try {
+		const response = await api.post("/license/verify", {
+			license_key: storedKey,
+		});
 
-    if (!response.success) {
-      // License was revoked or expired on server
-      await updateFeatureConfig(TIER_FEATURES.basic);
+		if (!response.success) {
+			// License was revoked or expired on server
+			await updateFeatureConfig(TIER_FEATURES.basic);
 
-      return {
-        verified: false,
-        revoked: true,
-        message: response.error?.message || 'License is no longer valid',
-      };
-    }
+			return {
+				verified: false,
+				revoked: true,
+				message: response.error?.message || "License is no longer valid",
+			};
+		}
 
-    return {
-      verified: true,
-      license: response.data,
-      message: 'License verified successfully',
-    };
-  } catch (error) {
-    // Network error - assume still valid for offline operation
-    return {
-      verified: true,
-      offline: true,
-      message: 'Offline verification - license assumed valid',
-    };
-  }
+		return {
+			verified: true,
+			license: response.data,
+			message: "License verified successfully",
+		};
+	} catch (error) {
+		// Network error - assume still valid for offline operation
+		return {
+			verified: true,
+			offline: true,
+			message: "Offline verification - license assumed valid",
+		};
+	}
 };
 
 /**
  * Check if license server is reachable
  */
 export const checkServerConnection = async () => {
-  return await licenseApi.checkServerConnection();
+	return await licenseApi.checkServerConnection();
 };
 
 export default {
-  getCurrentLicense,
-  verifyLicenseKey,
-  activateLicense,
-  deactivateLicense,
-  getTierInfo,
-  getAllTiers,
-  getAllTiersSync,
-  checkLimit,
-  getLicenseHistory,
-  verifyLicenseWithServer,
-  checkServerConnection,
+	getCurrentLicense,
+	verifyLicenseKey,
+	activateLicense,
+	deactivateLicense,
+	getTierInfo,
+	getAllTiers,
+	getAllTiersSync,
+	checkLimit,
+	getLicenseHistory,
+	verifyLicenseWithServer,
+	checkServerConnection,
 };
