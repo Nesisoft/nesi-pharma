@@ -1,4 +1,7 @@
-import db from "@/services/database/db";
+import api from "@/api/client";
+
+// In-memory feature cache (fallback when API is unavailable)
+let featureCache = null;
 
 export const FEATURES = {
 	// Core features (always enabled)
@@ -152,19 +155,29 @@ export const TIER_FEATURES = {
 
 // Get feature configuration
 export async function getFeatureConfig(organizationId) {
-	const setting = await db.system_settings
-		.where({ organization_id: organizationId, setting_key: "feature_config" })
-		.first();
+	// Return cached features if available
+	if (featureCache) {
+		return featureCache;
+	}
 
-	if (setting && setting.setting_value) {
-		try {
-			const parsed = JSON.parse(setting.setting_value);
-			if (parsed && typeof parsed === "object") {
-				return parsed;
+	try {
+		// Try to get from API
+		const response = await api.get("/system-settings/feature_config");
+		if (response.success && response.data?.setting_value) {
+			try {
+				const parsed = typeof response.data.setting_value === 'string'
+					? JSON.parse(response.data.setting_value)
+					: response.data.setting_value;
+				if (parsed && typeof parsed === "object") {
+					featureCache = parsed;
+					return parsed;
+				}
+			} catch (e) {
+				console.warn("Invalid feature config from API, using defaults");
 			}
-		} catch (e) {
-			console.warn("Invalid feature config in database, using defaults");
 		}
+	} catch (error) {
+		console.warn("Could not fetch feature config from API:", error.message);
 	}
 
 	// Default to basic tier
@@ -172,26 +185,29 @@ export async function getFeatureConfig(organizationId) {
 }
 
 // Update feature configuration
-export async function updateFeatureConfig(organizationId, features) {
-	const existing = await db.system_settings
-		.where({ organization_id: organizationId, setting_key: "feature_config" })
-		.first();
+// Can be called with just features (uses in-memory cache) or with organizationId and features
+export async function updateFeatureConfig(featuresOrOrgId, features) {
+	// Handle both calling conventions:
+	// updateFeatureConfig(features) - from license.js
+	// updateFeatureConfig(organizationId, features) - legacy
+	let featuresToSave = features;
+	if (typeof featuresOrOrgId === 'object' && !features) {
+		featuresToSave = featuresOrOrgId;
+	}
 
-	const data = {
-		organization_id: organizationId,
-		setting_key: "feature_config",
-		setting_value: JSON.stringify(features),
-		setting_type: "json",
-		updated_at: new Date().toISOString(),
-	};
+	// Update in-memory cache immediately
+	featureCache = featuresToSave;
 
-	if (existing) {
-		await db.system_settings.update(existing.id, data);
-	} else {
-		await db.system_settings.add({
-			id: crypto.randomUUID(),
-			...data,
+	// Try to persist to backend API
+	try {
+		await api.post("/system-settings", {
+			setting_key: "feature_config",
+			setting_value: JSON.stringify(featuresToSave),
+			setting_type: "json",
 		});
+	} catch (error) {
+		console.warn("Could not persist feature config to API:", error.message);
+		// Continue anyway - in-memory cache is updated
 	}
 }
 
@@ -199,4 +215,9 @@ export async function updateFeatureConfig(organizationId, features) {
 export async function isFeatureEnabled(organizationId, featureName) {
 	const config = await getFeatureConfig(organizationId);
 	return config[featureName] ?? false;
+}
+
+// Clear feature cache (useful for logout)
+export function clearFeatureCache() {
+	featureCache = null;
 }

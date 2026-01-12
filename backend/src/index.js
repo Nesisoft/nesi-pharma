@@ -29,6 +29,7 @@ import auditLogsRoutes from "./routes/auditLogs.js";
 import reportsRoutes from "./routes/reports.js";
 import licensesRoutes from "./routes/licenses.js";
 import syncRoutes from "./routes/sync.js";
+import systemSettingsRoutes from "./routes/systemSettings.js";
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -98,6 +99,7 @@ app.use("/api/v1/audit-logs", auditLogsRoutes);
 app.use("/api/v1/reports", reportsRoutes);
 app.use("/api/v1/licenses", licensesRoutes);
 app.use("/api/v1/sync", syncRoutes);
+app.use("/api/v1/system-settings", systemSettingsRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {

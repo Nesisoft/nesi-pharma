@@ -140,7 +140,7 @@ const mapServerLimitsToFrontend = (serverFeatures) => {
  */
 export const getCurrentLicense = async () => {
 	try {
-		const response = await api.get("/license/current");
+		const response = await api.get("/licenses/current");
 		if (!response.success || !response.data) {
 			return {
 				active: false,
@@ -385,7 +385,7 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 
 	// Store license info in local backend database
 	try {
-		await api.post("/license/store", {
+		await api.post("/licenses/store", {
 			license_key: licenseKey.trim().toUpperCase(),
 			tier: tier,
 			status: "active",
@@ -458,7 +458,7 @@ export const deactivateLicense = async () => {
 
 	// Clear license info from local backend
 	try {
-		await api.post("/license/clear");
+		await api.post("/licenses/clear");
 	} catch (clearError) {
 		console.warn("Could not clear license from backend:", clearError.message);
 	}
@@ -540,7 +540,7 @@ export const checkLimit = async (limitType) => {
 	}
 
 	// Get current counts from API
-	const response = await api.get("/license/limits");
+	const response = await api.get("/licenses/limits");
 	if (!response.success) {
 		return { withinLimit: true, current: 0, limit };
 	}
@@ -574,7 +574,7 @@ export const checkLimit = async (limitType) => {
  * Get license history via API
  */
 export const getLicenseHistory = async () => {
-	const response = await api.get("/license/history");
+	const response = await api.get("/licenses/history");
 	if (!response.success) {
 		return [];
 	}

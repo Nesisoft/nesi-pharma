@@ -1,0 +1,140 @@
+import express from 'express';
+import db from '../config/database.js';
+import { authenticate } from '../middleware/auth.js';
+import { tenantIsolation } from '../middleware/tenant.js';
+import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
+
+const router = express.Router();
+
+router.use(authenticate);
+router.use(tenantIsolation);
+
+// GET /api/v1/system-settings/:key
+// Get a specific setting by key
+router.get('/:key', async (req, res, next) => {
+  try {
+    const { key } = req.params;
+
+    const setting = await db('system_settings')
+      .where('organization_id', req.organizationId)
+      .where('setting_key', key)
+      .first();
+
+    if (!setting) {
+      return res.json(successResponse(null));
+    }
+
+    // Try to parse JSON setting values
+    if (setting.setting_type === 'json' && setting.setting_value) {
+      try {
+        setting.setting_value = JSON.parse(setting.setting_value);
+      } catch (e) {
+        // Keep as string if parsing fails
+      }
+    }
+
+    res.json(successResponse(setting));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/system-settings
+// Get all settings for the organization
+router.get('/', async (req, res, next) => {
+  try {
+    const settings = await db('system_settings')
+      .where('organization_id', req.organizationId);
+
+    // Parse JSON values
+    const parsed = settings.map(setting => {
+      if (setting.setting_type === 'json' && setting.setting_value) {
+        try {
+          setting.setting_value = JSON.parse(setting.setting_value);
+        } catch (e) {
+          // Keep as string if parsing fails
+        }
+      }
+      return setting;
+    });
+
+    res.json(successResponse(parsed));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/system-settings
+// Create or update a setting
+router.post('/', async (req, res, next) => {
+  try {
+    const { setting_key, setting_value, setting_type } = req.body;
+
+    if (!setting_key) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Setting key is required'));
+    }
+
+    // Check if setting exists
+    const existing = await db('system_settings')
+      .where('organization_id', req.organizationId)
+      .where('setting_key', setting_key)
+      .first();
+
+    const valueToStore = typeof setting_value === 'object'
+      ? JSON.stringify(setting_value)
+      : setting_value;
+
+    if (existing) {
+      // Update existing setting
+      await db('system_settings')
+        .where('id', existing.id)
+        .update({
+          setting_value: valueToStore,
+          setting_type: setting_type || existing.setting_type || 'string',
+          updated_at: now()
+        });
+
+      const updated = await db('system_settings').where('id', existing.id).first();
+      res.json(successResponse(updated));
+    } else {
+      // Create new setting
+      const setting = {
+        id: generateId(),
+        organization_id: req.organizationId,
+        setting_key,
+        setting_value: valueToStore,
+        setting_type: setting_type || 'string',
+        created_at: now(),
+        updated_at: now()
+      };
+
+      await db('system_settings').insert(setting);
+      res.status(201).json(successResponse(setting));
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+// DELETE /api/v1/system-settings/:key
+// Delete a setting
+router.delete('/:key', async (req, res, next) => {
+  try {
+    const { key } = req.params;
+
+    const deleted = await db('system_settings')
+      .where('organization_id', req.organizationId)
+      .where('setting_key', key)
+      .del();
+
+    if (deleted === 0) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Setting not found'));
+    }
+
+    res.json(successResponse({ message: 'Setting deleted successfully' }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+export default router;

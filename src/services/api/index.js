@@ -2,12 +2,11 @@
  * API Services Index - Phase 4: Service Abstraction
  *
  * Export all entity services created with the base service factory.
- * Each service follows the API-first pattern with IndexedDB cache.
+ * Each service follows the API-only pattern (no IndexedDB caching).
  */
 
 import { createExtendedService } from './baseService';
 import { api, isBackendAvailable } from '../../api/client';
-import db, { generateId, now } from '../database/db';
 
 // ============================================================================
 // PRODUCTS SERVICE
@@ -23,16 +22,12 @@ export const productsService = createExtendedService(
     listWithCategories: async (organizationId) => {
       const products = await base.list({ organization_id: organizationId, is_active: 1 });
 
-      // Enrich with category names
-      const enriched = await Promise.all(
-        products.map(async (product) => {
-          if (product.category_id) {
-            const category = await db.product_categories?.get(product.category_id);
-            return { ...product, category_name: category?.name || 'Uncategorized' };
-          }
-          return { ...product, category_name: 'Uncategorized' };
-        })
-      );
+      // Enrich with category names - products should already have category info from API
+      // If not, the category_name will be derived from the joined data or fallback to 'Uncategorized'
+      const enriched = products.map((product) => ({
+        ...product,
+        category_name: product.category_name || product.category?.name || 'Uncategorized'
+      }));
 
       return enriched;
     },
@@ -83,8 +78,9 @@ export const customersService = createExtendedService(
       const customer = await base.get(customerId);
       if (!customer) return null;
 
-      // Get purchase history from local cache
-      const sales = await db.sales?.where('customer_id').equals(customerId).toArray() || [];
+      // Get purchase history from API
+      const salesResponse = await api.get(`/sales?customer_id=${customerId}`);
+      const sales = salesResponse.data || [];
 
       return {
         ...customer,
@@ -113,18 +109,26 @@ export const suppliersService = createExtendedService(
       const supplier = await base.get(supplierId);
       if (!supplier) return null;
 
-      // Get account from local cache
-      const account = await db.supplier_accounts
-        ?.where('supplier_id')
-        .equals(supplierId)
-        .first();
-
-      return {
-        ...supplier,
-        total_invoiced: account?.total_invoiced || 0,
-        total_paid: account?.total_paid || 0,
-        balance_due: account?.balance_due || 0,
-      };
+      // Get account from API - supplier should already include account info
+      // or fetch separately if needed
+      try {
+        const accountResponse = await api.get(`/supplier-accounts?supplier_id=${supplierId}`);
+        const account = accountResponse.data?.[0];
+        return {
+          ...supplier,
+          total_invoiced: account?.total_invoiced || supplier.total_invoiced || 0,
+          total_paid: account?.total_paid || supplier.total_paid || 0,
+          balance_due: account?.balance_due || supplier.balance_due || 0,
+        };
+      } catch (error) {
+        // If supplier-accounts endpoint doesn't exist, return supplier with defaults
+        return {
+          ...supplier,
+          total_invoiced: supplier.total_invoiced || 0,
+          total_paid: supplier.total_paid || 0,
+          balance_due: supplier.balance_due || 0,
+        };
+      }
     },
 
     // Toggle supplier active status
@@ -153,19 +157,12 @@ export const categoriesService = createExtendedService(
     listWithCounts: async (organizationId) => {
       const categories = await base.list({ organization_id: organizationId, is_active: 1 });
 
-      // Get product counts
-      const enriched = await Promise.all(
-        categories.map(async (category) => {
-          const products = await db.products
-            ?.where('category_id')
-            .equals(category.id)
-            .count() || 0;
-
-          return { ...category, product_count: products };
-        })
-      );
-
-      return enriched;
+      // Categories from API should already include product_count if the backend supports it
+      // Otherwise return categories with count from their data or 0
+      return categories.map(category => ({
+        ...category,
+        product_count: category.product_count || 0
+      }));
     },
   })
 );
@@ -188,7 +185,8 @@ export const usersService = createExtendedService(
 
     // Get user by username
     getByUsername: async (username) => {
-      const users = await db.users?.where('username').equals(username.toLowerCase()).toArray() || [];
+      const response = await api.get(`/users?username=${username.toLowerCase()}`);
+      const users = response.data || [];
       return users[0] || null;
     },
   })
@@ -224,20 +222,13 @@ export const inventoryService = createExtendedService(
   (base, config) => ({
     // Get inventory for a product
     getByProduct: async (branchId, productId) => {
-      const backendAvailable = await isBackendAvailable();
-
-      if (backendAvailable) {
-        try {
-          const response = await api.get(`/inventory/product/${productId}`, { branch_id: branchId });
-          return response.data || [];
-        } catch (error) {
-          console.warn('API inventory/product failed, using cache:', error.message);
-        }
+      try {
+        const response = await api.get(`/inventory/product/${productId}`, { branch_id: branchId });
+        return response.data || [];
+      } catch (error) {
+        console.warn('API inventory/product failed:', error.message);
+        return [];
       }
-
-      return await db.inventory
-        ?.where({ branch_id: branchId, product_id: productId })
-        .toArray() || [];
     },
 
     // Get total stock for a product across all batches
@@ -262,31 +253,43 @@ export const inventoryService = createExtendedService(
 
     // Get low stock items
     getLowStock: async (branchId) => {
-      const inventory = await base.list({ branch_id: branchId });
+      // Use the API endpoint for low stock items if available
+      try {
+        const response = await api.get(`/inventory/low-stock?branch_id=${branchId}`);
+        return response.data || [];
+      } catch (error) {
+        // Fallback: calculate from inventory list
+        const inventory = await base.list({ branch_id: branchId });
 
-      // Group by product and check against reorder level
-      const productStock = {};
-      for (const item of inventory) {
-        if (!productStock[item.product_id]) {
-          productStock[item.product_id] = 0;
+        // Group by product and check against reorder level
+        const productStock = {};
+        const productInfo = {};
+        for (const item of inventory) {
+          if (!productStock[item.product_id]) {
+            productStock[item.product_id] = 0;
+            productInfo[item.product_id] = {
+              name: item.product_name || item.product?.name || 'Unknown',
+              reorder_level: item.reorder_level || item.product?.reorder_level || 10
+            };
+          }
+          productStock[item.product_id] += item.quantity_in_stock || 0;
         }
-        productStock[item.product_id] += item.quantity_in_stock || 0;
-      }
 
-      const lowStockItems = [];
-      for (const [productId, totalStock] of Object.entries(productStock)) {
-        const product = await db.products?.get(productId);
-        if (product && totalStock <= (product.reorder_level || 10)) {
-          lowStockItems.push({
-            product_id: productId,
-            product_name: product.name,
-            total_stock: totalStock,
-            reorder_level: product.reorder_level || 10,
-          });
+        const lowStockItems = [];
+        for (const [productId, totalStock] of Object.entries(productStock)) {
+          const info = productInfo[productId];
+          if (totalStock <= info.reorder_level) {
+            lowStockItems.push({
+              product_id: productId,
+              product_name: info.name,
+              total_stock: totalStock,
+              reorder_level: info.reorder_level,
+            });
+          }
         }
-      }
 
-      return lowStockItems.sort((a, b) => a.total_stock - b.total_stock);
+        return lowStockItems.sort((a, b) => a.total_stock - b.total_stock);
+      }
     },
   })
 );
@@ -353,9 +356,6 @@ export const purchaseOrdersService = createExtendedService(
       }
 
       const response = await api.post(`/purchase-orders/${poId}/approve`, {});
-      if (response.data) {
-        await db.purchase_orders?.put(response.data);
-      }
       return response.data;
     },
 
@@ -367,9 +367,6 @@ export const purchaseOrdersService = createExtendedService(
       }
 
       const response = await api.post(`/purchase-orders/${poId}/cancel`, { reason });
-      if (response.data) {
-        await db.purchase_orders?.put(response.data);
-      }
       return response.data;
     },
 
@@ -470,11 +467,8 @@ export const prescriptionsService = createExtendedService(
   (base) => ({
     // Get prescriptions by customer
     getByCustomer: async (customerId) => {
-      const prescriptions = await db.prescriptions
-        ?.where('customer_id')
-        .equals(customerId)
-        .toArray() || [];
-
+      const response = await api.get(`/prescriptions?customer_id=${customerId}`);
+      const prescriptions = response.data || [];
       return prescriptions.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     },
 
@@ -508,9 +502,6 @@ export const cashSessionsService = createExtendedService(
 
       if (backendAvailable) {
         const response = await api.post('/cash-sessions/open', data);
-        if (response.data) {
-          await db.cash_sessions?.put(response.data);
-        }
         return response.data;
       }
 
@@ -523,9 +514,6 @@ export const cashSessionsService = createExtendedService(
 
       if (backendAvailable) {
         const response = await api.post(`/cash-sessions/${sessionId}/close`, data);
-        if (response.data) {
-          await db.cash_sessions?.put(response.data);
-        }
         return response.data;
       }
 
