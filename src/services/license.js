@@ -340,62 +340,127 @@ const validateLicenseOffline = (licenseKey) => {
 };
 
 /**
- * Activate a license key via backend API
- * Uses license data from API response (tier, duration, features, etc.)
+ * Activate a license key
+ * 1. Activates on remote license server via licenseApi
+ * 2. Stores license info locally via backend API
  */
-export const activateLicense = async (licenseKey, organizationName = "") => {
+export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 	// First verify the license
 	const verification = await verifyLicenseKey(licenseKey);
 	if (!verification.valid) {
 		throw new Error(verification.error || "Invalid license key");
 	}
 
-	// Activate via backend API
-	const response = await api.post("/license/activate", {
-		license_key: licenseKey.trim().toUpperCase(),
-		organization_name: organizationName,
-	});
-
-	if (!response.success) {
-		throw new Error(response.error?.message || "License activation failed");
+	// Build pharmacy object for remote API if pharmacyInfo provided
+	let pharmacy = null;
+	if (pharmacyInfo) {
+		if (typeof pharmacyInfo === "string") {
+			// Simple pharmacy name string
+			pharmacy = { name: pharmacyInfo };
+		} else if (typeof pharmacyInfo === "object") {
+			// Full pharmacy object
+			pharmacy = pharmacyInfo;
+		}
 	}
 
-	const result = response.data;
+	// Activate on REMOTE license server
+	const remoteResult = await licenseApi.activateLicense(licenseKey, pharmacy);
+
+	if (!remoteResult.success) {
+		throw new Error(remoteResult.message || "License activation failed on server");
+	}
+
+	// Extract license data from remote response
+	const license = remoteResult.license || {};
+	const activation = remoteResult.activation || {};
+
+	// Map server features and limits to frontend format
+	const tier = license.tier || verification.tier || "basic";
+	const features = license.features
+		? mapServerFeaturesToFrontend(license.features, tier)
+		: TIER_FEATURES[tier] || TIER_FEATURES.basic;
+	const limits = license.limits
+		? mapServerLimitsToFrontend(license.limits)
+		: TIER_LIMITS[tier] || TIER_LIMITS.basic;
+
+	// Store license info in local backend database
+	try {
+		await api.post("/license/store", {
+			license_key: licenseKey.trim().toUpperCase(),
+			tier: tier,
+			status: "active",
+			activation_id: activation.id,
+			activated_at: activation.activatedAt || new Date().toISOString(),
+			valid_from: license.validFrom,
+			expires_at: license.expiresAt,
+			duration: license.duration,
+			features: JSON.stringify(features),
+			limits: JSON.stringify(limits),
+		});
+	} catch (storeError) {
+		console.warn("Could not store license locally:", storeError.message);
+		// Continue anyway - remote activation succeeded
+	}
 
 	// Store full license key for future deactivation
 	storeLicenseKey(licenseKey.trim().toUpperCase());
 
-	// Update feature configuration based on tier/API features
-	if (result.features) {
-		await updateFeatureConfig(result.features);
-	}
+	// Update feature configuration
+	await updateFeatureConfig(features);
 
 	return {
 		success: true,
-		tier: result.tier,
-		tierName: TIER_DISPLAY_NAMES[result.tier],
-		duration: result.duration,
-		validFrom: result.valid_from,
-		expiresAt: result.expires_at,
-		features: result.features,
-		limits: result.limits,
-		message: result.message || "License activated successfully",
+		tier: tier,
+		tierName: TIER_DISPLAY_NAMES[tier],
+		duration: license.duration,
+		validFrom: license.validFrom,
+		expiresAt: license.expiresAt,
+		features: features,
+		limits: limits,
+		activationId: activation.id,
+		message: remoteResult.message || "License activated successfully",
 	};
 };
 
 /**
- * Deactivate current license via backend API
+ * Deactivate current license
+ * 1. Deactivates on remote license server via licenseApi
+ * 2. Clears license info from local backend
  */
 export const deactivateLicense = async () => {
 	// Get the full license key for API deactivation
 	const fullLicenseKey = getStoredLicenseKey();
 
-	const response = await api.post("/license/deactivate", {
-		license_key: fullLicenseKey,
-	});
+	if (!fullLicenseKey) {
+		throw new Error("No active license found to deactivate");
+	}
 
-	if (!response.success) {
-		throw new Error(response.error?.message || "Deactivation failed");
+	// Get activation ID if stored (for more reliable deactivation)
+	let activationId = null;
+	try {
+		const currentLicense = await getCurrentLicense();
+		activationId = currentLicense.activationId;
+	} catch (e) {
+		// Continue without activation ID
+	}
+
+	// Deactivate on REMOTE license server
+	try {
+		await licenseApi.deactivateLicense(fullLicenseKey, activationId);
+	} catch (remoteError) {
+		// If remote deactivation fails, still try to clean up locally
+		console.error("Remote deactivation failed:", remoteError.message);
+		// Re-throw if it's not a network error - the license might still be active on server
+		if (!remoteError.message.includes("CORS") && !remoteError.message.includes("fetch")) {
+			throw remoteError;
+		}
+	}
+
+	// Clear license info from local backend
+	try {
+		await api.post("/license/clear");
+	} catch (clearError) {
+		console.warn("Could not clear license from backend:", clearError.message);
 	}
 
 	// Clear stored license key
@@ -530,7 +595,7 @@ export const getLicenseHistory = async () => {
 };
 
 /**
- * Check license status with server (periodic verification)
+ * Check license status with remote server (periodic verification)
  */
 export const verifyLicenseWithServer = async () => {
 	const storedKey = getStoredLicenseKey();
@@ -539,32 +604,40 @@ export const verifyLicenseWithServer = async () => {
 	}
 
 	try {
-		const response = await api.post("/license/verify", {
-			license_key: storedKey,
-		});
+		// Verify with REMOTE license server
+		const response = await licenseApi.verifyLicense(storedKey);
 
-		if (!response.success) {
+		if (!response.valid) {
 			// License was revoked or expired on server
 			await updateFeatureConfig(TIER_FEATURES.basic);
 
 			return {
 				verified: false,
 				revoked: true,
-				message: response.error?.message || "License is no longer valid",
+				message: response.message || "License is no longer valid",
 			};
 		}
 
 		return {
 			verified: true,
-			license: response.data,
+			license: response.license,
+			tier: response.tier,
 			message: "License verified successfully",
 		};
 	} catch (error) {
 		// Network error - assume still valid for offline operation
+		if (error.message.includes("CORS") || error.message.includes("fetch")) {
+			return {
+				verified: true,
+				offline: true,
+				message: "Offline verification - license assumed valid",
+			};
+		}
+		// Other errors - license may be invalid
 		return {
-			verified: true,
-			offline: true,
-			message: "Offline verification - license assumed valid",
+			verified: false,
+			error: error.message,
+			message: error.message || "License verification failed",
 		};
 	}
 };

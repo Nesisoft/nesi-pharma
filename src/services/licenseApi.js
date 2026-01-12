@@ -190,45 +190,92 @@ export const verifyLicense = async (licenseKey) => {
 };
 
 /**
+ * Generate a unique device ID for this installation
+ * Uses stored ID if available, otherwise generates a new one
+ */
+export const getOrCreateDeviceId = () => {
+	let deviceId = localStorage.getItem("pms_device_id");
+	if (!deviceId) {
+		// Generate a UUID-like device ID
+		deviceId = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(
+			/[xy]/g,
+			function (c) {
+				const r = (Math.random() * 16) | 0;
+				const v = c === "x" ? r : (r & 0x3) | 0x8;
+				return v.toString(16);
+			}
+		);
+		localStorage.setItem("pms_device_id", deviceId);
+	}
+	return deviceId;
+};
+
+/**
+ * Get a human-readable device name
+ */
+export const getDeviceName = () => {
+	const platform = navigator.platform || "Unknown";
+	const userAgent = navigator.userAgent || "";
+
+	// Try to extract browser name
+	let browser = "Browser";
+	if (userAgent.includes("Chrome")) browser = "Chrome";
+	else if (userAgent.includes("Firefox")) browser = "Firefox";
+	else if (userAgent.includes("Safari")) browser = "Safari";
+	else if (userAgent.includes("Edge")) browser = "Edge";
+
+	return `${platform} - ${browser}`;
+};
+
+/**
  * Activate a license key on this device
  * POST /api/public/license/activate
  *
  * Request body:
  * - licenseKey: The license key to activate
- * - deviceFingerprint: Unique device identifier
- * - deviceInfo: Additional device information
- * - pharmacyName: Name of the pharmacy (optional)
+ * - deviceId: Unique device identifier
+ * - deviceName: Human-readable device name
+ * - deviceFingerprint: Optional hardware fingerprint
+ * - pharmacy: Optional pharmacy information object
  *
  * Response format:
  * {
  *   success: true,
  *   message: "License activated successfully",
  *   data: {
- *     activation: { id, licenseId, deviceFingerprint, activatedAt },
+ *     activation: { id, licenseId, deviceId, activatedAt },
  *     license: { tier, status, features, validFrom, expiresAt, duration }
  *   }
  * }
  */
-export const activateLicense = async (licenseKey, pharmacyName = "") => {
+export const activateLicense = async (licenseKey, pharmacy = null) => {
 	if (!licenseKey || typeof licenseKey !== "string") {
 		throw new Error("License key is required");
 	}
 
+	const deviceId = getOrCreateDeviceId();
+	const deviceName = getDeviceName();
 	const deviceFingerprint = await generateDeviceFingerprint();
-	const deviceInfo = getDeviceInfo();
+
+	const requestBody = {
+		licenseKey: licenseKey.trim().toUpperCase(),
+		deviceId,
+		deviceName,
+		deviceFingerprint,
+	};
+
+	// Add pharmacy info if provided
+	if (pharmacy && typeof pharmacy === "object") {
+		requestBody.pharmacy = pharmacy;
+	}
 
 	const response = await apiRequest("/api/public/license/activate", {
 		method: "POST",
-		body: JSON.stringify({
-			licenseKey: licenseKey.trim().toUpperCase(),
-			deviceFingerprint,
-			deviceInfo,
-			pharmacyName,
-		}),
+		body: JSON.stringify(requestBody),
 	});
 
-	// Store device fingerprint for future deactivation
-	localStorage.setItem("pms_device_fingerprint", deviceFingerprint);
+	// Store device ID for future deactivation
+	localStorage.setItem("pms_device_id", deviceId);
 
 	// Normalize the response
 	const result = {
@@ -252,32 +299,43 @@ export const activateLicense = async (licenseKey, pharmacyName = "") => {
  *
  * Request body:
  * - licenseKey: The license key to deactivate
- * - deviceFingerprint: The device fingerprint used during activation
+ * - deviceId: The device ID used during activation
+ * OR
+ * - licenseKey: The license key to deactivate
+ * - activationId: The activation UUID from the activation response
  *
  * Response:
  * - success: boolean
  * - message: string
  */
-export const deactivateLicense = async (licenseKey) => {
+export const deactivateLicense = async (licenseKey, activationId = null) => {
 	if (!licenseKey || typeof licenseKey !== "string") {
 		throw new Error("License key is required");
 	}
 
-	// Get stored device fingerprint or generate new one
-	let deviceFingerprint = localStorage.getItem("pms_device_fingerprint");
-	if (!deviceFingerprint) {
-		deviceFingerprint = await generateDeviceFingerprint();
+	const requestBody = {
+		licenseKey: licenseKey.trim().toUpperCase(),
+	};
+
+	// Prefer activationId if provided, otherwise use deviceId
+	if (activationId) {
+		requestBody.activationId = activationId;
+	} else {
+		// Get stored device ID
+		const deviceId = localStorage.getItem("pms_device_id");
+		if (!deviceId) {
+			throw new Error("No device ID found. License may not have been activated on this device.");
+		}
+		requestBody.deviceId = deviceId;
 	}
 
 	const response = await apiRequest("/api/public/license/deactivate", {
 		method: "POST",
-		body: JSON.stringify({
-			licenseKey: licenseKey.trim().toUpperCase(),
-			deviceFingerprint,
-		}),
+		body: JSON.stringify(requestBody),
 	});
 
-	// Clear stored fingerprint
+	// Clear stored device ID and fingerprint
+	localStorage.removeItem("pms_device_id");
 	localStorage.removeItem("pms_device_fingerprint");
 
 	return {
@@ -341,6 +399,8 @@ export const checkServerConnection = async () => {
 export default {
 	generateDeviceFingerprint,
 	getDeviceInfo,
+	getOrCreateDeviceId,
+	getDeviceName,
 	verifyLicense,
 	activateLicense,
 	deactivateLicense,
