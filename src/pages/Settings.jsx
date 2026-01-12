@@ -479,7 +479,7 @@ export const Settings = () => {
 
     setActivatingLicense(true);
     try {
-      const result = await activateLicense(organizationId, licenseKey);
+      const result = await activateLicense(licenseKey, pharmacyData.name);
       toast.success(`License activated! Tier: ${result.tierName}. Refreshing app...`);
       setLicenseKey('');
       setLicenseVerification(null);
@@ -501,7 +501,7 @@ export const Settings = () => {
 
   const handleDeactivateLicense = async () => {
     try {
-      await deactivateLicense(organizationId);
+      await deactivateLicense();
       toast.success('License deactivated. Reverted to Basic tier. Refreshing app...');
       setShowDeactivateConfirm(false);
 
@@ -1097,89 +1097,125 @@ export const Settings = () => {
               {/* Activate License */}
               <Card title="Activate License" subtitle="Enter a license key to unlock features">
                 <div className="space-y-4">
-                  <div className="flex gap-3">
-                    <div className="flex-1">
-                      <Input
-                        placeholder="XXXX-XXXX-XXXX-XXXX-XX"
-                        value={licenseKey}
-                        onChange={(e) => {
-                          setLicenseKey(e.target.value.toUpperCase());
-                          setLicenseVerification(null);
-                        }}
-                        className="font-mono"
-                      />
+                  {/* Step 1: Check Server Connection */}
+                  <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-white">Step 1: Connect to License Server</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                          {serverConnected === null
+                            ? 'Check connection to the license server before proceeding'
+                            : serverConnected
+                              ? 'Connected to license server'
+                              : 'Cannot connect to license server. Please check your network.'}
+                        </p>
+                      </div>
+                      <Button
+                        variant={serverConnected ? 'secondary' : 'primary'}
+                        size="sm"
+                        onClick={handleCheckServerConnection}
+                      >
+                        {serverConnected === null ? 'Check Server' : serverConnected ? '✓ Connected' : 'Retry'}
+                      </Button>
                     </div>
-                    <Button
-                      variant="secondary"
-                      onClick={handleVerifyLicense}
-                      disabled={verifyingLicense || !licenseKey.trim()}
-                    >
-                      {verifyingLicense ? 'Verifying...' : 'Verify'}
-                    </Button>
-                    <Button
-                      variant="primary"
-                      icon={Key}
-                      onClick={handleActivateLicense}
-                      disabled={activatingLicense || !licenseKey.trim()}
-                    >
-                      {activatingLicense ? 'Activating...' : 'Activate'}
-                    </Button>
                   </div>
 
-                  {/* Verification Result */}
-                  {licenseVerification && (
-                    <div className={`p-4 rounded-lg ${
-                      licenseVerification.valid
-                        ? licenseVerification.corsError || licenseVerification.offlineValidation
-                          ? 'bg-yellow-50 border border-yellow-200'
-                          : 'bg-green-50 border border-green-200'
-                        : 'bg-red-50 border border-red-200'
-                    }`}>
-                      {licenseVerification.valid ? (
-                        <div className="flex items-center space-x-3">
-                          <CheckCircle className={`w-5 h-5 ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-600' : 'text-green-600'}`} />
-                          <div>
-                            <p className={`font-medium ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-800' : 'text-green-800'}`}>
-                              {licenseVerification.corsError ? 'License Format Valid (CORS Issue)' :
-                               licenseVerification.offlineValidation ? 'License Format Valid (Offline)' :
-                               'License Valid'}
-                            </p>
-                            <p className={`text-sm ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-600' : 'text-green-600'}`}>
-                              Tier: {licenseVerification.tierName} | Status: {licenseVerification.status || 'Ready to activate'}
-                            </p>
-                            {(licenseVerification.corsError || licenseVerification.offlineValidation) && (
-                              <p className="text-xs text-yellow-600 mt-1">
-                                {licenseVerification.corsError
-                                  ? 'Server CORS configuration issue. Please configure your server to allow requests from this origin.'
-                                  : 'Server unavailable. Online verification recommended before activation.'}
-                              </p>
-                            )}
-                          </div>
+                  {/* Step 2: Enter and Verify License Key (only shown after server connected) */}
+                  {serverConnected && (
+                    <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg space-y-3">
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-white">Step 2: Verify License Key</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">Enter your license key and verify it</p>
+                      </div>
+                      <div className="flex gap-3">
+                        <div className="flex-1">
+                          <Input
+                            placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"
+                            value={licenseKey}
+                            onChange={(e) => {
+                              setLicenseKey(e.target.value.toUpperCase());
+                              setLicenseVerification(null);
+                            }}
+                            className="font-mono"
+                          />
                         </div>
-                      ) : (
-                        <div className="flex items-center space-x-3">
-                          <AlertCircle className="w-5 h-5 text-red-600" />
-                          <div>
-                            <p className="font-medium text-red-800">Invalid License</p>
-                            <p className="text-sm text-red-600">{licenseVerification.error}</p>
-                          </div>
+                        <Button
+                          variant="primary"
+                          onClick={handleVerifyLicense}
+                          disabled={verifyingLicense || !licenseKey.trim()}
+                        >
+                          {verifyingLicense ? 'Verifying...' : 'Verify'}
+                        </Button>
+                      </div>
+
+                      {/* Verification Result */}
+                      {licenseVerification && (
+                        <div className={`p-4 rounded-lg ${
+                          licenseVerification.valid
+                            ? licenseVerification.corsError || licenseVerification.offlineValidation
+                              ? 'bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800'
+                              : 'bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800'
+                            : 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800'
+                        }`}>
+                          {licenseVerification.valid ? (
+                            <div className="flex items-center space-x-3">
+                              <CheckCircle className={`w-5 h-5 ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-600' : 'text-green-600'}`} />
+                              <div>
+                                <p className={`font-medium ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-800 dark:text-yellow-200' : 'text-green-800 dark:text-green-200'}`}>
+                                  {licenseVerification.corsError ? 'License Format Valid (CORS Issue)' :
+                                   licenseVerification.offlineValidation ? 'License Format Valid (Offline)' :
+                                   'License Valid'}
+                                </p>
+                                <p className={`text-sm ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-600 dark:text-yellow-300' : 'text-green-600 dark:text-green-300'}`}>
+                                  Tier: {licenseVerification.tierName} | Status: {licenseVerification.status || 'Ready to activate'}
+                                </p>
+                                {(licenseVerification.corsError || licenseVerification.offlineValidation) && (
+                                  <p className="text-xs text-yellow-600 dark:text-yellow-400 mt-1">
+                                    {licenseVerification.corsError
+                                      ? 'Server CORS configuration issue. Please configure your server to allow requests from this origin.'
+                                      : 'Server unavailable. Online verification recommended before activation.'}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center space-x-3">
+                              <AlertCircle className="w-5 h-5 text-red-600" />
+                              <div>
+                                <p className="font-medium text-red-800 dark:text-red-200">Invalid License</p>
+                                <p className="text-sm text-red-600 dark:text-red-300">{licenseVerification.error}</p>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm text-slate-500">
-                      Need a license key? Contact sales or visit our website.
-                    </p>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={handleCheckServerConnection}
-                    >
-                      {serverConnected === null ? 'Check Server' : serverConnected ? '✓ Connected' : '✗ Offline'}
-                    </Button>
-                  </div>
+                  {/* Step 3: Activate License (only shown after successful verification) */}
+                  {serverConnected && licenseVerification?.valid && (
+                    <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg space-y-3">
+                      <div>
+                        <p className="font-medium text-slate-900 dark:text-white">Step 3: Activate License</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                          Activate your {licenseVerification.tierName} license to unlock features
+                        </p>
+                      </div>
+                      <Button
+                        variant="primary"
+                        icon={Key}
+                        onClick={handleActivateLicense}
+                        disabled={activatingLicense}
+                        className="w-full"
+                      >
+                        {activatingLicense ? 'Activating...' : `Activate ${licenseVerification.tierName} License`}
+                      </Button>
+                    </div>
+                  )}
+
+                  <p className="text-sm text-slate-500 dark:text-slate-400 text-center">
+                    Need a license key? Contact sales or visit our website.
+                  </p>
                 </div>
               </Card>
 
