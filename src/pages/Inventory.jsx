@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
 import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock } from 'lucide-react';
-import db, { generateId, now } from '@/services/database/db';
+import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
-import { processAdjustment, ADJUSTMENT_REASONS, ADJUSTMENT_REASON_LABELS, REASON_DIRECTION } from '@/services/stockAdjustment';
+import { ADJUSTMENT_REASON_LABELS, REASON_DIRECTION } from '@/services/stockAdjustment';
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { ValidationRules } from '@/utils/validation';
 import { getFEFORecommendations } from '@/services/reports';
@@ -46,58 +46,23 @@ export const Inventory = () => {
     },
     async (formValues) => {
       try {
-        // Check if batch already exists
-        const existing = await db.inventory
-          .where({
-            branch_id: branchId,
-            product_id: formValues.product_id,
-            batch_number: formValues.batch_number,
-          })
-          .first();
-
-        if (existing) {
-          // Update existing batch
-          await db.inventory.update(existing.id, {
-            quantity_in_stock: existing.quantity_in_stock + parseInt(formValues.quantity),
-            updated_at: now(),
-          });
-          toast.success('Stock updated for existing batch');
-        } else {
-          // Add new batch
-          await db.inventory.add({
-            id: generateId(),
-            branch_id: branchId,
-            product_id: formValues.product_id,
-            batch_number: formValues.batch_number,
-            expiry_date: formValues.expiry_date,
-            quantity_in_stock: parseInt(formValues.quantity),
-            cost_price: parseFloat(formValues.cost_price),
-            selling_price: parseFloat(formValues.selling_price),
-            supplier_id: formValues.supplier_id || null,
-            date_received: formValues.date_received,
-            invoice_number: formValues.invoice_number || null,
-            is_active: 1,
-            created_at: now(),
-            updated_at: now(),
-          });
-          toast.success('Stock added successfully');
-        }
-
-        // Log stock movement
-        await db.stock_movements.add({
-          id: generateId(),
-          branch_id: branchId,
+        const response = await api.post('/inventory', {
           product_id: formValues.product_id,
           batch_number: formValues.batch_number,
-          movement_type: 'in',
+          expiry_date: formValues.expiry_date,
           quantity: parseInt(formValues.quantity),
-          previous_quantity: existing ? existing.quantity_in_stock : 0,
-          new_quantity: existing ? existing.quantity_in_stock + parseInt(formValues.quantity) : parseInt(formValues.quantity),
-          reference_type: 'purchase',
-          reason: 'Stock received',
-          created_at: now(),
-          created_by: branchId,
+          cost_price: parseFloat(formValues.cost_price),
+          selling_price: parseFloat(formValues.selling_price),
+          supplier_id: formValues.supplier_id || null,
+          date_received: formValues.date_received,
+          invoice_number: formValues.invoice_number || null,
         });
+
+        if (response.success) {
+          toast.success(response.message || 'Stock added successfully');
+        } else {
+          throw new Error(response.message || 'Failed to add stock');
+        }
 
         setShowModal(false);
         inventoryValidation.resetForm();
@@ -106,7 +71,7 @@ export const Inventory = () => {
         loadFEFORecommendations();
       } catch (error) {
         console.error('Error adding stock:', error);
-        toast.error('Failed to add stock');
+        toast.error(error.message || 'Failed to add stock');
       }
     }
   );
@@ -152,29 +117,16 @@ export const Inventory = () => {
     if (!branchId) return;
 
     try {
-      const inv = await db.inventory
-        .where('branch_id')
-        .equals(branchId)
-        .and(i => i.is_active === 1)
-        .toArray();
-
-      // Enrich with product details
-      const enriched = await Promise.all(
-        inv.map(async (item) => {
-          const product = await db.products.get(item.product_id);
-          return {
-            ...item,
-            product_name: product?.name || 'Unknown',
-            generic_name: product?.generic_name || '',
-            reorder_level: product?.reorder_level || 10,
-          };
-        })
-      );
-
-      setInventory(enriched);
+      const response = await api.get('/inventory', { limit: 1000 });
+      if (response.success) {
+        setInventory(response.data || []);
+      } else {
+        setInventory([]);
+      }
     } catch (error) {
       console.error('Error loading inventory:', error);
       toast.error('Failed to load inventory');
+      setInventory([]);
     }
   };
 
@@ -182,14 +134,15 @@ export const Inventory = () => {
     if (!organizationId) return;
 
     try {
-      const prods = await db.products
-        .where('organization_id')
-        .equals(organizationId)
-        .filter(p => !p.deleted_at)
-        .toArray();
-      setProducts(prods);
+      const response = await api.get('/products', { is_active: 1, limit: 1000 });
+      if (response.success) {
+        setProducts(response.data || []);
+      } else {
+        setProducts([]);
+      }
     } catch (error) {
       console.error('Error loading products:', error);
+      setProducts([]);
     }
   };
 
@@ -197,20 +150,21 @@ export const Inventory = () => {
     if (!organizationId) return;
 
     try {
-      const sups = await db.suppliers
-        .where('organization_id')
-        .equals(organizationId)
-        .filter(p => !p.deleted_at)
-        .toArray();
-      setSuppliers(sups);
+      const response = await api.get('/suppliers', { is_active: 1, limit: 1000 });
+      if (response.success) {
+        setSuppliers(response.data || []);
+      } else {
+        setSuppliers([]);
+      }
     } catch (error) {
       console.error('Error loading suppliers:', error);
+      setSuppliers([]);
     }
   };
 
   // Barcode scanner handler
-  const handleBarcodeScanned = useCallback((barcode) => {
-    // Find product by barcode
+  const handleBarcodeScanned = useCallback(async (barcode) => {
+    // Find product by barcode in local products list first
     const product = products.find(p =>
       p.barcode === barcode ||
       p.barcode?.toLowerCase() === barcode.toLowerCase()
@@ -224,24 +178,22 @@ export const Inventory = () => {
         duration: 2000,
       });
     } else {
-      // Try to find in product_barcodes table (alternative barcodes)
-      db.product_barcodes
-        .where('barcode')
-        .equals(barcode)
-        .first()
-        .then(async (barcodeRecord) => {
-          if (barcodeRecord) {
-            const prod = await db.products.get(barcodeRecord.product_id);
-            if (prod) {
-              inventoryValidation.setFieldValue('product_id', prod.id);
-              setBarcodeInput(barcode);
-              toast.success(`Product found: ${prod.name}`);
-            }
-          } else {
-            toast.error(`No product found for barcode: ${barcode}`);
-            setBarcodeInput(barcode);
-          }
-        });
+      // Try to find via API by barcode
+      try {
+        const response = await api.get('/products', { barcode });
+        if (response.success && response.data?.length > 0) {
+          const prod = response.data[0];
+          inventoryValidation.setFieldValue('product_id', prod.id);
+          setBarcodeInput(barcode);
+          toast.success(`Product found: ${prod.name}`);
+        } else {
+          toast.error(`No product found for barcode: ${barcode}`);
+          setBarcodeInput(barcode);
+        }
+      } catch (error) {
+        toast.error(`No product found for barcode: ${barcode}`);
+        setBarcodeInput(barcode);
+      }
     }
   }, [products, inventoryValidation]);
 
@@ -331,24 +283,28 @@ export const Inventory = () => {
 
     setIsProcessingAdjustment(true);
     try {
-      const result = await processAdjustment({
-        inventoryId: selectedInventory.id,
-        branchId,
-        userId,
-        adjustmentType: adjustmentData.adjustmentType,
-        quantity: parseInt(adjustmentData.quantity),
-        reason: adjustmentData.reason,
-        notes: adjustmentData.notes,
-        referenceNumber: adjustmentData.referenceNumber,
+      const adjustmentQty = adjustmentData.adjustmentType === 'increase'
+        ? parseInt(adjustmentData.quantity)
+        : -parseInt(adjustmentData.quantity);
+
+      const response = await api.post('/inventory/adjust', {
+        product_id: selectedInventory.product_id,
+        batch_number: selectedInventory.batch_number,
+        adjustment_quantity: adjustmentQty,
+        reason: `${ADJUSTMENT_REASON_LABELS[adjustmentData.reason]}${adjustmentData.notes ? ': ' + adjustmentData.notes : ''}`,
       });
 
-      toast.success(
-        `Stock ${result.adjustmentType === 'increase' ? 'increased' : 'decreased'} by ${result.adjustedBy}. New quantity: ${result.newQuantity}`
-      );
-
-      setShowAdjustModal(false);
-      loadInventory();
-      loadFEFORecommendations();
+      if (response.success) {
+        const newQuantity = getNewQuantity();
+        toast.success(
+          `Stock ${adjustmentData.adjustmentType === 'increase' ? 'increased' : 'decreased'} by ${adjustmentData.quantity}. New quantity: ${newQuantity}`
+        );
+        setShowAdjustModal(false);
+        loadInventory();
+        loadFEFORecommendations();
+      } else {
+        throw new Error(response.message || 'Failed to process adjustment');
+      }
     } catch (error) {
       console.error('Error processing adjustment:', error);
       toast.error(error.message || 'Failed to process adjustment');

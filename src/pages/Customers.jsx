@@ -15,7 +15,6 @@ import {
   DollarSign,
   X,
 } from 'lucide-react';
-import db, { generateId, now } from '@/services/database/db';
 import { useAuth } from '@/hooks/useAuth';
 import {
   getCustomers,

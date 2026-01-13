@@ -20,7 +20,7 @@ import {
   RefreshCw,
   Lock,
 } from 'lucide-react';
-import db from '@/services/database/db';
+import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import {
@@ -66,72 +66,43 @@ export const Dashboard = () => {
     }
 
     try {
-      // Get today's sales
-      const today = new Date().toISOString().split('T')[0];
-      const sales = await db.sales
-        .where('branch_id')
-        .equals(branchId)
-        .and(sale => sale.sale_date.startsWith(today) && sale.status === 'completed')
-        .toArray();
+      // Fetch dashboard stats from API
+      const response = await api.get('/reports/dashboard-stats');
 
-      const todaySalesTotal = sales.reduce((sum, sale) => sum + sale.total_amount, 0);
+      if (response.success && response.data) {
+        const data = response.data;
 
-      // Get total products
-      const products = await db.products
-        .where('organization_id')
-        .equals(branchId)
-        .filter(p => !p.deleted_at)
-        .toArray();
+        setStats({
+          todaySales: data.todaySales || 0,
+          totalProducts: data.totalProducts || 0,
+          lowStock: data.lowStock || 0,
+          expiringSoon: data.expiringSoon || 0,
+        });
 
-      // Get low stock items
-      const inventory = await db.inventory
-        .where('branch_id')
-        .equals(branchId)
-        .toArray();
-
-      const lowStock = [];
-      for (const inv of inventory) {
-        const product = await db.products.get(inv.product_id);
-        if (product && inv.quantity_in_stock <= product.reorder_level) {
-          lowStock.push({
-            ...product,
-            stock: inv.quantity_in_stock,
-          });
-        }
+        setRecentSales(data.recentSales || []);
+        setLowStockItems(data.lowStockItems || []);
+      } else {
+        // Set defaults if no data
+        setStats({
+          todaySales: 0,
+          totalProducts: 0,
+          lowStock: 0,
+          expiringSoon: 0,
+        });
+        setRecentSales([]);
+        setLowStockItems([]);
       }
-
-      // Get expiring soon (next 90 days)
-      const ninetyDaysFromNow = new Date();
-      ninetyDaysFromNow.setDate(ninetyDaysFromNow.getDate() + 90);
-
-      const expiring = await db.inventory
-        .where('branch_id')
-        .equals(branchId)
-        .and(inv => {
-          const expiryDate = new Date(inv.expiry_date);
-          return expiryDate <= ninetyDaysFromNow && expiryDate > new Date();
-        })
-        .count();
-
-      // Get recent sales
-      const recent = await db.sales
-        .where('branch_id')
-        .equals(branchId)
-        .reverse()
-        .limit(5)
-        .toArray();
-
-      setStats({
-        todaySales: todaySalesTotal,
-        totalProducts: products.length,
-        lowStock: lowStock.length,
-        expiringSoon: expiring,
-      });
-
-      setRecentSales(recent);
-      setLowStockItems(lowStock.slice(0, 5));
     } catch (error) {
       console.error('Error loading dashboard data:', error);
+      // Set defaults on error
+      setStats({
+        todaySales: 0,
+        totalProducts: 0,
+        lowStock: 0,
+        expiringSoon: 0,
+      });
+      setRecentSales([]);
+      setLowStockItems([]);
     } finally {
       setLoading(false);
     }

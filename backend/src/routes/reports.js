@@ -9,10 +9,853 @@ const router = express.Router();
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/reports/sales
+// Helper function to get date range
+const getDateRange = (period) => {
+  const now = new Date();
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  switch (period) {
+    case 'today':
+      return { start: startOfDay.toISOString(), end: now.toISOString() };
+    case 'yesterday':
+      const yesterday = new Date(startOfDay);
+      yesterday.setDate(yesterday.getDate() - 1);
+      return { start: yesterday.toISOString(), end: startOfDay.toISOString() };
+    case 'week':
+      const weekStart = new Date(startOfDay);
+      weekStart.setDate(weekStart.getDate() - 7);
+      return { start: weekStart.toISOString(), end: now.toISOString() };
+    case 'month':
+      const monthStart = new Date(startOfDay);
+      monthStart.setDate(monthStart.getDate() - 30);
+      return { start: monthStart.toISOString(), end: now.toISOString() };
+    case 'quarter':
+      const quarterStart = new Date(startOfDay);
+      quarterStart.setDate(quarterStart.getDate() - 90);
+      return { start: quarterStart.toISOString(), end: now.toISOString() };
+    case 'year':
+      const yearStart = new Date(startOfDay);
+      yearStart.setFullYear(yearStart.getFullYear() - 1);
+      return { start: yearStart.toISOString(), end: now.toISOString() };
+    default:
+      return { start: new Date(0).toISOString(), end: now.toISOString() };
+  }
+};
+
+// GET /api/v1/reports/dashboard-stats
+router.get('/dashboard-stats', async (req, res, next) => {
+  try {
+    const { branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const today = new Date().toISOString().split('T')[0];
+
+    // Today's sales
+    let salesQuery = db('sales')
+      .where('status', 'completed')
+      .whereRaw("DATE(sale_date) = ?", [today]);
+
+    if (branchFilter) {
+      salesQuery = salesQuery.where('branch_id', branchFilter);
+    }
+
+    const todaySales = await salesQuery
+      .select(db.raw('COALESCE(SUM(total_amount), 0) as total'))
+      .first();
+
+    // Total products
+    const totalProducts = await db('products')
+      .where('organization_id', req.organizationId)
+      .where('is_active', 1)
+      .count('* as count')
+      .first();
+
+    // Low stock items
+    let lowStockQuery = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .whereRaw('i.quantity_in_stock <= p.reorder_level');
+
+    if (branchFilter) {
+      lowStockQuery = lowStockQuery.where('i.branch_id', branchFilter);
+    }
+
+    const lowStock = await lowStockQuery.count('* as count').first();
+
+    // Expiring soon (next 90 days)
+    const ninetyDaysFromNow = new Date();
+    ninetyDaysFromNow.setDate(ninetyDaysFromNow.getDate() + 90);
+
+    let expiringQuery = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .where('i.quantity_in_stock', '>', 0)
+      .whereNotNull('i.expiry_date')
+      .where('i.expiry_date', '<=', ninetyDaysFromNow.toISOString().split('T')[0])
+      .where('i.expiry_date', '>', today);
+
+    if (branchFilter) {
+      expiringQuery = expiringQuery.where('i.branch_id', branchFilter);
+    }
+
+    const expiringSoon = await expiringQuery.count('* as count').first();
+
+    // Recent sales
+    let recentSalesQuery = db('sales')
+      .where('status', 'completed')
+      .orderBy('sale_date', 'desc')
+      .limit(5);
+
+    if (branchFilter) {
+      recentSalesQuery = recentSalesQuery.where('branch_id', branchFilter);
+    }
+
+    const recentSales = await recentSalesQuery;
+
+    // Low stock items list
+    let lowStockItemsQuery = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .whereRaw('i.quantity_in_stock <= p.reorder_level')
+      .select('p.name', 'i.quantity_in_stock as stock', 'p.reorder_level')
+      .orderBy('i.quantity_in_stock', 'asc')
+      .limit(5);
+
+    if (branchFilter) {
+      lowStockItemsQuery = lowStockItemsQuery.where('i.branch_id', branchFilter);
+    }
+
+    const lowStockItems = await lowStockItemsQuery;
+
+    res.json(successResponse({
+      todaySales: parseFloat(todaySales.total) || 0,
+      totalProducts: parseInt(totalProducts.count) || 0,
+      lowStock: parseInt(lowStock.count) || 0,
+      expiringSoon: parseInt(expiringSoon.count) || 0,
+      recentSales,
+      lowStockItems
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/daily-trend
+router.get('/daily-trend', async (req, res, next) => {
+  try {
+    const { days = 7, branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const numDays = parseInt(days) || 7;
+
+    const results = [];
+    const now = new Date();
+
+    for (let i = numDays - 1; i >= 0; i--) {
+      const date = new Date(now);
+      date.setDate(date.getDate() - i);
+      const dateStr = date.toISOString().split('T')[0];
+
+      let query = db('sales as s')
+        .whereRaw("DATE(s.sale_date) = ?", [dateStr])
+        .where('s.status', 'completed');
+
+      if (branchFilter) {
+        query = query.where('s.branch_id', branchFilter);
+      }
+
+      const dayData = await query
+        .select(
+          db.raw('COALESCE(SUM(s.total_amount), 0) as revenue'),
+          db.raw('COUNT(*) as transactions')
+        )
+        .first();
+
+      // Get cost for profit calculation
+      let costQuery = db('sale_items as si')
+        .join('sales as s', 'si.sale_id', 's.id')
+        .whereRaw("DATE(s.sale_date) = ?", [dateStr])
+        .where('s.status', 'completed');
+
+      if (branchFilter) {
+        costQuery = costQuery.where('s.branch_id', branchFilter);
+      }
+
+      const costData = await costQuery
+        .select(db.raw('COALESCE(SUM(si.cost_price * si.quantity), 0) as cost'))
+        .first();
+
+      const revenue = parseFloat(dayData.revenue) || 0;
+      const cost = parseFloat(costData.cost) || 0;
+      const profit = revenue - cost;
+
+      results.push({
+        date: dateStr,
+        label: date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+        shortLabel: date.toLocaleDateString('en-US', { weekday: 'short' }),
+        revenue,
+        profit,
+        transactions: parseInt(dayData.transactions) || 0
+      });
+    }
+
+    res.json(successResponse(results));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/profit-analysis
+router.get('/profit-analysis', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let currentQuery = db('sales as s')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      currentQuery = currentQuery.where('s.branch_id', branchFilter);
+    }
+
+    const currentData = await currentQuery
+      .select(
+        db.raw('COALESCE(SUM(s.total_amount), 0) as total_revenue'),
+        db.raw('COUNT(*) as transactions')
+      )
+      .first();
+
+    let costQuery = db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      costQuery = costQuery.where('s.branch_id', branchFilter);
+    }
+
+    const costData = await costQuery
+      .select(
+        db.raw('COALESCE(SUM(si.cost_price * si.quantity), 0) as total_cost'),
+        db.raw('COALESCE(SUM(si.quantity), 0) as items_sold')
+      )
+      .first();
+
+    const totalRevenue = parseFloat(currentData.total_revenue) || 0;
+    const totalCost = parseFloat(costData.total_cost) || 0;
+    const grossProfit = totalRevenue - totalCost;
+    const profitMargin = totalRevenue > 0 ? ((grossProfit / totalRevenue) * 100).toFixed(1) : '0.0';
+
+    const startDate = new Date(start);
+    const endDate = new Date(end);
+    const daysDiff = Math.max(1, Math.ceil((endDate - startDate) / (1000 * 60 * 60 * 24)));
+
+    // Previous period for growth comparison
+    const prevStart = new Date(startDate);
+    prevStart.setDate(prevStart.getDate() - daysDiff);
+    const prevEnd = new Date(startDate);
+    prevEnd.setDate(prevEnd.getDate() - 1);
+
+    let prevQuery = db('sales as s')
+      .where('s.sale_date', '>=', prevStart.toISOString())
+      .where('s.sale_date', '<=', prevEnd.toISOString())
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      prevQuery = prevQuery.where('s.branch_id', branchFilter);
+    }
+
+    const prevData = await prevQuery
+      .select(db.raw('COALESCE(SUM(s.total_amount), 0) as total_revenue'))
+      .first();
+
+    const prevRevenue = parseFloat(prevData.total_revenue) || 0;
+    const revenueGrowth = prevRevenue > 0
+      ? (((totalRevenue - prevRevenue) / prevRevenue) * 100).toFixed(1)
+      : '0.0';
+
+    res.json(successResponse({
+      totalRevenue,
+      totalCost,
+      grossProfit,
+      profitMargin,
+      avgDailyProfit: grossProfit / daysDiff,
+      avgDailyRevenue: totalRevenue / daysDiff,
+      transactions: parseInt(currentData.transactions) || 0,
+      itemsSold: parseInt(costData.items_sold) || 0,
+      revenueGrowth,
+      profitGrowth: revenueGrowth
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/category-breakdown
+router.get('/category-breakdown', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let query = db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .join('products as p', 'si.product_id', 'p.id')
+      .leftJoin('product_categories as c', 'p.category_id', 'c.id')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed')
+      .where('p.organization_id', req.organizationId);
+
+    if (branchFilter) {
+      query = query.where('s.branch_id', branchFilter);
+    }
+
+    const categories = await query
+      .select(
+        db.raw("COALESCE(c.name, 'Uncategorized') as name"),
+        db.raw('COALESCE(SUM(si.subtotal), 0) as value'),
+        db.raw('COALESCE(SUM(si.quantity), 0) as quantity')
+      )
+      .groupBy('c.name')
+      .orderBy('value', 'desc');
+
+    const totalValue = categories.reduce((sum, cat) => sum + parseFloat(cat.value), 0);
+    const result = categories.map(cat => ({
+      name: cat.name,
+      value: parseFloat(cat.value),
+      quantity: parseInt(cat.quantity),
+      percentage: totalValue > 0 ? ((parseFloat(cat.value) / totalValue) * 100).toFixed(1) : '0.0'
+    }));
+
+    res.json(successResponse(result));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/sales-summary
+router.get('/sales-summary', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let query = db('sales as s')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      query = query.where('s.branch_id', branchFilter);
+    }
+
+    const summary = await query
+      .select(
+        db.raw('COALESCE(SUM(s.total_amount), 0) as totalRevenue'),
+        db.raw('COALESCE(SUM(s.refund_total), 0) as totalRefunds'),
+        db.raw('COALESCE(SUM(s.discount_amount), 0) as totalDiscounts'),
+        db.raw('COALESCE(SUM(s.net_amount), 0) as netRevenue'),
+        db.raw('COUNT(*) as totalTransactions')
+      )
+      .first();
+
+    const totalRevenue = parseFloat(summary.totalRevenue) || 0;
+    const totalTransactions = parseInt(summary.totalTransactions) || 0;
+
+    let paymentQuery = db('sales as s')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      paymentQuery = paymentQuery.where('s.branch_id', branchFilter);
+    }
+
+    const paymentBreakdown = await paymentQuery
+      .select('payment_method')
+      .sum('total_amount as amount')
+      .count('* as count')
+      .groupBy('payment_method');
+
+    const paymentBreakdownObj = {};
+    paymentBreakdown.forEach(p => {
+      paymentBreakdownObj[p.payment_method || 'cash'] = {
+        amount: parseFloat(p.amount) || 0,
+        count: parseInt(p.count) || 0
+      };
+    });
+
+    res.json(successResponse({
+      totalRevenue,
+      totalRefunds: parseFloat(summary.totalRefunds) || 0,
+      totalDiscounts: parseFloat(summary.totalDiscounts) || 0,
+      netRevenue: parseFloat(summary.netRevenue) || 0,
+      totalTransactions,
+      averageTransaction: totalTransactions > 0 ? totalRevenue / totalTransactions : 0,
+      paymentBreakdown: paymentBreakdownObj,
+      dailyTrend: []
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/top-products
+router.get('/top-products', async (req, res, next) => {
+  try {
+    const { period = 'month', limit = 10, branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let query = db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .join('products as p', 'si.product_id', 'p.id')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed')
+      .where('p.organization_id', req.organizationId);
+
+    if (branchFilter) {
+      query = query.where('s.branch_id', branchFilter);
+    }
+
+    const products = await query
+      .select(
+        'p.id',
+        'p.name',
+        'p.generic_name',
+        db.raw('SUM(si.quantity) as quantity_sold'),
+        db.raw('SUM(si.subtotal) as revenue'),
+        db.raw('SUM((si.selling_price - si.cost_price) * si.quantity) as profit')
+      )
+      .groupBy('p.id', 'p.name', 'p.generic_name')
+      .orderBy('quantity_sold', 'desc')
+      .limit(parseInt(limit));
+
+    res.json(successResponse(products));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/low-stock
+router.get('/low-stock', async (req, res, next) => {
+  try {
+    const { threshold = 10, branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    let query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .whereRaw('i.quantity_in_stock <= p.reorder_level');
+
+    if (branchFilter) {
+      query = query.where('i.branch_id', branchFilter);
+    }
+
+    const items = await query
+      .select(
+        'p.id',
+        'p.name',
+        'p.generic_name',
+        'i.batch_number',
+        'i.quantity_in_stock as current_stock',
+        'p.reorder_level',
+        'i.selling_price',
+        'i.cost_price'
+      )
+      .orderBy('i.quantity_in_stock', 'asc');
+
+    res.json(successResponse(items));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/out-of-stock
+router.get('/out-of-stock', async (req, res, next) => {
+  try {
+    const { branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    let query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .where('i.quantity_in_stock', '<=', 0);
+
+    if (branchFilter) {
+      query = query.where('i.branch_id', branchFilter);
+    }
+
+    const items = await query
+      .select('p.id', 'p.name', 'p.generic_name', 'i.batch_number', 'p.reorder_level')
+      .orderBy('p.name');
+
+    res.json(successResponse(items));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/inventory-value
+router.get('/inventory-value', async (req, res, next) => {
+  try {
+    const { branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    let query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .where('i.quantity_in_stock', '>', 0);
+
+    if (branchFilter) {
+      query = query.where('i.branch_id', branchFilter);
+    }
+
+    const summary = await query.clone()
+      .select(
+        db.raw('SUM(i.quantity_in_stock * i.cost_price) as totalCostValue'),
+        db.raw('SUM(i.quantity_in_stock * i.selling_price) as totalRetailValue'),
+        db.raw('COUNT(DISTINCT i.product_id) as totalItems'),
+        db.raw('SUM(i.quantity_in_stock) as totalUnits')
+      )
+      .first();
+
+    const categoryBreakdown = await query.clone()
+      .leftJoin('product_categories as c', 'p.category_id', 'c.id')
+      .select(
+        db.raw("COALESCE(c.name, 'Uncategorized') as category"),
+        db.raw('SUM(i.quantity_in_stock * i.cost_price) as costValue'),
+        db.raw('SUM(i.quantity_in_stock * i.selling_price) as retailValue'),
+        db.raw('SUM(i.quantity_in_stock) as units')
+      )
+      .groupBy('c.name');
+
+    const categoryBreakdownObj = {};
+    categoryBreakdown.forEach(c => {
+      categoryBreakdownObj[c.category] = {
+        costValue: parseFloat(c.costValue) || 0,
+        retailValue: parseFloat(c.retailValue) || 0,
+        units: parseInt(c.units) || 0
+      };
+    });
+
+    const totalCostValue = parseFloat(summary.totalCostValue) || 0;
+    const totalRetailValue = parseFloat(summary.totalRetailValue) || 0;
+
+    res.json(successResponse({
+      totalCostValue,
+      totalRetailValue,
+      potentialProfit: totalRetailValue - totalCostValue,
+      totalItems: parseInt(summary.totalItems) || 0,
+      totalUnits: parseInt(summary.totalUnits) || 0,
+      categoryBreakdown: categoryBreakdownObj
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/sales-by-hour
+router.get('/sales-by-hour', async (req, res, next) => {
+  try {
+    const { period = 'week', branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let query = db('sales as s')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      query = query.where('s.branch_id', branchFilter);
+    }
+
+    const hourlyData = await query
+      .select(
+        db.raw("CAST(strftime('%H', s.sale_date) AS INTEGER) as hour"),
+        db.raw('COUNT(*) as transactions'),
+        db.raw('SUM(s.total_amount) as revenue')
+      )
+      .groupBy(db.raw("strftime('%H', s.sale_date)"))
+      .orderBy('hour');
+
+    const result = Array(24).fill(null).map((_, hour) => {
+      const data = hourlyData.find(d => parseInt(d.hour) === hour);
+      return {
+        hour,
+        label: `${hour.toString().padStart(2, '0')}:00`,
+        transactions: data ? parseInt(data.transactions) : 0,
+        revenue: data ? parseFloat(data.revenue) : 0
+      };
+    });
+
+    res.json(successResponse(result));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/profit-margin
+router.get('/profit-margin', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let query = db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      query = query.where('s.branch_id', branchFilter);
+    }
+
+    const data = await query
+      .select(
+        db.raw('SUM(si.subtotal) as totalRevenue'),
+        db.raw('SUM(si.cost_price * si.quantity) as totalCost')
+      )
+      .first();
+
+    const totalRevenue = parseFloat(data.totalRevenue) || 0;
+    const totalCost = parseFloat(data.totalCost) || 0;
+    const grossProfit = totalRevenue - totalCost;
+    const profitMargin = totalRevenue > 0 ? ((grossProfit / totalRevenue) * 100).toFixed(2) : '0.00';
+
+    res.json(successResponse({
+      totalRevenue,
+      totalCost,
+      grossProfit,
+      profitMargin
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/sales-by-category
+router.get('/sales-by-category', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let query = db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .join('products as p', 'si.product_id', 'p.id')
+      .leftJoin('product_categories as c', 'p.category_id', 'c.id')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed')
+      .where('p.organization_id', req.organizationId);
+
+    if (branchFilter) {
+      query = query.where('s.branch_id', branchFilter);
+    }
+
+    const categories = await query
+      .select(
+        'c.id as category_id',
+        db.raw("COALESCE(c.name, 'Uncategorized') as category_name"),
+        db.raw('SUM(si.quantity) as total_quantity'),
+        db.raw('SUM(si.subtotal) as total_revenue'),
+        db.raw('COUNT(DISTINCT s.id) as transaction_count')
+      )
+      .groupBy('c.id', 'c.name')
+      .orderBy('total_revenue', 'desc');
+
+    const totalRevenue = categories.reduce((sum, c) => sum + parseFloat(c.total_revenue), 0);
+    const totalQuantity = categories.reduce((sum, c) => sum + parseInt(c.total_quantity), 0);
+
+    res.json(successResponse({
+      categories: categories.map(c => ({
+        ...c,
+        total_revenue: parseFloat(c.total_revenue),
+        total_quantity: parseInt(c.total_quantity),
+        transaction_count: parseInt(c.transaction_count),
+        percentage: totalRevenue > 0 ? ((parseFloat(c.total_revenue) / totalRevenue) * 100).toFixed(1) : '0.0'
+      })),
+      totalRevenue,
+      totalQuantity,
+      totalCategories: categories.length
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/batch-stock
+router.get('/batch-stock', async (req, res, next) => {
+  try {
+    const { branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    let query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1);
+
+    if (branchFilter) {
+      query = query.where('i.branch_id', branchFilter);
+    }
+
+    const batches = await query
+      .select(
+        'i.id',
+        'p.name as product_name',
+        'p.generic_name',
+        'i.batch_number',
+        'i.quantity_in_stock',
+        'i.cost_price',
+        'i.selling_price',
+        'i.expiry_date',
+        'i.manufactured_date'
+      )
+      .orderBy('p.name')
+      .orderBy('i.expiry_date');
+
+    const summary = {
+      totalBatches: batches.length,
+      totalUnits: batches.reduce((sum, b) => sum + (b.quantity_in_stock || 0), 0),
+      totalCostValue: batches.reduce((sum, b) => sum + (b.quantity_in_stock * b.cost_price || 0), 0),
+      totalRetailValue: batches.reduce((sum, b) => sum + (b.quantity_in_stock * b.selling_price || 0), 0)
+    };
+
+    res.json(successResponse({ batches, summary }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/expiring
+router.get('/expiring', async (req, res, next) => {
+  try {
+    const { days = 90, branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const daysAhead = parseInt(days) || 90;
+
+    const today = new Date().toISOString().split('T')[0];
+    const futureDate = new Date();
+    futureDate.setDate(futureDate.getDate() + daysAhead);
+    const futureDateStr = futureDate.toISOString().split('T')[0];
+
+    let query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .where('i.quantity_in_stock', '>', 0)
+      .whereNotNull('i.expiry_date');
+
+    if (branchFilter) {
+      query = query.where('i.branch_id', branchFilter);
+    }
+
+    const items = await query
+      .where('i.expiry_date', '<=', futureDateStr)
+      .select(
+        'p.id as product_id',
+        'p.name',
+        'p.generic_name',
+        'i.batch_number',
+        'i.expiry_date',
+        'i.quantity_in_stock',
+        'i.selling_price',
+        'i.cost_price'
+      )
+      .orderBy('i.expiry_date', 'asc');
+
+    const expired = items.filter(item => item.expiry_date < today);
+    const expiringSoon = items.filter(item => item.expiry_date >= today);
+
+    res.json(successResponse({
+      items,
+      expired: expired.length,
+      expiringSoon: expiringSoon.length,
+      totalValue: items.reduce((sum, i) => sum + (i.quantity_in_stock * i.selling_price), 0)
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/fefo-recommendations
+router.get('/fefo-recommendations', async (req, res, next) => {
+  try {
+    const { branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    let query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .where('i.quantity_in_stock', '>', 0)
+      .whereNotNull('i.expiry_date');
+
+    if (branchFilter) {
+      query = query.where('i.branch_id', branchFilter);
+    }
+
+    const products = await query
+      .select(
+        'p.id',
+        'p.name',
+        'p.generic_name',
+        'i.batch_number',
+        'i.expiry_date',
+        'i.quantity_in_stock',
+        'i.selling_price'
+      )
+      .orderBy('i.expiry_date', 'asc');
+
+    const productGroups = {};
+    products.forEach(p => {
+      if (!productGroups[p.id]) {
+        productGroups[p.id] = {
+          id: p.id,
+          name: p.name,
+          generic_name: p.generic_name,
+          batches: []
+        };
+      }
+      productGroups[p.id].batches.push({
+        batch_number: p.batch_number,
+        expiry_date: p.expiry_date,
+        quantity: p.quantity_in_stock,
+        sell_first: true
+      });
+    });
+
+    const recommendations = Object.values(productGroups).filter(p => p.batches.length > 1);
+
+    res.json(successResponse({
+      products: recommendations,
+      summary: {
+        productsWithMultipleBatches: recommendations.length,
+        totalBatches: products.length
+      }
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/sales (original)
 router.get('/sales', async (req, res, next) => {
   try {
-    const { branch_id, date_from, date_to, group_by } = req.query;
+    const { branch_id, date_from, date_to } = req.query;
 
     let query = db('sales as s')
       .leftJoin('users as u', 's.created_by', 'u.id');
@@ -26,7 +869,6 @@ router.get('/sales', async (req, res, next) => {
     if (date_from) query = query.where('s.sale_date', '>=', date_from);
     if (date_to) query = query.where('s.sale_date', '<=', date_to);
 
-    // Summary stats
     const summary = await query.clone()
       .select(
         db.raw('COUNT(*) as total_transactions'),
@@ -37,14 +879,12 @@ router.get('/sales', async (req, res, next) => {
       )
       .first();
 
-    // Sales by payment method
     const byPaymentMethod = await query.clone()
       .select('payment_method')
       .count('* as count')
       .sum('total_amount as total')
       .groupBy('payment_method');
 
-    // Top products
     const topProducts = await db('sale_items as si')
       .join('products as p', 'si.product_id', 'p.id')
       .join('sales as s', 'si.sale_id', 's.id')
@@ -71,7 +911,7 @@ router.get('/sales', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/reports/inventory
+// GET /api/v1/reports/inventory (original)
 router.get('/inventory', async (req, res, next) => {
   try {
     const { branch_id } = req.query;
@@ -87,7 +927,6 @@ router.get('/inventory', async (req, res, next) => {
       query = query.where('i.branch_id', req.branchId);
     }
 
-    // Total stock value
     const stockValue = await query.clone()
       .select(
         db.raw('SUM(quantity_in_stock * cost_price) as total_cost_value'),
@@ -97,14 +936,12 @@ router.get('/inventory', async (req, res, next) => {
       )
       .first();
 
-    // Low stock items
     const lowStock = await query.clone()
       .whereRaw('i.quantity_in_stock <= p.reorder_level')
       .select('p.id', 'p.name', 'i.quantity_in_stock', 'p.reorder_level', 'i.batch_number')
       .orderBy('i.quantity_in_stock', 'asc')
       .limit(20);
 
-    // Out of stock
     const outOfStock = await query.clone()
       .where('i.quantity_in_stock', '<=', 0)
       .select('p.id', 'p.name', 'i.batch_number')
@@ -120,8 +957,8 @@ router.get('/inventory', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/reports/expiry
-router.get('/expiry', async (req, res, next) => {
+// GET /api/v1/reports/expiry (original - keeping for backwards compatibility)
+router.get('/expiry-details', async (req, res, next) => {
   try {
     const { branch_id, days } = req.query;
     const daysAhead = parseInt(days) || 30;
@@ -142,35 +979,23 @@ router.get('/expiry', async (req, res, next) => {
       query = query.where('i.branch_id', req.branchId);
     }
 
-    // Already expired
     const expired = await query.clone()
       .where('i.expiry_date', '<', new Date().toISOString().split('T')[0])
       .select('p.id', 'p.name', 'i.batch_number', 'i.expiry_date', 'i.quantity_in_stock', 'i.selling_price')
       .orderBy('i.expiry_date', 'asc');
 
-    // Expiring soon
     const expiringSoon = await query.clone()
       .where('i.expiry_date', '>=', new Date().toISOString().split('T')[0])
       .where('i.expiry_date', '<=', futureDate.toISOString().split('T')[0])
       .select('p.id', 'p.name', 'i.batch_number', 'i.expiry_date', 'i.quantity_in_stock', 'i.selling_price')
       .orderBy('i.expiry_date', 'asc');
 
-    // Calculate value at risk
     const expiredValue = expired.reduce((sum, item) => sum + (item.quantity_in_stock * item.selling_price), 0);
     const expiringValue = expiringSoon.reduce((sum, item) => sum + (item.quantity_in_stock * item.selling_price), 0);
 
     res.json(successResponse({
-      expired: {
-        items: expired,
-        count: expired.length,
-        value: expiredValue
-      },
-      expiring_soon: {
-        items: expiringSoon,
-        count: expiringSoon.length,
-        value: expiringValue,
-        days_ahead: daysAhead
-      }
+      expired: { items: expired, count: expired.length, value: expiredValue },
+      expiring_soon: { items: expiringSoon, count: expiringSoon.length, value: expiringValue, days_ahead: daysAhead }
     }));
   } catch (error) {
     next(error);

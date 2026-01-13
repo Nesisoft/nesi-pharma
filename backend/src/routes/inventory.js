@@ -129,6 +129,131 @@ router.post('/adjust', requireRole('admin', 'pharmacist'), async (req, res, next
   }
 });
 
+// POST /api/v1/inventory - Create new inventory record (Add Stock)
+router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const {
+      branch_id,
+      product_id,
+      batch_number,
+      expiry_date,
+      quantity,
+      cost_price,
+      selling_price,
+      supplier_id,
+      date_received,
+      invoice_number
+    } = req.body;
+
+    if (!product_id || !batch_number || !quantity) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Product, batch number, and quantity are required'));
+    }
+
+    const targetBranch = branch_id || req.branchId;
+
+    // Verify product belongs to organization
+    const product = await db('products')
+      .where('id', product_id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!product) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Product not found'));
+    }
+
+    // Check if batch already exists
+    const existing = await db('inventory')
+      .where('branch_id', targetBranch)
+      .where('product_id', product_id)
+      .where('batch_number', batch_number)
+      .first();
+
+    if (existing) {
+      // Update existing batch
+      const newQuantity = existing.quantity_in_stock + parseInt(quantity);
+      await db('inventory')
+        .where('id', existing.id)
+        .update({
+          quantity_in_stock: newQuantity,
+          cost_price: cost_price || existing.cost_price,
+          selling_price: selling_price || existing.selling_price,
+          updated_at: now()
+        });
+
+      // Log stock movement
+      await db('stock_movements').insert({
+        id: generateId(),
+        branch_id: targetBranch,
+        product_id,
+        batch_number,
+        movement_type: 'in',
+        quantity: parseInt(quantity),
+        previous_quantity: existing.quantity_in_stock,
+        new_quantity: newQuantity,
+        reference_type: 'purchase',
+        reason: 'Stock received',
+        created_by: req.user.id,
+        created_at: now()
+      });
+
+      const updated = await db('inventory as i')
+        .join('products as p', 'i.product_id', 'p.id')
+        .where('i.id', existing.id)
+        .select('i.*', 'p.name as product_name', 'p.generic_name', 'p.reorder_level')
+        .first();
+
+      return res.json(successResponse(updated, 'Stock updated for existing batch'));
+    }
+
+    // Create new inventory record
+    const inventory = {
+      id: generateId(),
+      branch_id: targetBranch,
+      product_id,
+      batch_number,
+      expiry_date: expiry_date || null,
+      quantity_in_stock: parseInt(quantity),
+      cost_price: parseFloat(cost_price) || 0,
+      selling_price: parseFloat(selling_price) || 0,
+      supplier_id: supplier_id || null,
+      date_received: date_received || now().split('T')[0],
+      invoice_number: invoice_number || null,
+      is_active: 1,
+      created_at: now(),
+      updated_at: now()
+    };
+
+    await db('inventory').insert(inventory);
+
+    // Log stock movement
+    await db('stock_movements').insert({
+      id: generateId(),
+      branch_id: targetBranch,
+      product_id,
+      batch_number,
+      movement_type: 'in',
+      quantity: parseInt(quantity),
+      previous_quantity: 0,
+      new_quantity: parseInt(quantity),
+      reference_type: 'purchase',
+      reason: 'Stock received',
+      created_by: req.user.id,
+      created_at: now()
+    });
+
+    // Return with product details
+    const result = await db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('i.id', inventory.id)
+      .select('i.*', 'p.name as product_name', 'p.generic_name', 'p.reorder_level')
+      .first();
+
+    res.status(201).json(successResponse(result));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/inventory/product/:productId - Get all batches for a product
 router.get('/product/:productId', async (req, res, next) => {
   try {

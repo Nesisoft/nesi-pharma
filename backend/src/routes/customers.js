@@ -125,6 +125,85 @@ router.put('/:id', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/customers/:id/purchases - Get customer purchase history
+router.get('/:id/purchases', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { limit = 50 } = req.query;
+
+    // Verify customer belongs to organization
+    const customer = await db('customers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!customer) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Customer not found'));
+    }
+
+    // Get sales for this customer
+    const sales = await db('sales')
+      .where('customer_id', id)
+      .where('organization_id', req.organizationId)
+      .orderBy('sale_date', 'desc')
+      .limit(parseInt(limit));
+
+    // Get items for each sale
+    const salesWithItems = await Promise.all(
+      sales.map(async (sale) => {
+        const items = await db('sale_items as si')
+          .join('products as p', 'si.product_id', 'p.id')
+          .where('si.sale_id', sale.id)
+          .select('si.*', 'p.name as product_name');
+        return { ...sale, items };
+      })
+    );
+
+    res.json(successResponse(salesWithItems));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/customers/:id/stats - Get customer statistics
+router.get('/:id/stats', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    // Verify customer belongs to organization
+    const customer = await db('customers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!customer) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Customer not found'));
+    }
+
+    // Get sales statistics
+    const stats = await db('sales')
+      .where('customer_id', id)
+      .where('organization_id', req.organizationId)
+      .where('status', 'completed')
+      .select(
+        db.raw('COUNT(*) as total_transactions'),
+        db.raw('COALESCE(SUM(total_amount), 0) as total_spent'),
+        db.raw('COALESCE(AVG(total_amount), 0) as average_transaction'),
+        db.raw('MAX(sale_date) as last_purchase')
+      )
+      .first();
+
+    res.json(successResponse({
+      totalSpent: parseFloat(stats.total_spent) || 0,
+      totalTransactions: parseInt(stats.total_transactions) || 0,
+      averageTransaction: parseFloat(stats.average_transaction) || 0,
+      lastPurchase: stats.last_purchase || null
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // DELETE /api/v1/customers/:id (soft delete)
 router.delete('/:id', async (req, res, next) => {
   try {
