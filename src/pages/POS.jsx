@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Card, Input, Button, Modal, Select, Badge } from '@/components/common';
 import { POSCart, Receipt, HeldCartsDrawer, OpenCashSessionModal } from '@/components/features';
 import { Search, Scan, CreditCard, Banknote, ScanLine, Volume2, VolumeX, Printer, X, CheckCircle, User, Phone, Plus, Trash2, Split, Download } from 'lucide-react';
-import db, { generateId, now } from '@/services/database/db';
+import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { useFeature } from '@/hooks/useFeature';
@@ -119,16 +119,30 @@ export const POS = () => {
     // Find product by alternative barcode
     const findProductByAlternativeBarcode = async (barcode) => {
         try {
-            const altBarcode = await db.product_barcodes
-                .where('barcode')
-                .equals(barcode)
-                .first();
+            // First check if product with this barcode exists in our loaded products
+            const product = products.find(p =>
+                p.barcode === barcode ||
+                p.barcode?.toLowerCase() === barcode.toLowerCase()
+            );
 
-            if (altBarcode) {
-                const product = products.find(p => p.id === altBarcode.product_id);
-                if (product) {
-                    addToCartByBarcode(product);
-                    toast.success(`Scanned: ${product.name}`, {
+            if (product) {
+                addToCartByBarcode(product);
+                toast.success(`Scanned: ${product.name}`, {
+                    icon: '📦',
+                    duration: 2000,
+                });
+                return;
+            }
+
+            // If not found in loaded products, try API search
+            const response = await api.get('/products', { barcode, is_active: 1 });
+            if (response.success && response.data?.length > 0) {
+                const apiProduct = response.data[0];
+                // Try to find in our loaded products by ID
+                const matchedProduct = products.find(p => p.id === apiProduct.id);
+                if (matchedProduct) {
+                    addToCartByBarcode(matchedProduct);
+                    toast.success(`Scanned: ${matchedProduct.name}`, {
                         icon: '📦',
                         duration: 2000,
                     });
@@ -197,12 +211,18 @@ export const POS = () => {
             }
 
             try {
-                // Check if cash session requirement is enabled
-                const setting = await db.system_settings
-                    .where({ organization_id: organizationId, setting_key: 'require_cash_session' })
-                    .first();
+                // Check if cash session requirement is enabled via API
+                let isRequired = false;
+                try {
+                    const response = await api.get('/system-settings/require_cash_session');
+                    if (response.success && response.data) {
+                        isRequired = response.data.setting_value === 'true' || response.data.setting_value === true;
+                    }
+                } catch (e) {
+                    // Setting not found, default to not required
+                    isRequired = false;
+                }
 
-                const isRequired = setting?.setting_value === 'true' || setting?.setting_value === true;
                 setRequireCashSession(isRequired);
 
                 // If required, check for current session
@@ -324,34 +344,22 @@ export const POS = () => {
 
     const loadProducts = async () => {
         try {
-        // Get all products with inventory (filter for non-deleted products)
-        const allProducts = await db.products
-            .filter(product => !product.deleted_at)
-            .toArray();
-        
-        const productsWithStock = [];
-        for (const product of allProducts) {
-            const inventory = await db.inventory
-            .where({ branch_id: branchId, product_id: product.id })
-            .first();
-            
-            if (inventory && inventory.quantity_in_stock > 0) {
-            productsWithStock.push({
-                ...product,
-                stock: inventory.quantity_in_stock,
-                price: inventory.selling_price,
-                cost_price: inventory.cost_price,
-                batch_number: inventory.batch_number,
-                expiry_date: inventory.expiry_date,
-            });
+            // Get all products with inventory from API
+            const response = await api.get('/sales/pos-products');
+
+            if (response.success) {
+                const productsWithStock = response.data || [];
+                setProducts(productsWithStock);
+                setFilteredProducts(productsWithStock.slice(0, 20));
+            } else {
+                setProducts([]);
+                setFilteredProducts([]);
             }
-        }
-        
-        setProducts(productsWithStock);
-        setFilteredProducts(productsWithStock.slice(0, 20));
         } catch (error) {
-        console.error('Error loading products:', error);
-        toast.error('Failed to load products');
+            console.error('Error loading products:', error);
+            toast.error('Failed to load products');
+            setProducts([]);
+            setFilteredProducts([]);
         }
     };
 

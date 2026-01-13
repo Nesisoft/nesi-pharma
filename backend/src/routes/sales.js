@@ -42,6 +42,48 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/sales/pos-products - Get products with stock for POS
+router.get('/pos-products', async (req, res, next) => {
+  try {
+    const targetBranch = req.query.branch_id || req.branchId;
+
+    // Get all products with their inventory data for this branch
+    const productsWithInventory = await db('products as p')
+      .join('inventory as i', function() {
+        this.on('p.id', '=', 'i.product_id')
+          .andOn('i.branch_id', '=', db.raw('?', [targetBranch]))
+          .andOn('i.is_active', '=', db.raw(1))
+          .andOn('i.quantity_in_stock', '>', db.raw(0));
+      })
+      .leftJoin('product_categories as pc', 'p.category_id', 'pc.id')
+      .where('p.organization_id', req.organizationId)
+      .where('p.is_active', 1)
+      .whereNull('p.deleted_at')
+      .select(
+        'p.id',
+        'p.name',
+        'p.generic_name',
+        'p.barcode',
+        'p.dosage_form',
+        'p.strength',
+        'p.unit_of_measure',
+        'p.requires_prescription',
+        'p.category_id',
+        'pc.name as category_name',
+        'i.quantity_in_stock as stock',
+        'i.selling_price as price',
+        'i.cost_price',
+        'i.batch_number',
+        'i.expiry_date'
+      )
+      .orderBy('p.name');
+
+    res.json(successResponse(productsWithInventory));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/sales/:id
 router.get('/:id', async (req, res, next) => {
   try {
