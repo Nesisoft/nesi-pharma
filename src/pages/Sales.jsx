@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Card, Input, Button, Modal, Badge, Table, ExportButton } from '@/components/common';
 import { Receipt } from '@/components/features';
 import { Search, Printer, Eye, Calendar, Filter, Download, RotateCcw, AlertTriangle, CheckCircle, TrendingUp, DollarSign, CreditCard, Activity, Lock } from 'lucide-react';
-import db from '@/services/database/db';
+import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
@@ -45,38 +45,21 @@ export const Sales = () => {
     const loadSales = async () => {
         try {
             setLoading(true);
-            const allSales = await db.sales
-                .where('branch_id')
-                .equals(branchId)
-                .reverse()
-                .sortBy('created_at');
+            const response = await api.get('/sales', { limit: 500 });
 
-            // Filter out fully refunded sales - show completed and partially refunded sales
-            const activeSales = allSales.filter(sale =>
-                sale.status === 'completed' || sale.status === 'partially_refunded'
-            );
+            if (response.success && response.data) {
+                // Filter out fully refunded sales - show completed and partially refunded sales
+                const activeSales = response.data.filter(sale =>
+                    sale.status === 'completed' || sale.status === 'partially_refunded'
+                );
 
-            // Enrich with item count and net amounts
-            const enrichedSales = await Promise.all(
-                activeSales.map(async (sale) => {
-                    const items = await db.sale_items
-                        .where('sale_id')
-                        .equals(sale.id)
-                        .toArray();
-
-                    // Calculate net item count (original - refunded)
-                    const netItemCount = items.reduce((sum, item) =>
-                        sum + item.quantity - (item.quantity_refunded || 0), 0
-                    );
-
-                    return {
-                        ...sale,
-                        itemCount: items.length,
-                        netItemCount: netItemCount,
-                        // Use stored net_amount if available, otherwise fall back to total
-                        displayAmount: sale.net_amount ?? sale.total_amount,
-                        hasRefunds: (sale.refund_total || 0) > 0,
-                    };
+                // Enrich with calculated fields
+                const enrichedSales = activeSales.map(sale => ({
+                    ...sale,
+                    itemCount: sale.item_count || 0,
+                    netItemCount: sale.net_item_count || sale.item_count || 0,
+                    displayAmount: sale.net_amount ?? sale.total_amount,
+                    hasRefunds: (sale.refund_total || 0) > 0,
                 })
             );
 

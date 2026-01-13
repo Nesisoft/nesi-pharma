@@ -15,7 +15,7 @@ import {
   Trash2,
   Package,
 } from 'lucide-react';
-import db from '@/services/database/db';
+import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import {
   getPrescriptions,
@@ -109,27 +109,18 @@ export const Prescriptions = () => {
 
   const loadProducts = async () => {
     try {
-      const allProducts = await db.products
-        .filter(p => !p.deleted_at && p.requires_prescription === 1)
-        .toArray();
-
-      // Get products with stock
-      const productsWithStock = [];
-      for (const product of allProducts) {
-        const inventory = await db.inventory
-          .where({ branch_id: branchId, product_id: product.id })
-          .first();
-        if (inventory && inventory.quantity_in_stock > 0) {
-          productsWithStock.push({
-            ...product,
-            stock: inventory.quantity_in_stock,
-            price: inventory.selling_price,
-          });
-        }
+      // Get prescription products with stock via POS products endpoint
+      const response = await api.get('/sales/pos-products');
+      if (response.success && response.data) {
+        // Filter to only prescription products
+        const prescriptionProducts = response.data.filter(p => p.requires_prescription === 1);
+        setProducts(prescriptionProducts);
+      } else {
+        setProducts([]);
       }
-      setProducts(productsWithStock);
     } catch (error) {
       console.error('Error loading products:', error);
+      setProducts([]);
     }
   };
 

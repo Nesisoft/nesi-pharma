@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
 import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X, Clock, Play, Pause, History, Lock, ChevronDown, ChevronRight, Package, Users, FileText, Barcode, ClipboardList, ShoppingCart, DollarSign, TrendingUp, PieChart, BarChart3, Calendar, Truck, Receipt, Layers } from 'lucide-react';
-import db, { generateId, now } from '@/services/database/db';
+import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig } from '@/config/features';
@@ -133,9 +133,10 @@ export const Settings = () => {
     if (!organizationId) return;
 
     try {
-      // Load pharmacy info
-      const org = await db.organizations.get(organizationId);
-      if (org) {
+      // Load pharmacy info from API
+      const orgResponse = await api.get('/organizations/current');
+      if (orgResponse.success && orgResponse.data) {
+        const org = orgResponse.data;
         setPharmacyData({
           name: org.name || '',
           address: org.address || '',
@@ -146,17 +147,15 @@ export const Settings = () => {
         setCurrentTier(org.subscription_tier || 'basic');
       }
 
-      // Load system settings
-      const settings = await db.system_settings
-        .where('organization_id')
-        .equals(organizationId)
-        .toArray();
-
-      const settingsObj = {};
-      settings.forEach(s => {
-        settingsObj[s.setting_key] = s.setting_value;
-      });
-      setSystemSettings(prev => ({ ...prev, ...settingsObj }));
+      // Load system settings from API
+      const settingsResponse = await api.get('/system-settings');
+      if (settingsResponse.success && settingsResponse.data) {
+        const settingsObj = {};
+        settingsResponse.data.forEach(s => {
+          settingsObj[s.setting_key] = s.setting_value;
+        });
+        setSystemSettings(prev => ({ ...prev, ...settingsObj }));
+      }
 
       // Load feature config
       const featureConfig = await getFeatureConfig(organizationId);
@@ -182,10 +181,7 @@ export const Settings = () => {
   const savePharmacySettings = async () => {
     setLoading(true);
     try {
-      await db.organizations.update(organizationId, {
-        ...pharmacyData,
-        updated_at: now(),
-      });
+      await api.put('/organizations/current', pharmacyData);
       toast.success('Pharmacy settings saved successfully');
     } catch (error) {
       console.error('Error saving pharmacy settings:', error);
@@ -198,28 +194,13 @@ export const Settings = () => {
   const saveSystemSettings = async () => {
     setLoading(true);
     try {
+      // Save all settings via API
       for (const [key, value] of Object.entries(systemSettings)) {
-        const existing = await db.system_settings
-          .where({ organization_id: organizationId, setting_key: key })
-          .first();
-
-        if (existing) {
-          await db.system_settings.update(existing.id, {
-            setting_value: typeof value === 'boolean' ? String(value) : value,
-            updated_at: now(),
-          });
-        } else {
-          // Create new setting if it doesn't exist
-          await db.system_settings.add({
-            id: generateId(),
-            organization_id: organizationId,
-            setting_key: key,
-            setting_value: typeof value === 'boolean' ? String(value) : value,
-            setting_type: typeof value === 'boolean' ? 'boolean' : 'string',
-            created_at: now(),
-            updated_at: now(),
-          });
-        }
+        await api.post('/system-settings', {
+          setting_key: key,
+          setting_value: typeof value === 'boolean' ? String(value) : value,
+          setting_type: typeof value === 'boolean' ? 'boolean' : 'string',
+        });
       }
       toast.success('System settings saved successfully');
     } catch (error) {

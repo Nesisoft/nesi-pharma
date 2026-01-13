@@ -14,7 +14,7 @@ import {
   Trash2,
   ClipboardList
 } from 'lucide-react';
-import db, { generateId, now } from '@/services/database/db';
+import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import {
@@ -119,12 +119,10 @@ export const GoodsReceiving = () => {
 
   const loadSuppliers = async () => {
     try {
-      const sups = await db.suppliers
-        .where('organization_id')
-        .equals(organizationId)
-        .filter(s => s.is_active !== 0)
-        .toArray();
-      setSuppliers(sups);
+      const response = await api.get('/suppliers', { is_active: 1, limit: 1000 });
+      if (response.success) {
+        setSuppliers(response.data || []);
+      }
     } catch (error) {
       console.error('Error loading suppliers:', error);
     }
@@ -132,12 +130,10 @@ export const GoodsReceiving = () => {
 
   const loadProducts = async () => {
     try {
-      const prods = await db.products
-        .where('organization_id')
-        .equals(organizationId)
-        .filter(p => !p.deleted_at)
-        .toArray();
-      setProducts(prods);
+      const response = await api.get('/products', { is_active: 1, limit: 1000 });
+      if (response.success) {
+        setProducts(response.data || []);
+      }
     } catch (error) {
       console.error('Error loading products:', error);
     }
