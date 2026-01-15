@@ -170,7 +170,8 @@ router.post("/", async (req, res, next) => {
 			"sales",
 			"sale_number",
 			"SL",
-			req.organizationId
+			targetBranch,
+			"branch_id"
 		);
 
 		const sale = {

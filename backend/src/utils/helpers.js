@@ -62,16 +62,25 @@ export function parsePagination(query) {
 /**
  * Generate a reference number with prefix
  * Format: PREFIX-YYYY-NNNN
+ * @param {object} db - Knex database instance
+ * @param {string} table - Table name
+ * @param {string} column - Column name for the reference number
+ * @param {string} prefix - Prefix for the reference number (e.g., 'SL', 'PO')
+ * @param {string} scopeId - The ID value for scoping (organization_id or branch_id)
+ * @param {string} scopeColumn - The column to use for scoping (defaults to 'organization_id', can be 'branch_id')
  */
-export async function generateReferenceNumber(db, table, column, prefix, organizationId) {
+export async function generateReferenceNumber(db, table, column, prefix, scopeId, scopeColumn = 'organization_id') {
   const year = new Date().getFullYear();
   const pattern = `${prefix}-${year}-%`;
 
-  const lastRecord = await db(table)
-    .where('organization_id', organizationId)
-    .where(column, 'like', pattern)
-    .orderBy(column, 'desc')
-    .first();
+  let query = db(table).where(column, 'like', pattern);
+
+  // Only add scope filter if scopeId is provided and the column exists
+  if (scopeId && scopeColumn) {
+    query = query.where(scopeColumn, scopeId);
+  }
+
+  const lastRecord = await query.orderBy(column, 'desc').first();
 
   let nextNumber = 1;
   if (lastRecord && lastRecord[column]) {

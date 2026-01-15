@@ -84,7 +84,7 @@ router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res,
       return res.status(400).json(errorResponse('INVALID_STATUS', 'Sale has already been fully refunded'));
     }
 
-    const returnNumber = await generateReferenceNumber(db, 'returns', 'return_number', 'RET', req.organizationId);
+    const returnNumber = await generateReferenceNumber(db, 'returns', 'return_number', 'RET', sale.branch_id, 'branch_id');
 
     let totalRefund = 0;
     for (const item of items) {

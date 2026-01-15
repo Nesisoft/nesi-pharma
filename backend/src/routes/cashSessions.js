@@ -93,12 +93,13 @@ router.post('/open', async (req, res, next) => {
       return res.status(400).json(errorResponse('SESSION_EXISTS', 'You already have an open cash session'));
     }
 
-    const sessionNumber = await generateReferenceNumber(db, 'cash_sessions', 'session_number', 'CS', req.organizationId);
+    const targetBranch = branch_id || req.branchId;
+    const sessionNumber = await generateReferenceNumber(db, 'cash_sessions', 'session_number', 'CS', targetBranch, 'branch_id');
 
     const session = {
       id: generateId(),
       session_number: sessionNumber,
-      branch_id: branch_id || req.branchId,
+      branch_id: targetBranch,
       user_id: req.user.id,
       opening_balance,
       status: 'open',
