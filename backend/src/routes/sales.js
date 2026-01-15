@@ -104,6 +104,48 @@ router.get("/pos-products", async (req, res, next) => {
 	}
 });
 
+// GET /api/v1/sales/:id/receipt - Get sale data formatted for receipt
+router.get("/:id/receipt", async (req, res, next) => {
+	try {
+		const sale = await db("sales as s")
+			.leftJoin("customers as c", "s.customer_id", "c.id")
+			.leftJoin("users as u", "s.created_by", "u.id")
+			.leftJoin("branches as b", "s.branch_id", "b.id")
+			.where("s.id", req.params.id)
+			.select(
+				"s.*",
+				"c.full_name as customer_name",
+				"c.phone as customer_phone",
+				"u.full_name as cashier_name",
+				"b.name as branch_name"
+			)
+			.first();
+
+		if (!sale) {
+			return res.status(404).json(errorResponse("NOT_FOUND", "Sale not found"));
+		}
+
+		// Get items with product details
+		const items = await db("sale_items as si")
+			.join("products as p", "si.product_id", "p.id")
+			.where("si.sale_id", sale.id)
+			.select(
+				"si.*",
+				"p.name as product_name",
+				"p.generic_name",
+				"p.dosage_form",
+				"p.strength"
+			);
+
+		// Get payments
+		const payments = await db("sale_payments").where("sale_id", sale.id);
+
+		res.json(successResponse({ ...sale, items, payments }));
+	} catch (error) {
+		next(error);
+	}
+});
+
 // GET /api/v1/sales/:id
 router.get("/:id", async (req, res, next) => {
 	try {
