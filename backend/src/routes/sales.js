@@ -60,23 +60,24 @@ router.get("/", async (req, res, next) => {
 
 // GET /api/v1/sales/pos-products - Get products with stock for POS
 router.get("/pos-products", async (req, res, next) => {
-	// log the requested query parameters
-	console.log("Query Parameters:", req.query);
-
 	try {
 		const targetBranch = req.query.branch_id || req.branchId;
 
+		if (!targetBranch) {
+			return res
+				.status(400)
+				.json(errorResponse("VALIDATION_ERROR", "Branch ID is required"));
+		}
+
 		// Get all products with their inventory data for this branch
 		const productsWithInventory = await db("products as p")
-			.join("inventory as i", function () {
-				this.on("p.id", "=", "i.product_id")
-					.andOn("i.branch_id", "=", db.raw("?", [targetBranch]))
-					.andOn("i.is_active", "=", db.raw(1))
-					.andOn("i.quantity_in_stock", ">", db.raw(0));
-			})
+			.join("inventory as i", "p.id", "i.product_id")
 			.leftJoin("product_categories as pc", "p.category_id", "pc.id")
 			.where("p.organization_id", req.organizationId)
 			.where("p.is_active", 1)
+			.where("i.branch_id", targetBranch)
+			.where("i.is_active", 1)
+			.where("i.quantity_in_stock", ">", 0)
 			.whereNull("p.deleted_at")
 			.select(
 				"p.id",
