@@ -40,6 +40,65 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// POST /api/v1/held-carts - Create a new held cart
+router.post('/', async (req, res, next) => {
+  try {
+    const { label, phone, items, branch_id, item_count, subtotal: providedSubtotal } = req.body;
+
+    if (!items || items.length === 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Items are required'));
+    }
+
+    // Calculate totals from items if not provided
+    const itemCount = item_count || items.reduce((sum, item) => sum + (item.quantity || 0), 0);
+    const subtotal = providedSubtotal || items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.price || item.unit_price || 0)), 0);
+
+    // Generate default label if not provided
+    const cartLabel = label || `Cart ${new Date().toLocaleTimeString()}`;
+
+    const cart = {
+      id: generateId(),
+      branch_id: branch_id || req.branchId,
+      created_by: req.user.id,
+      label: cartLabel,
+      phone: phone || null,
+      items: JSON.stringify(items),
+      item_count: itemCount,
+      subtotal,
+      created_at: now()
+    };
+
+    await db('held_carts').insert(cart);
+
+    cart.items = items;
+
+    res.status(201).json(successResponse(cart));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/held-carts/cleanup - Clean up old held carts (older than 24 hours)
+// Must be defined before /:id routes to avoid matching 'cleanup' as an id
+router.post('/cleanup', async (req, res, next) => {
+  try {
+    const cutoffDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    let query = db('held_carts').where('created_at', '<', cutoffDate);
+
+    // Restrict to branch if not admin
+    if (req.branchId && req.user.role !== 'admin') {
+      query = query.where('branch_id', req.branchId);
+    }
+
+    const deleted = await query.delete();
+
+    res.json(successResponse({ deleted, message: `Cleaned up ${deleted} expired carts` }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/held-carts/:id
 router.get('/:id', async (req, res, next) => {
   try {
@@ -56,40 +115,6 @@ router.get('/:id', async (req, res, next) => {
     cart.items = typeof cart.items === 'string' ? JSON.parse(cart.items) : cart.items;
 
     res.json(successResponse(cart));
-  } catch (error) {
-    next(error);
-  }
-});
-
-// POST /api/v1/held-carts
-router.post('/', async (req, res, next) => {
-  try {
-    const { label, phone, items, branch_id } = req.body;
-
-    if (!label || !items || items.length === 0) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Label and items are required'));
-    }
-
-    const itemCount = items.reduce((sum, item) => sum + (item.quantity || 0), 0);
-    const subtotal = items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.unit_price || 0)), 0);
-
-    const cart = {
-      id: generateId(),
-      branch_id: branch_id || req.branchId,
-      created_by: req.user.id,
-      label,
-      phone: phone || null,
-      items: JSON.stringify(items),
-      item_count: itemCount,
-      subtotal,
-      created_at: now()
-    };
-
-    await db('held_carts').insert(cart);
-
-    cart.items = items;
-
-    res.status(201).json(successResponse(cart));
   } catch (error) {
     next(error);
   }
@@ -113,7 +138,7 @@ router.put('/:id', async (req, res, next) => {
     if (items) {
       updates.items = JSON.stringify(items);
       updates.item_count = items.reduce((sum, item) => sum + (item.quantity || 0), 0);
-      updates.subtotal = items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.unit_price || 0)), 0);
+      updates.subtotal = items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.price || item.unit_price || 0)), 0);
     }
 
     await db('held_carts').where('id', id).update(updates);
