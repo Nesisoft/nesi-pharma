@@ -55,16 +55,17 @@ export const Sales = () => {
 
                 // Enrich with calculated fields
                 const enrichedSales = activeSales.map(sale => ({
-                    ...sale,
-                    itemCount: sale.item_count || 0,
-                    netItemCount: sale.net_item_count || sale.item_count || 0,
-                    displayAmount: sale.net_amount ?? sale.total_amount,
-                    hasRefunds: (sale.refund_total || 0) > 0,
-                })
-            );
+                        ...sale,
+                        itemCount: sale.item_count || 0,
+                        netItemCount: sale.net_item_count || sale.item_count || 0,
+                        displayAmount: sale.net_amount ?? sale.total_amount,
+                        hasRefunds: (sale.refund_total || 0) > 0,
+                    })
+                );
 
-            setSales(enrichedSales);
-            setFilteredSales(enrichedSales);
+                setSales(enrichedSales);
+                setFilteredSales(enrichedSales);
+            }
         } catch (error) {
             console.error('Error loading sales:', error);
             toast.error('Failed to load sales');
