@@ -425,7 +425,7 @@ router.get('/top-products', async (req, res, next) => {
       query = query.where('s.branch_id', branchFilter);
     }
 
-    const products = await query
+    const rawProducts = await query
       .select(
         'p.id',
         'p.name',
@@ -437,6 +437,15 @@ router.get('/top-products', async (req, res, next) => {
       .groupBy('p.id', 'p.name', 'p.generic_name')
       .orderBy('quantity_sold', 'desc')
       .limit(parseInt(limit));
+
+    const products = rawProducts.map(p => ({
+      productId: p.id,
+      name: p.name,
+      genericName: p.generic_name,
+      quantity: parseInt(p.quantity_sold) || 0,
+      revenue: parseFloat(p.revenue) || 0,
+      profit: parseFloat(p.profit) || 0
+    }));
 
     res.json(successResponse(products));
   } catch (error) {
@@ -460,18 +469,29 @@ router.get('/low-stock', async (req, res, next) => {
       query = query.where('i.branch_id', branchFilter);
     }
 
-    const items = await query
+    const rawItems = await query
       .select(
         'p.id',
         'p.name',
         'p.generic_name',
         'i.batch_number',
-        'i.quantity_in_stock as current_stock',
+        'i.quantity_in_stock',
         'p.reorder_level',
         'i.selling_price',
         'i.cost_price'
       )
       .orderBy('i.quantity_in_stock', 'asc');
+
+    const items = rawItems.map(item => ({
+      id: item.id,
+      name: item.name,
+      genericName: item.generic_name,
+      batchNumber: item.batch_number,
+      currentStock: item.quantity_in_stock || 0,
+      reorderLevel: item.reorder_level || 0,
+      sellingPrice: parseFloat(item.selling_price) || 0,
+      costPrice: parseFloat(item.cost_price) || 0
+    }));
 
     res.json(successResponse(items));
   } catch (error) {
@@ -495,9 +515,17 @@ router.get('/out-of-stock', async (req, res, next) => {
       query = query.where('i.branch_id', branchFilter);
     }
 
-    const items = await query
+    const rawItems = await query
       .select('p.id', 'p.name', 'p.generic_name', 'i.batch_number', 'p.reorder_level')
       .orderBy('p.name');
+
+    const items = rawItems.map(item => ({
+      id: item.id,
+      name: item.name,
+      genericName: item.generic_name,
+      batchNumber: item.batch_number,
+      reorderLevel: item.reorder_level || 0
+    }));
 
     res.json(successResponse(items));
   } catch (error) {
@@ -677,17 +705,53 @@ router.get('/sales-by-category', async (req, res, next) => {
       .groupBy('c.id', 'c.name')
       .orderBy('total_revenue', 'desc');
 
-    const totalRevenue = categories.reduce((sum, c) => sum + parseFloat(c.total_revenue), 0);
-    const totalQuantity = categories.reduce((sum, c) => sum + parseInt(c.total_quantity), 0);
+    const totalRevenue = categories.reduce((sum, c) => sum + parseFloat(c.total_revenue || 0), 0);
+    const totalQuantity = categories.reduce((sum, c) => sum + parseInt(c.total_quantity || 0), 0);
+
+    // Calculate cost for each category to get profit
+    const categoryData = await Promise.all(categories.map(async (cat) => {
+      // Get cost data for this category
+      let costQuery = db('sale_items as si')
+        .join('sales as s', 'si.sale_id', 's.id')
+        .join('products as p', 'si.product_id', 'p.id')
+        .leftJoin('product_categories as c', 'p.category_id', 'c.id')
+        .where('s.sale_date', '>=', start)
+        .where('s.sale_date', '<=', end)
+        .where('s.status', 'completed')
+        .where('p.organization_id', req.organizationId);
+
+      if (cat.category_id) {
+        costQuery = costQuery.where('c.id', cat.category_id);
+      } else {
+        costQuery = costQuery.whereNull('c.id');
+      }
+
+      if (branchFilter) {
+        costQuery = costQuery.where('s.branch_id', branchFilter);
+      }
+
+      const costData = await costQuery
+        .select(db.raw('COALESCE(SUM(si.cost_price * si.quantity), 0) as total_cost'))
+        .first();
+
+      const revenue = parseFloat(cat.total_revenue) || 0;
+      const cost = parseFloat(costData?.total_cost) || 0;
+      const profit = revenue - cost;
+      const profitMargin = revenue > 0 ? ((profit / revenue) * 100).toFixed(1) : '0.0';
+      const revenuePercentage = totalRevenue > 0 ? ((revenue / totalRevenue) * 100).toFixed(1) : '0.0';
+
+      return {
+        category: cat.category_name,
+        quantity: parseInt(cat.total_quantity) || 0,
+        revenue: revenue,
+        profit: profit,
+        profitMargin: profitMargin,
+        revenuePercentage: revenuePercentage
+      };
+    }));
 
     res.json(successResponse({
-      categories: categories.map(c => ({
-        ...c,
-        total_revenue: parseFloat(c.total_revenue),
-        total_quantity: parseInt(c.total_quantity),
-        transaction_count: parseInt(c.transaction_count),
-        percentage: totalRevenue > 0 ? ((parseFloat(c.total_revenue) / totalRevenue) * 100).toFixed(1) : '0.0'
-      })),
+      categories: categoryData,
       totalRevenue,
       totalQuantity,
       totalCategories: categories.length
@@ -713,10 +777,12 @@ router.get('/batch-stock', async (req, res, next) => {
     }
 
     const batches = await query
+      .leftJoin('product_categories as c', 'p.category_id', 'c.id')
       .select(
         'i.id',
         'p.name as product_name',
         'p.generic_name',
+        'c.name as category',
         'i.batch_number',
         'i.quantity_in_stock',
         'i.cost_price',
@@ -727,14 +793,53 @@ router.get('/batch-stock', async (req, res, next) => {
       .orderBy('p.name')
       .orderBy('i.expiry_date');
 
+    const today = new Date();
+    const formattedBatches = batches.map(b => {
+      let expiryStatus = 'good';
+      let daysUntilExpiry = null;
+
+      if (b.expiry_date) {
+        const expiryDate = new Date(b.expiry_date);
+        daysUntilExpiry = Math.ceil((expiryDate - today) / (1000 * 60 * 60 * 24));
+
+        if (daysUntilExpiry < 0) {
+          expiryStatus = 'expired';
+        } else if (daysUntilExpiry <= 30) {
+          expiryStatus = 'critical';
+        } else if (daysUntilExpiry <= 90) {
+          expiryStatus = 'warning';
+        }
+      }
+
+      return {
+        id: b.id,
+        productName: b.product_name,
+        genericName: b.generic_name,
+        category: b.category || 'Uncategorized',
+        batchNumber: b.batch_number,
+        quantity: b.quantity_in_stock || 0,
+        costPrice: parseFloat(b.cost_price) || 0,
+        sellingPrice: parseFloat(b.selling_price) || 0,
+        expiryDate: b.expiry_date,
+        expiryStatus,
+        daysUntilExpiry
+      };
+    });
+
+    const expiredBatches = formattedBatches.filter(b => b.expiryStatus === 'expired').length;
+    const criticalBatches = formattedBatches.filter(b => b.expiryStatus === 'critical').length;
+
     const summary = {
-      totalBatches: batches.length,
-      totalUnits: batches.reduce((sum, b) => sum + (b.quantity_in_stock || 0), 0),
-      totalCostValue: batches.reduce((sum, b) => sum + (b.quantity_in_stock * b.cost_price || 0), 0),
-      totalRetailValue: batches.reduce((sum, b) => sum + (b.quantity_in_stock * b.selling_price || 0), 0)
+      totalBatches: formattedBatches.length,
+      totalProducts: new Set(batches.map(b => b.product_name)).size,
+      totalUnits: formattedBatches.reduce((sum, b) => sum + (b.quantity || 0), 0),
+      totalCostValue: formattedBatches.reduce((sum, b) => sum + (b.quantity * b.costPrice || 0), 0),
+      totalRetailValue: formattedBatches.reduce((sum, b) => sum + (b.quantity * b.sellingPrice || 0), 0),
+      expiredBatches,
+      criticalBatches
     };
 
-    res.json(successResponse({ batches, summary }));
+    res.json(successResponse({ batches: formattedBatches, summary }));
   } catch (error) {
     next(error);
   }
@@ -763,7 +868,7 @@ router.get('/expiring', async (req, res, next) => {
       query = query.where('i.branch_id', branchFilter);
     }
 
-    const items = await query
+    const rawItems = await query
       .where('i.expiry_date', '<=', futureDateStr)
       .select(
         'p.id as product_id',
@@ -777,15 +882,31 @@ router.get('/expiring', async (req, res, next) => {
       )
       .orderBy('i.expiry_date', 'asc');
 
-    const expired = items.filter(item => item.expiry_date < today);
-    const expiringSoon = items.filter(item => item.expiry_date >= today);
+    const todayDate = new Date(today);
+    const items = rawItems.map(item => {
+      const expiryDate = new Date(item.expiry_date);
+      const daysUntilExpiry = Math.ceil((expiryDate - todayDate) / (1000 * 60 * 60 * 24));
+      const isExpired = daysUntilExpiry < 0;
 
-    res.json(successResponse({
-      items,
-      expired: expired.length,
-      expiringSoon: expiringSoon.length,
-      totalValue: items.reduce((sum, i) => sum + (i.quantity_in_stock * i.selling_price), 0)
-    }));
+      return {
+        id: item.product_id,
+        name: item.name,
+        genericName: item.generic_name,
+        batchNumber: item.batch_number,
+        expiryDate: item.expiry_date,
+        currentStock: item.quantity_in_stock || 0,
+        sellingPrice: parseFloat(item.selling_price) || 0,
+        costPrice: parseFloat(item.cost_price) || 0,
+        daysUntilExpiry,
+        isExpired
+      };
+    });
+
+    const expired = items.filter(item => item.isExpired);
+    const expiringSoon = items.filter(item => !item.isExpired);
+
+    // Return items as a flat array (that's what the frontend expects)
+    res.json(successResponse(items));
   } catch (error) {
     next(error);
   }
@@ -1052,19 +1173,71 @@ router.get('/dead-stock', async (req, res, next) => {
     const soldProductSet = new Set(soldProducts);
 
     // Filter out items that have been sold
-    const deadStock = inventory.filter(item => !soldProductSet.has(item.product_id));
+    const deadStockItems = inventory.filter(item => !soldProductSet.has(item.product_id));
 
-    const totalValue = deadStock.reduce((sum, item) => sum + (item.quantity_in_stock * item.cost_price), 0);
-    const totalRetailValue = deadStock.reduce((sum, item) => sum + (item.quantity_in_stock * item.selling_price), 0);
+    // Get last sale date for each product
+    const lastSaleDates = await db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .where('s.status', 'completed')
+      .whereIn('si.product_id', deadStockItems.map(i => i.product_id))
+      .select('si.product_id')
+      .max('s.sale_date as last_sale_date')
+      .groupBy('si.product_id');
+
+    const lastSaleDateMap = {};
+    lastSaleDates.forEach(ls => {
+      lastSaleDateMap[ls.product_id] = ls.last_sale_date;
+    });
+
+    // Group by product
+    const productGroups = {};
+    deadStockItems.forEach(item => {
+      if (!productGroups[item.product_id]) {
+        const lastSaleDate = lastSaleDateMap[item.product_id] || null;
+        const daysSinceLastSale = lastSaleDate
+          ? Math.ceil((new Date() - new Date(lastSaleDate)) / (1000 * 60 * 60 * 24))
+          : null;
+
+        productGroups[item.product_id] = {
+          productId: item.product_id,
+          productName: item.product_name,
+          genericName: item.generic_name || '',
+          category: 'Uncategorized', // Will need to add category join
+          batches: [],
+          totalQuantity: 0,
+          totalCostValue: 0,
+          totalRetailValue: 0,
+          lastSaleDate,
+          daysSinceLastSale
+        };
+      }
+
+      productGroups[item.product_id].batches.push({
+        batchNumber: item.batch_number,
+        quantity: item.quantity_in_stock || 0,
+        costPrice: parseFloat(item.cost_price) || 0,
+        sellingPrice: parseFloat(item.selling_price) || 0,
+        expiryDate: item.expiry_date
+      });
+
+      productGroups[item.product_id].totalQuantity += (item.quantity_in_stock || 0);
+      productGroups[item.product_id].totalCostValue += ((item.quantity_in_stock || 0) * (parseFloat(item.cost_price) || 0));
+      productGroups[item.product_id].totalRetailValue += ((item.quantity_in_stock || 0) * (parseFloat(item.selling_price) || 0));
+    });
+
+    const products = Object.values(productGroups);
+    const totalCostValue = products.reduce((sum, p) => sum + p.totalCostValue, 0);
+    const totalRetailValue = products.reduce((sum, p) => sum + p.totalRetailValue, 0);
+    const totalUnits = products.reduce((sum, p) => sum + p.totalQuantity, 0);
 
     res.json(successResponse({
-      items: deadStock,
+      products,
       summary: {
-        totalItems: deadStock.length,
-        totalUnits: deadStock.reduce((sum, item) => sum + item.quantity_in_stock, 0),
-        totalCostValue: totalValue,
-        totalRetailValue: totalRetailValue,
-        periodDays: parseInt(days)
+        totalProducts: products.length,
+        totalUnits,
+        totalCostValue,
+        totalRetailValue,
+        thresholdDays: parseInt(days)
       }
     }));
   } catch (error) {
@@ -1078,19 +1251,28 @@ router.get('/period-comparison', async (req, res, next) => {
     const { period1 = 'week', period2 = 'month', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
 
+    const periodLabels = {
+      'today': 'Today',
+      'yesterday': 'Yesterday',
+      'week': 'Last 7 Days',
+      'month': 'Last 30 Days',
+      'quarter': 'Last 90 Days',
+      'year': 'Last Year'
+    };
+
     const getPeriodStats = async (period) => {
       const { start, end } = getDateRange(period);
 
-      let query = db('sales')
+      let salesQuery = db('sales')
         .where('sale_date', '>=', start)
         .where('sale_date', '<=', end)
         .where('status', 'completed');
 
       if (branchFilter) {
-        query = query.where('branch_id', branchFilter);
+        salesQuery = salesQuery.where('branch_id', branchFilter);
       }
 
-      const stats = await query
+      const salesStats = await salesQuery
         .select(
           db.raw('COUNT(*) as total_transactions'),
           db.raw('COALESCE(SUM(total_amount), 0) as gross_sales'),
@@ -1100,16 +1282,41 @@ router.get('/period-comparison', async (req, res, next) => {
         )
         .first();
 
+      // Get cost and items sold
+      let costQuery = db('sale_items as si')
+        .join('sales as s', 'si.sale_id', 's.id')
+        .where('s.sale_date', '>=', start)
+        .where('s.sale_date', '<=', end)
+        .where('s.status', 'completed');
+
+      if (branchFilter) {
+        costQuery = costQuery.where('s.branch_id', branchFilter);
+      }
+
+      const costStats = await costQuery
+        .select(
+          db.raw('COALESCE(SUM(si.cost_price * si.quantity), 0) as total_cost'),
+          db.raw('COALESCE(SUM(si.quantity), 0) as items_sold')
+        )
+        .first();
+
+      const revenue = parseFloat(salesStats.gross_sales) || 0;
+      const cost = parseFloat(costStats?.total_cost) || 0;
+      const profit = revenue - cost;
+      const transactions = parseInt(salesStats.total_transactions) || 0;
+      const itemsSold = parseInt(costStats?.items_sold) || 0;
+      const profitMargin = revenue > 0 ? ((profit / revenue) * 100).toFixed(1) : '0.0';
+      const avgTransaction = transactions > 0 ? revenue / transactions : 0;
+
       return {
-        period,
-        start,
-        end,
-        ...stats,
-        total_transactions: parseInt(stats.total_transactions) || 0,
-        gross_sales: parseFloat(stats.gross_sales) || 0,
-        total_discounts: parseFloat(stats.total_discounts) || 0,
-        total_refunds: parseFloat(stats.total_refunds) || 0,
-        net_sales: parseFloat(stats.net_sales) || 0
+        label: periodLabels[period] || period,
+        revenue,
+        transactions,
+        itemsSold,
+        cost,
+        profit,
+        profitMargin,
+        avgTransaction
       };
     };
 
@@ -1128,11 +1335,11 @@ router.get('/period-comparison', async (req, res, next) => {
       period1: stats1,
       period2: stats2,
       changes: {
-        transactions: calculateChange(stats1.total_transactions, stats2.total_transactions),
-        gross_sales: calculateChange(stats1.gross_sales, stats2.gross_sales),
-        net_sales: calculateChange(stats1.net_sales, stats2.net_sales),
-        discounts: calculateChange(stats1.total_discounts, stats2.total_discounts),
-        refunds: calculateChange(stats1.total_refunds, stats2.total_refunds)
+        revenue: calculateChange(stats1.revenue, stats2.revenue).toFixed(1),
+        transactions: calculateChange(stats1.transactions, stats2.transactions).toFixed(1),
+        itemsSold: calculateChange(stats1.itemsSold, stats2.itemsSold).toFixed(1),
+        profit: calculateChange(stats1.profit, stats2.profit).toFixed(1),
+        avgTransaction: calculateChange(stats1.avgTransaction, stats2.avgTransaction).toFixed(1)
       }
     };
 
