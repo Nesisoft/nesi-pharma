@@ -123,7 +123,12 @@ router.get('/:id', async (req, res, next) => {
     const items = await db('goods_receipt_items as gri')
       .join('products as p', 'gri.product_id', 'p.id')
       .where('gri.grn_id', receipt.id)
-      .select('gri.*', 'p.name as product_name', 'p.generic_name');
+      .select(
+        'gri.*',
+        'p.name as product_name',
+        'p.generic_name as product_generic',
+        db.raw('(gri.received_quantity * gri.unit_cost) as line_total')
+      );
 
     res.json(successResponse({ ...receipt, items }));
   } catch (error) {
