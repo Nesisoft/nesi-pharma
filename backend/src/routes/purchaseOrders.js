@@ -68,8 +68,8 @@ router.get('/statistics', async (req, res, next) => {
     const stats = await query.clone()
       .select(
         db.raw('COUNT(*) as total_orders'),
-        db.raw('COALESCE(SUM(total_cost), 0) as total_value'),
-        db.raw('COUNT(CASE WHEN status = "pending" THEN 1 END) as pending_count'),
+        db.raw('COALESCE(SUM(total_estimated_cost), 0) as total_value'),
+        db.raw('COUNT(CASE WHEN status = "draft" THEN 1 END) as draft_count'),
         db.raw('COUNT(CASE WHEN status = "approved" THEN 1 END) as approved_count'),
         db.raw('COUNT(CASE WHEN status = "received" THEN 1 END) as received_count'),
         db.raw('COUNT(CASE WHEN status = "cancelled" THEN 1 END) as cancelled_count')
@@ -79,10 +79,10 @@ router.get('/statistics', async (req, res, next) => {
     res.json(successResponse({
       totalOrders: parseInt(stats.total_orders) || 0,
       totalValue: parseFloat(stats.total_value) || 0,
-      pendingCount: parseInt(stats.pending_count) || 0,
-      approvedCount: parseInt(stats.approved_count) || 0,
-      receivedCount: parseInt(stats.received_count) || 0,
-      cancelledCount: parseInt(stats.cancelled_count) || 0,
+      draftOrders: parseInt(stats.draft_count) || 0,
+      pendingOrders: (parseInt(stats.draft_count) || 0) + (parseInt(stats.approved_count) || 0),
+      receivedOrders: parseInt(stats.received_count) || 0,
+      cancelledOrders: parseInt(stats.cancelled_count) || 0,
       period
     }));
   } catch (error) {
@@ -111,13 +111,43 @@ router.get('/pending-receiving', async (req, res, next) => {
         'po.supplier_id',
         's.name as supplier_name',
         'po.expected_date',
-        'po.total_cost',
+        'po.total_estimated_cost',
         'po.status',
         'po.created_at'
       )
       .orderBy('po.expected_date', 'asc');
 
     res.json(successResponse(orders));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/purchase-orders/:id/items-for-receiving - Get PO items pending receiving
+router.get('/:id/items-for-receiving', async (req, res, next) => {
+  try {
+    const order = await db('purchase_orders')
+      .where('id', req.params.id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!order) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
+    }
+
+    // Get items with remaining quantities
+    const items = await db('purchase_order_items as poi')
+      .join('products as p', 'poi.product_id', 'p.id')
+      .where('poi.po_id', order.id)
+      .whereRaw('poi.received_quantity < poi.expected_quantity')
+      .select(
+        'poi.*',
+        'p.name as product_name',
+        'p.generic_name',
+        db.raw('(poi.expected_quantity - poi.received_quantity) as remaining_quantity')
+      );
+
+    res.json(successResponse(items));
   } catch (error) {
     next(error);
   }
@@ -258,8 +288,8 @@ router.put('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) =>
   }
 });
 
-// POST /api/v1/purchase-orders/:id/approve
-router.post('/:id/approve', requireRole('admin'), async (req, res, next) => {
+// PUT /api/v1/purchase-orders/:id/approve
+router.put('/:id/approve', requireRole('admin'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -290,8 +320,40 @@ router.post('/:id/approve', requireRole('admin'), async (req, res, next) => {
   }
 });
 
-// POST /api/v1/purchase-orders/:id/cancel
-router.post('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+// PUT /api/v1/purchase-orders/:id/send - Mark PO as sent to supplier
+router.put('/:id/send', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const order = await db('purchase_orders')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!order) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
+    }
+
+    if (order.status !== 'approved') {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only send approved orders'));
+    }
+
+    await db('purchase_orders').where('id', id).update({
+      status: 'sent',
+      sent_at: now(),
+      sent_by: req.user.id,
+      updated_at: now()
+    });
+
+    const updated = await db('purchase_orders').where('id', id).first();
+    res.json(successResponse(updated));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/purchase-orders/:id/cancel
+router.put('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -324,8 +386,8 @@ router.post('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, 
   }
 });
 
-// POST /api/v1/purchase-orders/:id/close
-router.post('/:id/close', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+// PUT /api/v1/purchase-orders/:id/close
+router.put('/:id/close', requireRole('admin', 'pharmacist'), async (req, res, next) => {
   try {
     const { id } = req.params;
 

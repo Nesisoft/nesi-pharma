@@ -69,9 +69,9 @@ router.get('/statistics', async (req, res, next) => {
     const stats = await query.clone()
       .select(
         db.raw('COUNT(*) as total_receipts'),
-        db.raw('COALESCE(SUM(total_value), 0) as total_value'),
-        db.raw('COUNT(CASE WHEN status = "pending" THEN 1 END) as pending_count'),
-        db.raw('COUNT(CASE WHEN status = "completed" THEN 1 END) as completed_count'),
+        db.raw('COALESCE(SUM(total_received_cost), 0) as total_value'),
+        db.raw('COUNT(CASE WHEN status = "draft" THEN 1 END) as draft_count'),
+        db.raw('COUNT(CASE WHEN status = "posted" THEN 1 END) as posted_count'),
         db.raw('COUNT(CASE WHEN status = "cancelled" THEN 1 END) as cancelled_count')
       )
       .first();
@@ -79,9 +79,9 @@ router.get('/statistics', async (req, res, next) => {
     res.json(successResponse({
       totalReceipts: parseInt(stats.total_receipts) || 0,
       totalValue: parseFloat(stats.total_value) || 0,
-      pendingCount: parseInt(stats.pending_count) || 0,
-      completedCount: parseInt(stats.completed_count) || 0,
-      cancelledCount: parseInt(stats.cancelled_count) || 0,
+      draftReceipts: parseInt(stats.draft_count) || 0,
+      postedReceipts: parseInt(stats.posted_count) || 0,
+      cancelledReceipts: parseInt(stats.cancelled_count) || 0,
       period
     }));
   } catch (error) {
@@ -172,8 +172,8 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
   }
 });
 
-// POST /api/v1/goods-receipts/:id/post - Post GRN and update inventory
-router.post('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+// PUT /api/v1/goods-receipts/:id/post - Post GRN and update inventory
+router.put('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -296,8 +296,8 @@ router.post('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, ne
   }
 });
 
-// POST /api/v1/goods-receipts/:id/cancel
-router.post('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+// PUT /api/v1/goods-receipts/:id/cancel
+router.put('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
