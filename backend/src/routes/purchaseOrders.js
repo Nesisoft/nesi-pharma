@@ -366,7 +366,6 @@ router.put('/:id/send', requireRole('admin', 'pharmacist'), async (req, res, nex
     await db('purchase_orders').where('id', id).update({
       status: 'sent',
       sent_at: now(),
-      sent_by: req.user.id,
       updated_at: now()
     });
 
