@@ -111,9 +111,9 @@ export const closeCashSession = async (sessionId, closingData) => {
 			throw new Error("Valid closing balance is required");
 		}
 
-		const response = await api.put(`/cash-sessions/${sessionId}/close`, {
+		const response = await api.post(`/cash-sessions/${sessionId}/close`, {
 			closing_balance: parseFloat(closingBalance),
-			notes: notes?.trim() || null,
+			closing_notes: notes?.trim() || null,
 		});
 
 		const result = response.data;

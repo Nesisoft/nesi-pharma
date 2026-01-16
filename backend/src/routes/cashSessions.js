@@ -55,6 +55,80 @@ router.get('/current', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/cash-sessions/calculate-expected - Calculate expected cash for session
+router.get('/calculate-expected', async (req, res, next) => {
+  try {
+    const { opened_at, branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    if (!opened_at) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'opened_at parameter is required'));
+    }
+
+    // Get cash sales since session opened
+    let salesQuery = db('sales')
+      .where('sale_date', '>=', opened_at)
+      .where('status', 'completed');
+
+    if (branchFilter) {
+      salesQuery = salesQuery.where('branch_id', branchFilter);
+    }
+
+    // Get sales with cash payment (either direct cash or mixed payments containing cash)
+    const cashSales = await salesQuery
+      .where(function() {
+        this.where('payment_method', 'Cash')
+          .orWhere('is_mixed_payment', true);
+      })
+      .select('id', 'total_amount', 'payment_method', 'is_mixed_payment');
+
+    // For mixed payments, get the cash portion from sale_payments
+    let totalCashSales = 0;
+    let transactionCount = 0;
+
+    for (const sale of cashSales) {
+      if (sale.is_mixed_payment) {
+        const cashPayment = await db('sale_payments')
+          .where('sale_id', sale.id)
+          .where('payment_method', 'Cash')
+          .first();
+        if (cashPayment) {
+          totalCashSales += parseFloat(cashPayment.amount) || 0;
+          transactionCount++;
+        }
+      } else {
+        totalCashSales += parseFloat(sale.total_amount) || 0;
+        transactionCount++;
+      }
+    }
+
+    // Get cash refunds since session opened
+    let refundsQuery = db('returns')
+      .where('return_date', '>=', opened_at)
+      .where('refund_method', 'cash');
+
+    if (branchFilter) {
+      refundsQuery = refundsQuery.where('branch_id', branchFilter);
+    }
+
+    const refunds = await refundsQuery.select('total_refund_amount');
+    const totalCashRefunds = refunds.reduce((sum, r) => sum + (parseFloat(r.total_refund_amount) || 0), 0);
+    const refundCount = refunds.length;
+
+    const netCash = totalCashSales - totalCashRefunds;
+
+    res.json(successResponse({
+      totalCashSales,
+      totalCashRefunds,
+      netCash,
+      transactionCount,
+      refundCount
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/cash-sessions/stats - Get reconciliation statistics
 router.get('/stats', async (req, res, next) => {
   try {
