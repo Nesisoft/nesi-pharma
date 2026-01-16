@@ -229,7 +229,6 @@ router.get('/stock', async (req, res, next) => {
         'i.batch_number',
         'i.quantity_in_stock as current_stock',
         'p.reorder_level',
-        'p.reorder_quantity',
         'i.cost_price',
         'i.selling_price'
       )
@@ -252,7 +251,7 @@ router.get('/stock', async (req, res, next) => {
         ...item,
         status: itemStatus,
         shortage: Math.max(0, reorderLevel - item.current_stock),
-        suggested_order: item.reorder_quantity || Math.max(reorderLevel * 2, 10)
+        suggested_order: Math.max(reorderLevel * 2, 10)
       };
     });
 
@@ -320,7 +319,6 @@ router.get('/stock/reorder-list', async (req, res, next) => {
 
     let query = db('inventory as i')
       .join('products as p', 'i.product_id', 'p.id')
-      .leftJoin('suppliers as s', 'p.preferred_supplier_id', 's.id')
       .where('p.organization_id', req.organizationId)
       .where('i.is_active', 1)
       .whereRaw('i.quantity_in_stock <= p.reorder_level');
@@ -334,23 +332,18 @@ router.get('/stock/reorder-list', async (req, res, next) => {
         'p.id as product_id',
         'p.name as product_name',
         'p.generic_name',
-        'p.sku',
+        'p.barcode',
         db.raw('SUM(i.quantity_in_stock) as total_stock'),
-        'p.reorder_level',
-        'p.reorder_quantity',
-        'p.preferred_supplier_id',
-        's.name as supplier_name',
-        's.email as supplier_email',
-        's.phone as supplier_phone'
+        'p.reorder_level'
       )
-      .groupBy('p.id', 'p.name', 'p.generic_name', 'p.sku', 'p.reorder_level', 'p.reorder_quantity', 'p.preferred_supplier_id', 's.name', 's.email', 's.phone')
+      .groupBy('p.id', 'p.name', 'p.generic_name', 'p.barcode', 'p.reorder_level')
       .orderBy('total_stock', 'asc');
 
     const enrichedItems = items.map(item => ({
       ...item,
       total_stock: parseFloat(item.total_stock) || 0,
       shortage: Math.max(0, (item.reorder_level || 10) - (parseFloat(item.total_stock) || 0)),
-      suggested_order_quantity: item.reorder_quantity || Math.max((item.reorder_level || 10) * 2, 10)
+      suggested_order_quantity: Math.max((item.reorder_level || 10) * 2, 10)
     }));
 
     res.json(successResponse(enrichedItems));
