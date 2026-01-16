@@ -109,17 +109,17 @@ router.get('/pending-receiving', async (req, res, next) => {
   try {
     const { branch_id } = req.query;
 
+    // Build subquery for item counts
+    const itemCountsSubquery = db('purchase_order_items')
+      .select('po_id')
+      .count('* as total_items')
+      .select(db.raw("SUM(CASE WHEN received_quantity < expected_quantity THEN 1 ELSE 0 END) as pending_items"))
+      .groupBy('po_id')
+      .as('poi_agg');
+
     let query = db('purchase_orders as po')
       .join('suppliers as s', 'po.supplier_id', 's.id')
-      .leftJoin(
-        db('purchase_order_items')
-          .select('po_id')
-          .count('* as total_items')
-          .sum(db.raw('CASE WHEN received_quantity < expected_quantity THEN 1 ELSE 0 END as pending_items'))
-          .groupBy('po_id')
-          .as('poi_agg'),
-        'po.id', 'poi_agg.po_id'
-      )
+      .leftJoin(itemCountsSubquery, 'po.id', 'poi_agg.po_id')
       .where('po.organization_id', req.organizationId)
       .whereIn('po.status', ['approved', 'sent', 'partial']);
 
