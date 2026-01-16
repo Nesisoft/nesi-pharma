@@ -86,9 +86,23 @@ router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res,
 
     const returnNumber = await generateReferenceNumber(db, 'returns', 'return_number', 'RET', sale.branch_id, 'branch_id');
 
+    // Pre-fetch all sale items to get prices and product info
+    const saleItemIds = items.map(item => item.sale_item_id);
+    const saleItems = await db('sale_items').whereIn('id', saleItemIds);
+    const saleItemMap = {};
+    saleItems.forEach(si => {
+      saleItemMap[si.id] = si;
+    });
+
+    // Calculate total refund using sale item prices
     let totalRefund = 0;
     for (const item of items) {
-      totalRefund += item.quantity_returned * item.unit_price;
+      const saleItem = saleItemMap[item.sale_item_id];
+      if (saleItem) {
+        const unitPrice = parseFloat(saleItem.unit_price) || 0;
+        const quantity = parseFloat(item.quantity_returned) || 0;
+        totalRefund += quantity * unitPrice;
+      }
     }
 
     const returnRecord = {
@@ -110,8 +124,11 @@ router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res,
 
     // Process return items
     for (const item of items) {
-      const saleItem = await db('sale_items').where('id', item.sale_item_id).first();
+      const saleItem = saleItemMap[item.sale_item_id];
       if (!saleItem) continue;
+
+      const unitPrice = parseFloat(saleItem.unit_price) || 0;
+      const quantityReturned = parseFloat(item.quantity_returned) || 0;
 
       // Insert return item
       await db('return_items').insert({
@@ -119,18 +136,18 @@ router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res,
         return_id: returnRecord.id,
         sale_id,
         sale_item_id: item.sale_item_id,
-        product_id: item.product_id,
+        product_id: saleItem.product_id,
         batch_number: item.batch_number || saleItem.batch_number,
-        quantity_returned: item.quantity_returned,
-        unit_price: item.unit_price,
-        refund_amount: item.quantity_returned * item.unit_price,
+        quantity_returned: quantityReturned,
+        unit_price: unitPrice,
+        refund_amount: quantityReturned * unitPrice,
         restore_inventory: item.restore_inventory !== false,
         created_at: now()
       });
 
       // Update sale item
-      const newRefundedQty = parseFloat(saleItem.quantity_refunded || 0) + parseFloat(item.quantity_returned);
-      const newRefundedAmt = parseFloat(saleItem.refunded_amount || 0) + (item.quantity_returned * item.unit_price);
+      const newRefundedQty = parseFloat(saleItem.quantity_refunded || 0) + quantityReturned;
+      const newRefundedAmt = parseFloat(saleItem.refunded_amount || 0) + (quantityReturned * unitPrice);
       await db('sale_items').where('id', item.sale_item_id).update({
         quantity_refunded: newRefundedQty,
         refunded_amount: newRefundedAmt,
@@ -141,12 +158,12 @@ router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res,
       if (item.restore_inventory !== false) {
         const inventory = await db('inventory')
           .where('branch_id', sale.branch_id)
-          .where('product_id', item.product_id)
-          .where('batch_number', item.batch_number || saleItem.batch_number)
+          .where('product_id', saleItem.product_id)
+          .where('batch_number', saleItem.batch_number)
           .first();
 
         if (inventory) {
-          const newQuantity = parseFloat(inventory.quantity_in_stock) + parseFloat(item.quantity_returned);
+          const newQuantity = parseFloat(inventory.quantity_in_stock) + quantityReturned;
           await db('inventory').where('id', inventory.id).update({
             quantity_in_stock: newQuantity,
             updated_at: now()
@@ -156,10 +173,10 @@ router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res,
           await db('stock_movements').insert({
             id: generateId(),
             branch_id: sale.branch_id,
-            product_id: item.product_id,
-            batch_number: item.batch_number || saleItem.batch_number,
+            product_id: saleItem.product_id,
+            batch_number: saleItem.batch_number,
             movement_type: 'return',
-            quantity: item.quantity_returned,
+            quantity: quantityReturned,
             previous_quantity: inventory.quantity_in_stock,
             new_quantity: newQuantity,
             reference_type: 'return',
