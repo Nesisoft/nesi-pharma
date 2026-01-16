@@ -52,7 +52,26 @@ router.get("/", async (req, res, next) => {
 			.limit(limit)
 			.offset(offset);
 
-		res.json(paginatedResponse(sales, total.count, page, limit));
+		// Get item counts for each sale
+		const saleIds = sales.map(s => s.id);
+		const itemCounts = await db("sale_items")
+			.select("sale_id")
+			.sum("quantity as item_count")
+			.whereIn("sale_id", saleIds)
+			.groupBy("sale_id");
+
+		const itemCountMap = {};
+		itemCounts.forEach(ic => {
+			itemCountMap[ic.sale_id] = parseInt(ic.item_count) || 0;
+		});
+
+		// Enrich sales with item counts
+		const enrichedSales = sales.map(sale => ({
+			...sale,
+			item_count: itemCountMap[sale.id] || sale.net_item_count || 0,
+		}));
+
+		res.json(paginatedResponse(enrichedSales, total.count, page, limit));
 	} catch (error) {
 		next(error);
 	}

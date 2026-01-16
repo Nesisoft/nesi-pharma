@@ -38,14 +38,30 @@ export const getSaleForRefund = async (saleId) => {
 			throw new Error("This sale has already been fully refunded");
 		}
 
+		// Process items to calculate max returnable quantity
+		const processedItems = (sale.items || []).map((item) => {
+			const quantity = parseFloat(item.quantity) || 0;
+			const quantityRefunded = parseFloat(item.quantity_refunded) || 0;
+			const maxReturnable = quantity - quantityRefunded;
+
+			return {
+				...item,
+				quantity: quantity,
+				quantity_refunded: quantityRefunded,
+				max_returnable: maxReturnable,
+				unit_price: parseFloat(item.unit_price) || 0,
+			};
+		});
+
+		// Filter to only items that can still be refunded
+		const refundableItems = processedItems.filter(
+			(item) => item.max_returnable > 0
+		);
+
 		return {
 			...sale,
-			items: (sale.items || []).filter(
-				(item) =>
-					(item.max_returnable ||
-						item.quantity - (item.quantity_refunded || 0)) > 0
-			),
-			refund_total: sale.refund_total || 0,
+			items: refundableItems,
+			refund_total: parseFloat(sale.refund_total) || 0,
 			net_amount: sale.net_amount ?? sale.total_amount,
 		};
 	} catch (error) {

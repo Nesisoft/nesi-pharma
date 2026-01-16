@@ -14,6 +14,9 @@ import { getCurrentSession } from '@/services/cashReconciliation';
 import { createSale } from '@/services/sales';
 import toast from 'react-hot-toast';
 
+// Simple unique ID generator for payment splits
+const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+
 export const POS = () => {
     const { userId, branchId, organizationId, user } = useAuth();
     const navigate = useNavigate();
