@@ -32,6 +32,7 @@ import syncRoutes from "./routes/sync.js";
 import systemSettingsRoutes from "./routes/systemSettings.js";
 import settingsRoutes from "./routes/settings.js";
 import alertsRoutes from "./routes/alerts.js";
+import notificationsRoutes from "./routes/notifications.js";
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -104,6 +105,7 @@ app.use("/api/v1/sync", syncRoutes);
 app.use("/api/v1/system-settings", systemSettingsRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/alerts", alertsRoutes);
+app.use("/api/v1/notifications", notificationsRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {
