@@ -238,6 +238,15 @@ export const api = {
 		list: (params) => api.get("/audit-logs", params),
 	},
 
+	// Notifications
+	notifications: {
+		list: (params) => api.get("/notifications", params),
+		get: (id) => api.get(`/notifications/${id}`),
+		create: (data) => api.post("/notifications", data),
+		update: (id, data) => api.put(`/notifications/${id}`, data),
+		delete: (id) => api.delete(`/notifications/${id}`),
+	},
+
 	// Reports
 	reports: {
 		sales: (params) => api.get("/reports/sales", params),

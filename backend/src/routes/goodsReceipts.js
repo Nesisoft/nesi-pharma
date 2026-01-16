@@ -34,6 +34,61 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/goods-receipts/statistics - Get GRN statistics
+router.get('/statistics', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id } = req.query;
+
+    // Calculate date range
+    const endDate = new Date();
+    let startDate = new Date();
+    switch (period) {
+      case 'today':
+        startDate.setHours(0, 0, 0, 0);
+        break;
+      case 'week':
+        startDate.setDate(startDate.getDate() - 7);
+        break;
+      case 'month':
+      default:
+        startDate.setMonth(startDate.getMonth() - 1);
+        break;
+      case 'year':
+        startDate.setFullYear(startDate.getFullYear() - 1);
+        break;
+    }
+
+    let query = db('goods_receipts')
+      .where('organization_id', req.organizationId)
+      .where('created_at', '>=', startDate.toISOString());
+
+    if (branch_id) {
+      query = query.where('branch_id', branch_id);
+    }
+
+    const stats = await query.clone()
+      .select(
+        db.raw('COUNT(*) as total_receipts'),
+        db.raw('COALESCE(SUM(total_value), 0) as total_value'),
+        db.raw('COUNT(CASE WHEN status = "pending" THEN 1 END) as pending_count'),
+        db.raw('COUNT(CASE WHEN status = "completed" THEN 1 END) as completed_count'),
+        db.raw('COUNT(CASE WHEN status = "cancelled" THEN 1 END) as cancelled_count')
+      )
+      .first();
+
+    res.json(successResponse({
+      totalReceipts: parseInt(stats.total_receipts) || 0,
+      totalValue: parseFloat(stats.total_value) || 0,
+      pendingCount: parseInt(stats.pending_count) || 0,
+      completedCount: parseInt(stats.completed_count) || 0,
+      cancelledCount: parseInt(stats.cancelled_count) || 0,
+      period
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/goods-receipts/:id
 router.get('/:id', async (req, res, next) => {
   try {
