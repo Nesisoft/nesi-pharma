@@ -33,6 +33,83 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/supplier-invoices/statistics - Get invoicing statistics
+router.get('/statistics', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id } = req.query;
+
+    // Calculate date range
+    const endDate = new Date();
+    let startDate = new Date();
+    switch (period) {
+      case 'today':
+        startDate.setHours(0, 0, 0, 0);
+        break;
+      case 'week':
+        startDate.setDate(startDate.getDate() - 7);
+        break;
+      case 'month':
+      default:
+        startDate.setMonth(startDate.getMonth() - 1);
+        break;
+      case 'year':
+        startDate.setFullYear(startDate.getFullYear() - 1);
+        break;
+    }
+
+    let query = db('supplier_invoices')
+      .where('organization_id', req.organizationId)
+      .where('created_at', '>=', startDate.toISOString());
+
+    if (branch_id) {
+      query = query.where('branch_id', branch_id);
+    }
+
+    const stats = await query.clone()
+      .select(
+        db.raw('COUNT(*) as total_invoices'),
+        db.raw('COALESCE(SUM(total_amount), 0) as total_invoiced'),
+        db.raw('COALESCE(SUM(amount_paid), 0) as total_paid'),
+        db.raw('COALESCE(SUM(balance_due), 0) as total_outstanding'),
+        db.raw("COUNT(CASE WHEN status = 'draft' THEN 1 END) as draft_count"),
+        db.raw("COUNT(CASE WHEN status = 'posted' THEN 1 END) as posted_count"),
+        db.raw("COUNT(CASE WHEN status = 'partial' THEN 1 END) as partial_count"),
+        db.raw("COUNT(CASE WHEN status = 'paid' THEN 1 END) as paid_count"),
+        db.raw("COUNT(CASE WHEN status = 'cancelled' THEN 1 END) as cancelled_count")
+      )
+      .first();
+
+    // Get overdue invoices
+    const today = new Date().toISOString().split('T')[0];
+    const overdueStats = await db('supplier_invoices')
+      .where('organization_id', req.organizationId)
+      .where('due_date', '<', today)
+      .whereIn('status', ['posted', 'partial'])
+      .select(
+        db.raw('COUNT(*) as overdue_count'),
+        db.raw('COALESCE(SUM(balance_due), 0) as overdue_amount')
+      )
+      .first();
+
+    res.json(successResponse({
+      totalInvoices: parseInt(stats.total_invoices) || 0,
+      totalInvoiced: parseFloat(stats.total_invoiced) || 0,
+      totalPaid: parseFloat(stats.total_paid) || 0,
+      totalOutstanding: parseFloat(stats.total_outstanding) || 0,
+      draftInvoices: parseInt(stats.draft_count) || 0,
+      postedInvoices: parseInt(stats.posted_count) || 0,
+      partialInvoices: parseInt(stats.partial_count) || 0,
+      paidInvoices: parseInt(stats.paid_count) || 0,
+      cancelledInvoices: parseInt(stats.cancelled_count) || 0,
+      overdueCount: parseInt(overdueStats?.overdue_count) || 0,
+      overdueAmount: parseFloat(overdueStats?.overdue_amount) || 0,
+      period
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/supplier-invoices/:id
 router.get('/:id', async (req, res, next) => {
   try {

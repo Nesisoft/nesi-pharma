@@ -17,14 +17,28 @@ router.get('/', async (req, res, next) => {
 
     let query = db('purchase_orders as po')
       .join('suppliers as s', 'po.supplier_id', 's.id')
+      .leftJoin(
+        db('purchase_order_items')
+          .select('po_id')
+          .count('* as items_count')
+          .sum('expected_quantity as total_items_quantity')
+          .groupBy('po_id')
+          .as('poi_agg'),
+        'po.id', 'poi_agg.po_id'
+      )
       .where('po.organization_id', req.organizationId)
-      .select('po.*', 's.name as supplier_name');
+      .select(
+        'po.*',
+        's.name as supplier_name',
+        db.raw('COALESCE(poi_agg.items_count, 0) as items_count'),
+        db.raw('COALESCE(poi_agg.total_items_quantity, 0) as total_items_quantity')
+      );
 
     if (status) query = query.where('po.status', status);
     if (supplier_id) query = query.where('po.supplier_id', supplier_id);
     if (branch_id) query = query.where('po.branch_id', branch_id);
 
-    const total = await query.clone().count('* as count').first();
+    const total = await query.clone().clearSelect().count('po.id as count').first();
     const orders = await query.orderBy('po.created_at', 'desc').limit(limit).offset(offset);
 
     res.json(paginatedResponse(orders, total.count, page, limit));
@@ -69,10 +83,10 @@ router.get('/statistics', async (req, res, next) => {
       .select(
         db.raw('COUNT(*) as total_orders'),
         db.raw('COALESCE(SUM(total_estimated_cost), 0) as total_value'),
-        db.raw('COUNT(CASE WHEN status = "draft" THEN 1 END) as draft_count'),
-        db.raw('COUNT(CASE WHEN status = "approved" THEN 1 END) as approved_count'),
-        db.raw('COUNT(CASE WHEN status = "received" THEN 1 END) as received_count'),
-        db.raw('COUNT(CASE WHEN status = "cancelled" THEN 1 END) as cancelled_count')
+        db.raw("COUNT(CASE WHEN status = 'draft' THEN 1 END) as draft_count"),
+        db.raw("COUNT(CASE WHEN status = 'approved' THEN 1 END) as approved_count"),
+        db.raw("COUNT(CASE WHEN status = 'received' THEN 1 END) as received_count"),
+        db.raw("COUNT(CASE WHEN status = 'cancelled' THEN 1 END) as cancelled_count")
       )
       .first();
 
@@ -97,8 +111,17 @@ router.get('/pending-receiving', async (req, res, next) => {
 
     let query = db('purchase_orders as po')
       .join('suppliers as s', 'po.supplier_id', 's.id')
+      .leftJoin(
+        db('purchase_order_items')
+          .select('po_id')
+          .count('* as total_items')
+          .sum(db.raw('CASE WHEN received_quantity < expected_quantity THEN 1 ELSE 0 END as pending_items'))
+          .groupBy('po_id')
+          .as('poi_agg'),
+        'po.id', 'poi_agg.po_id'
+      )
       .where('po.organization_id', req.organizationId)
-      .whereIn('po.status', ['approved', 'partially_received']);
+      .whereIn('po.status', ['approved', 'sent', 'partial']);
 
     if (branch_id) {
       query = query.where('po.branch_id', branch_id);
@@ -113,7 +136,9 @@ router.get('/pending-receiving', async (req, res, next) => {
         'po.expected_date',
         'po.total_estimated_cost',
         'po.status',
-        'po.created_at'
+        'po.created_at',
+        db.raw('COALESCE(poi_agg.pending_items, 0) as pending_items'),
+        db.raw('COALESCE(poi_agg.total_items, 0) as total_items')
       )
       .orderBy('po.expected_date', 'asc');
 

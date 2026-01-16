@@ -17,15 +17,31 @@ router.get('/', async (req, res, next) => {
 
     let query = db('goods_receipts as gr')
       .join('suppliers as s', 'gr.supplier_id', 's.id')
+      .leftJoin('purchase_orders as po', 'gr.po_id', 'po.id')
+      .leftJoin(
+        db('goods_receipt_items')
+          .select('grn_id')
+          .count('* as items_count')
+          .sum('received_quantity as total_quantity')
+          .groupBy('grn_id')
+          .as('gri_agg'),
+        'gr.id', 'gri_agg.grn_id'
+      )
       .where('gr.organization_id', req.organizationId)
-      .select('gr.*', 's.name as supplier_name');
+      .select(
+        'gr.*',
+        's.name as supplier_name',
+        'po.po_number',
+        db.raw('COALESCE(gri_agg.items_count, 0) as items_count'),
+        db.raw('COALESCE(gri_agg.total_quantity, 0) as total_quantity')
+      );
 
     if (status) query = query.where('gr.status', status);
     if (supplier_id) query = query.where('gr.supplier_id', supplier_id);
     if (branch_id) query = query.where('gr.branch_id', branch_id);
     if (po_id) query = query.where('gr.po_id', po_id);
 
-    const total = await query.clone().count('* as count').first();
+    const total = await query.clone().clearSelect().count('gr.id as count').first();
     const receipts = await query.orderBy('gr.created_at', 'desc').limit(limit).offset(offset);
 
     res.json(paginatedResponse(receipts, total.count, page, limit));
@@ -70,9 +86,9 @@ router.get('/statistics', async (req, res, next) => {
       .select(
         db.raw('COUNT(*) as total_receipts'),
         db.raw('COALESCE(SUM(total_received_cost), 0) as total_value'),
-        db.raw('COUNT(CASE WHEN status = "draft" THEN 1 END) as draft_count'),
-        db.raw('COUNT(CASE WHEN status = "posted" THEN 1 END) as posted_count'),
-        db.raw('COUNT(CASE WHEN status = "cancelled" THEN 1 END) as cancelled_count')
+        db.raw("COUNT(CASE WHEN status = 'draft' THEN 1 END) as draft_count"),
+        db.raw("COUNT(CASE WHEN status = 'posted' THEN 1 END) as posted_count"),
+        db.raw("COUNT(CASE WHEN status = 'cancelled' THEN 1 END) as cancelled_count")
       )
       .first();
 
