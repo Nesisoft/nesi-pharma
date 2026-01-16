@@ -432,7 +432,7 @@ router.get('/top-products', async (req, res, next) => {
         'p.generic_name',
         db.raw('SUM(si.quantity) as quantity_sold'),
         db.raw('SUM(si.subtotal) as revenue'),
-        db.raw('SUM((si.selling_price - si.cost_price) * si.quantity) as profit')
+        db.raw('SUM((si.unit_price - COALESCE(si.cost_price, 0)) * si.quantity) as profit')
       )
       .groupBy('p.id', 'p.name', 'p.generic_name')
       .orderBy('quantity_sold', 'desc')
@@ -722,7 +722,7 @@ router.get('/batch-stock', async (req, res, next) => {
         'i.cost_price',
         'i.selling_price',
         'i.expiry_date',
-        'i.manufactured_date'
+        'i.date_received'
       )
       .orderBy('p.name')
       .orderBy('i.expiry_date');
@@ -997,6 +997,146 @@ router.get('/expiry-details', async (req, res, next) => {
       expired: { items: expired, count: expired.length, value: expiredValue },
       expiring_soon: { items: expiringSoon, count: expiringSoon.length, value: expiringValue, days_ahead: daysAhead }
     }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/dead-stock - Items with no sales in specified period
+router.get('/dead-stock', async (req, res, next) => {
+  try {
+    const { days = 90, branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    const cutoffDate = new Date();
+    cutoffDate.setDate(cutoffDate.getDate() - parseInt(days));
+
+    // Get all inventory items
+    let inventoryQuery = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .where('i.quantity_in_stock', '>', 0);
+
+    if (branchFilter) {
+      inventoryQuery = inventoryQuery.where('i.branch_id', branchFilter);
+    }
+
+    const inventory = await inventoryQuery.select(
+      'i.id',
+      'i.product_id',
+      'p.name as product_name',
+      'p.generic_name',
+      'i.batch_number',
+      'i.quantity_in_stock',
+      'i.cost_price',
+      'i.selling_price',
+      'i.expiry_date',
+      'i.date_received'
+    );
+
+    // Get products that had sales in the period
+    let salesQuery = db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .where('s.sale_date', '>=', cutoffDate.toISOString())
+      .where('s.status', 'completed');
+
+    if (branchFilter) {
+      salesQuery = salesQuery.where('s.branch_id', branchFilter);
+    }
+
+    const soldProducts = await salesQuery
+      .distinct('si.product_id')
+      .pluck('si.product_id');
+
+    const soldProductSet = new Set(soldProducts);
+
+    // Filter out items that have been sold
+    const deadStock = inventory.filter(item => !soldProductSet.has(item.product_id));
+
+    const totalValue = deadStock.reduce((sum, item) => sum + (item.quantity_in_stock * item.cost_price), 0);
+    const totalRetailValue = deadStock.reduce((sum, item) => sum + (item.quantity_in_stock * item.selling_price), 0);
+
+    res.json(successResponse({
+      items: deadStock,
+      summary: {
+        totalItems: deadStock.length,
+        totalUnits: deadStock.reduce((sum, item) => sum + item.quantity_in_stock, 0),
+        totalCostValue: totalValue,
+        totalRetailValue: totalRetailValue,
+        periodDays: parseInt(days)
+      }
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/reports/period-comparison - Compare two periods
+router.get('/period-comparison', async (req, res, next) => {
+  try {
+    const { period1 = 'week', period2 = 'month', branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    const getPeriodStats = async (period) => {
+      const { start, end } = getDateRange(period);
+
+      let query = db('sales')
+        .where('sale_date', '>=', start)
+        .where('sale_date', '<=', end)
+        .where('status', 'completed');
+
+      if (branchFilter) {
+        query = query.where('branch_id', branchFilter);
+      }
+
+      const stats = await query
+        .select(
+          db.raw('COUNT(*) as total_transactions'),
+          db.raw('COALESCE(SUM(total_amount), 0) as gross_sales'),
+          db.raw('COALESCE(SUM(discount_amount), 0) as total_discounts'),
+          db.raw('COALESCE(SUM(refund_total), 0) as total_refunds'),
+          db.raw('COALESCE(SUM(net_amount), 0) as net_sales')
+        )
+        .first();
+
+      return {
+        period,
+        start,
+        end,
+        ...stats,
+        total_transactions: parseInt(stats.total_transactions) || 0,
+        gross_sales: parseFloat(stats.gross_sales) || 0,
+        total_discounts: parseFloat(stats.total_discounts) || 0,
+        total_refunds: parseFloat(stats.total_refunds) || 0,
+        net_sales: parseFloat(stats.net_sales) || 0
+      };
+    };
+
+    const [stats1, stats2] = await Promise.all([
+      getPeriodStats(period1),
+      getPeriodStats(period2)
+    ]);
+
+    // Calculate percentage changes
+    const calculateChange = (current, previous) => {
+      if (previous === 0) return current > 0 ? 100 : 0;
+      return ((current - previous) / previous) * 100;
+    };
+
+    const comparison = {
+      period1: stats1,
+      period2: stats2,
+      changes: {
+        transactions: calculateChange(stats1.total_transactions, stats2.total_transactions),
+        gross_sales: calculateChange(stats1.gross_sales, stats2.gross_sales),
+        net_sales: calculateChange(stats1.net_sales, stats2.net_sales),
+        discounts: calculateChange(stats1.total_discounts, stats2.total_discounts),
+        refunds: calculateChange(stats1.total_refunds, stats2.total_refunds)
+      }
+    };
+
+    res.json(successResponse(comparison));
   } catch (error) {
     next(error);
   }
