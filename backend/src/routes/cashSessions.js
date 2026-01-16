@@ -55,6 +55,67 @@ router.get('/current', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/cash-sessions/stats - Get reconciliation statistics
+router.get('/stats', async (req, res, next) => {
+  try {
+    const { branch_id, period = 'month' } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    // Calculate date range based on period
+    const now = new Date();
+    let startDate;
+    switch (period) {
+      case 'today':
+        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        break;
+      case 'week':
+        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        break;
+      case 'month':
+      default:
+        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+        break;
+      case 'year':
+        startDate = new Date(now.getFullYear(), 0, 1);
+        break;
+    }
+
+    let query = db('cash_sessions')
+      .where('status', 'closed')
+      .where('closed_at', '>=', startDate.toISOString());
+
+    if (branchFilter) {
+      query = query.where('branch_id', branchFilter);
+    }
+
+    const sessions = await query.select(
+      'closing_balance',
+      'expected_balance',
+      'variance',
+      'cash_sales',
+      'cash_refunds'
+    );
+
+    const totalSessions = sessions.length;
+    const totalCashHandled = sessions.reduce((sum, s) => sum + parseFloat(s.cash_sales || 0), 0);
+    const totalVariance = sessions.reduce((sum, s) => sum + Math.abs(parseFloat(s.variance || 0)), 0);
+    const sessionsWithVariance = sessions.filter(s => Math.abs(parseFloat(s.variance || 0)) > 0.01).length;
+
+    const stats = {
+      totalSessions,
+      totalCashHandled,
+      totalVariance,
+      averageVariance: totalSessions > 0 ? totalVariance / totalSessions : 0,
+      sessionsWithVariance,
+      accuracyRate: totalSessions > 0 ? ((totalSessions - sessionsWithVariance) / totalSessions) * 100 : 100
+    };
+
+    res.json(successResponse(stats));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/cash-sessions/:id
 router.get('/:id', async (req, res, next) => {
   try {

@@ -33,9 +33,9 @@ export const openCashSession = async (sessionData) => {
 			throw new Error("Valid opening balance is required");
 		}
 
-		const response = await api.cashSessions.create({
+		const response = await api.cashSessions.open({
 			opening_balance: parseFloat(openingBalance),
-			notes: notes?.trim() || null,
+			opening_notes: notes?.trim() || null,
 		});
 
 		return response.data;
