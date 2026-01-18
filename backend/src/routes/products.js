@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -103,6 +103,20 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
       });
     }
 
+    // Audit log for product creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'product',
+      entityId: product.id,
+      action: 'create',
+      description: `Created product ${product.name}`,
+      newValues: { name: product.name, generic_name: product.generic_name, barcode: product.barcode },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.status(201).json(successResponse(product));
   } catch (error) {
     next(error);
@@ -145,6 +159,21 @@ router.put('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) =>
 
     const product = await db('products').where('id', id).first();
 
+    // Audit log for product update
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'product',
+      entityId: id,
+      action: 'update',
+      description: `Updated product ${existing.name}`,
+      oldValues: { name: existing.name, reorder_level: existing.reorder_level, is_active: existing.is_active },
+      newValues: updates,
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.json(successResponse(product));
   } catch (error) {
     next(error);
@@ -169,6 +198,20 @@ router.delete('/:id', requireRole('admin', 'pharmacist'), async (req, res, next)
       is_active: 0,
       deleted_at: now(),
       updated_at: now()
+    });
+
+    // Audit log for product deletion
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'product',
+      entityId: id,
+      action: 'delete',
+      description: `Deleted product ${existing.name}`,
+      oldValues: { name: existing.name, is_active: 1 },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
     });
 
     res.json(successResponse({ message: 'Product deleted successfully' }));

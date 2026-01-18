@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -119,6 +119,23 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
           updated_at: now()
         });
     }
+
+    // Get supplier name for audit log
+    const supplier = await db('suppliers').where('id', supplier_id).first();
+
+    // Audit log for supplier payment
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'supplier_payment',
+      entityId: payment.id,
+      action: 'create',
+      description: `Recorded payment ${payment.payment_reference} of ${amount.toFixed(2)} to ${supplier?.name || 'supplier'}`,
+      newValues: { payment_reference: payment.payment_reference, amount, payment_method, invoice_number: invoice.invoice_number },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
 
     res.status(201).json(successResponse(payment));
   } catch (error) {

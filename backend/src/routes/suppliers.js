@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -97,6 +97,20 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
       balance_due: 0,
       created_at: now(),
       updated_at: now()
+    });
+
+    // Audit log for supplier creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'supplier',
+      entityId: supplier.id,
+      action: 'create',
+      description: `Created supplier ${supplier.name}`,
+      newValues: { name: supplier.name, contact_person: supplier.contact_person, phone: supplier.phone },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
     });
 
     res.status(201).json(successResponse(supplier));

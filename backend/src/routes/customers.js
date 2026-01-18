@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -83,6 +83,20 @@ router.post('/', async (req, res, next) => {
     };
 
     await db('customers').insert(customer);
+
+    // Audit log for customer creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'customer',
+      entityId: customer.id,
+      action: 'create',
+      description: `Created customer ${customer.full_name}`,
+      newValues: { full_name: customer.full_name, phone: customer.phone },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
 
     res.status(201).json(successResponse(customer));
   } catch (error) {

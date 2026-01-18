@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -261,6 +261,20 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
       });
     }
 
+    // Audit log for PO creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: order.branch_id,
+      entityType: 'purchase_order',
+      entityId: order.id,
+      action: 'create',
+      description: `Created purchase order ${order.po_number} for ${totalCost.toFixed(2)}`,
+      newValues: { po_number: order.po_number, supplier_id, total_estimated_cost: totalCost, items_count: items.length },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.status(201).json(successResponse(order));
   } catch (error) {
     next(error);
@@ -348,6 +362,21 @@ router.put('/:id/approve', requireRole('admin'), async (req, res, next) => {
       updated_at: now()
     });
 
+    // Audit log for PO approval
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: order.branch_id,
+      entityType: 'purchase_order',
+      entityId: id,
+      action: 'approve',
+      description: `Approved purchase order ${order.po_number}`,
+      oldValues: { status: 'draft' },
+      newValues: { status: 'approved' },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     const updated = await db('purchase_orders').where('id', id).first();
     res.json(successResponse(updated));
   } catch (error) {
@@ -411,6 +440,21 @@ router.put('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, n
       cancelled_at: now(),
       cancelled_by: req.user.id,
       updated_at: now()
+    });
+
+    // Audit log for PO cancellation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: order.branch_id,
+      entityType: 'purchase_order',
+      entityId: id,
+      action: 'cancel',
+      description: `Cancelled purchase order ${order.po_number}`,
+      oldValues: { status: order.status },
+      newValues: { status: 'cancelled', reason },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
     });
 
     const updated = await db('purchase_orders').where('id', id).first();
