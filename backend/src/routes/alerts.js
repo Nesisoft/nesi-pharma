@@ -352,4 +352,93 @@ router.get('/stock/reorder-list', async (req, res, next) => {
   }
 });
 
+// ==================== CASH SESSION ALERTS ====================
+
+// GET /api/v1/alerts/cash-session - Get long-running cash session alerts
+router.get('/cash-session', async (req, res, next) => {
+  try {
+    const {
+      long_session_hours = 8,
+      critical_session_hours = 12,
+      branch_id
+    } = req.query;
+
+    const branchFilter = branch_id || req.branchId;
+    const longHours = parseFloat(long_session_hours) || 8;
+    const criticalHours = parseFloat(critical_session_hours) || 12;
+
+    // Get all open cash sessions for this organization
+    let query = db('cash_sessions as cs')
+      .join('branches as b', 'cs.branch_id', 'b.id')
+      .leftJoin('users as u', 'cs.user_id', 'u.id')
+      .where('b.organization_id', req.organizationId)
+      .where('cs.status', 'open');
+
+    if (branchFilter) {
+      query = query.where('cs.branch_id', branchFilter);
+    }
+
+    const sessions = await query
+      .select(
+        'cs.id',
+        'cs.session_number',
+        'cs.branch_id',
+        'b.name as branch_name',
+        'cs.user_id',
+        'u.full_name as user_name',
+        'u.username',
+        'cs.opened_at',
+        'cs.opening_balance',
+        'cs.cash_sales',
+        'cs.cash_refunds',
+        'cs.transaction_count'
+      )
+      .orderBy('cs.opened_at', 'asc');
+
+    const now = new Date();
+    const alerts = [];
+
+    sessions.forEach(session => {
+      const openedAt = new Date(session.opened_at);
+      const hoursOpen = (now - openedAt) / (1000 * 60 * 60);
+
+      let severity = null;
+      if (hoursOpen >= criticalHours) {
+        severity = 'critical';
+      } else if (hoursOpen >= longHours) {
+        severity = 'warning';
+      }
+
+      if (severity) {
+        alerts.push({
+          ...session,
+          hours_open: Math.round(hoursOpen * 10) / 10,
+          severity,
+          message: severity === 'critical'
+            ? `Cash session has been open for ${Math.round(hoursOpen)} hours - requires immediate attention`
+            : `Cash session has been open for ${Math.round(hoursOpen)} hours - consider closing soon`
+        });
+      }
+    });
+
+    // Summary stats
+    const summary = {
+      total_open_sessions: sessions.length,
+      warning_count: alerts.filter(a => a.severity === 'warning').length,
+      critical_count: alerts.filter(a => a.severity === 'critical').length,
+      thresholds: {
+        warning_hours: longHours,
+        critical_hours: criticalHours
+      }
+    };
+
+    res.json(successResponse({
+      alerts,
+      summary
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;
