@@ -311,4 +311,74 @@ router.post('/:id/cancel', requireRole('admin'), async (req, res, next) => {
   }
 });
 
+// PUT /api/v1/supplier-invoices/:id/void - Void a paid or posted invoice
+router.put('/:id/void', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    if (!reason) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Reason is required for voiding an invoice'));
+    }
+
+    const invoice = await db('supplier_invoices')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!invoice) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Invoice not found'));
+    }
+
+    if (invoice.status === 'draft') {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Cannot void draft invoices. Use cancel instead.'));
+    }
+
+    if (invoice.status === 'voided') {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Invoice is already voided'));
+    }
+
+    if (invoice.status === 'cancelled') {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Cannot void cancelled invoices'));
+    }
+
+    // Reverse supplier account - handle both invoiced amount and any payments made
+    const account = await db('supplier_accounts')
+      .where('supplier_id', invoice.supplier_id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (account) {
+      await db('supplier_accounts')
+        .where('id', account.id)
+        .update({
+          total_invoiced: Math.max(0, parseFloat(account.total_invoiced) - parseFloat(invoice.total_amount)),
+          total_paid: Math.max(0, parseFloat(account.total_paid) - parseFloat(invoice.amount_paid)),
+          balance_due: Math.max(0, parseFloat(account.balance_due) - parseFloat(invoice.balance_due)),
+          updated_at: now()
+        });
+    }
+
+    // Mark all payments for this invoice as voided (for audit trail)
+    await db('supplier_payments')
+      .where('invoice_id', id)
+      .update({
+        notes: db.raw("COALESCE(notes, '') || ' [VOIDED: Invoice voided]'")
+      });
+
+    await db('supplier_invoices').where('id', id).update({
+      status: 'voided',
+      void_reason: reason,
+      voided_at: now(),
+      voided_by: req.user.id,
+      updated_at: now()
+    });
+
+    const updated = await db('supplier_invoices').where('id', id).first();
+    res.json(successResponse(updated));
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;
