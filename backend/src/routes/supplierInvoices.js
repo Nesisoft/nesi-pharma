@@ -110,6 +110,16 @@ router.get('/statistics', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/supplier-invoices/next-number - Get next invoice number
+router.get('/next-number', async (req, res, next) => {
+  try {
+    const invoiceNumber = await generateReferenceNumber(db, 'supplier_invoices', 'invoice_number', 'SI', req.organizationId);
+    res.json(successResponse({ invoice_number: invoiceNumber }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/supplier-invoices/:id
 router.get('/:id', async (req, res, next) => {
   try {

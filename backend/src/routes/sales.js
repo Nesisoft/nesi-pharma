@@ -77,6 +77,24 @@ router.get("/", async (req, res, next) => {
 	}
 });
 
+// GET /api/v1/sales/next-number - Get next sale number
+router.get("/next-number", async (req, res, next) => {
+	try {
+		const targetBranch = req.query.branch_id || req.branchId;
+		const saleNumber = await generateReferenceNumber(
+			db,
+			"sales",
+			"sale_number",
+			"SL",
+			targetBranch,
+			"branch_id"
+		);
+		res.json(successResponse({ sale_number: saleNumber }));
+	} catch (error) {
+		next(error);
+	}
+});
+
 // GET /api/v1/sales/pos-products - Get products with stock for POS
 router.get("/pos-products", async (req, res, next) => {
 	try {

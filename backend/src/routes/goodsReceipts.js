@@ -105,6 +105,16 @@ router.get('/statistics', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/goods-receipts/next-number - Get next GRN number
+router.get('/next-number', async (req, res, next) => {
+  try {
+    const grnNumber = await generateReferenceNumber(db, 'goods_receipts', 'grn_number', 'GRN', req.organizationId);
+    res.json(successResponse({ grn_number: grnNumber }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/goods-receipts/:id
 router.get('/:id', async (req, res, next) => {
   try {

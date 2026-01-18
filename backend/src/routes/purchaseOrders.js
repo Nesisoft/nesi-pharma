@@ -104,6 +104,16 @@ router.get('/statistics', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/purchase-orders/next-number - Get next PO number
+router.get('/next-number', async (req, res, next) => {
+  try {
+    const poNumber = await generateReferenceNumber(db, 'purchase_orders', 'po_number', 'PO', req.organizationId);
+    res.json(successResponse({ po_number: poNumber }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/purchase-orders/pending-receiving - Get POs pending goods receipt
 router.get('/pending-receiving', async (req, res, next) => {
   try {
