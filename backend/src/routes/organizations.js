@@ -10,6 +10,23 @@ const router = express.Router();
 router.use(authenticate);
 router.use(tenantIsolation);
 
+// GET /api/v1/organizations/current - Get current user's organization
+router.get('/current', async (req, res, next) => {
+  try {
+    const organization = await db('organizations')
+      .where('id', req.organizationId)
+      .first();
+
+    if (!organization) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Organization not found'));
+    }
+
+    res.json(successResponse(organization));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/organizations/:id
 router.get('/:id', async (req, res, next) => {
   try {
