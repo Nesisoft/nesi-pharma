@@ -161,10 +161,10 @@ export const api = {
 		get: (id) => api.get(`/purchase-orders/${id}`),
 		create: (data) => api.post("/purchase-orders", data),
 		update: (id, data) => api.put(`/purchase-orders/${id}`, data),
-		approve: (id) => api.post(`/purchase-orders/${id}/approve`, {}),
+		approve: (id) => api.put(`/purchase-orders/${id}/approve`, {}),
 		cancel: (id, reason) =>
-			api.post(`/purchase-orders/${id}/cancel`, { reason }),
-		close: (id) => api.post(`/purchase-orders/${id}/close`, {}),
+			api.put(`/purchase-orders/${id}/cancel`, { reason }),
+		close: (id) => api.put(`/purchase-orders/${id}/close`, {}),
 	},
 
 	// Goods Receipts
@@ -172,9 +172,10 @@ export const api = {
 		list: (params) => api.get("/goods-receipts", params),
 		get: (id) => api.get(`/goods-receipts/${id}`),
 		create: (data) => api.post("/goods-receipts", data),
-		post: (id) => api.post(`/goods-receipts/${id}/post`, {}),
+		update: (id, data) => api.put(`/goods-receipts/${id}`, data),
+		post: (id) => api.put(`/goods-receipts/${id}/post`, {}),
 		cancel: (id, reason) =>
-			api.post(`/goods-receipts/${id}/cancel`, { reason }),
+			api.put(`/goods-receipts/${id}/cancel`, { reason }),
 	},
 
 	// Supplier Invoices
