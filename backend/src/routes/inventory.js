@@ -48,6 +48,62 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/inventory/low-stock - Get low stock items
+router.get('/low-stock', async (req, res, next) => {
+  try {
+    const { branch_id, threshold } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    let query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', req.organizationId)
+      .where('i.is_active', 1)
+      .whereRaw('i.quantity_in_stock <= p.reorder_level');
+
+    if (branchFilter) {
+      query = query.where('i.branch_id', branchFilter);
+    }
+
+    // If custom threshold is provided, use it instead
+    if (threshold) {
+      query = db('inventory as i')
+        .join('products as p', 'i.product_id', 'p.id')
+        .where('p.organization_id', req.organizationId)
+        .where('i.is_active', 1)
+        .where('i.quantity_in_stock', '<=', parseInt(threshold));
+
+      if (branchFilter) {
+        query = query.where('i.branch_id', branchFilter);
+      }
+    }
+
+    // Aggregate stock by product
+    const rawItems = await query
+      .select(
+        'p.id as product_id',
+        'p.name as product_name',
+        'p.generic_name',
+        'p.reorder_level',
+        db.raw('SUM(i.quantity_in_stock) as total_stock')
+      )
+      .groupBy('p.id', 'p.name', 'p.generic_name', 'p.reorder_level')
+      .orderBy('total_stock', 'asc');
+
+    const items = rawItems.map(item => ({
+      product_id: item.product_id,
+      product_name: item.product_name,
+      generic_name: item.generic_name,
+      total_stock: parseInt(item.total_stock) || 0,
+      reorder_level: item.reorder_level || 0,
+      shortage: Math.max(0, (item.reorder_level || 0) - (parseInt(item.total_stock) || 0))
+    }));
+
+    res.json(successResponse(items));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/inventory/:id
 router.get('/:id', async (req, res, next) => {
   try {
