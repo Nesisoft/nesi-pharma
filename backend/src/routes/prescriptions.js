@@ -39,6 +39,107 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/prescriptions/stats - Get prescription statistics
+router.get('/stats', async (req, res, next) => {
+  try {
+    const { branch_id, period = 'month' } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    // Calculate date range
+    const now = new Date();
+    let startDate = new Date();
+    switch (period) {
+      case 'today':
+        startDate.setHours(0, 0, 0, 0);
+        break;
+      case 'week':
+        startDate.setDate(startDate.getDate() - 7);
+        break;
+      case 'month':
+      default:
+        startDate.setMonth(startDate.getMonth() - 1);
+        break;
+      case 'year':
+        startDate.setFullYear(startDate.getFullYear() - 1);
+        break;
+    }
+
+    let baseQuery = db('prescriptions')
+      .where('organization_id', req.organizationId)
+      .where('created_at', '>=', startDate.toISOString());
+
+    if (branchFilter) {
+      baseQuery = baseQuery.where('branch_id', branchFilter);
+    }
+
+    // Total prescriptions
+    const totalResult = await baseQuery.clone().count('* as count').first();
+    const totalPrescriptions = parseInt(totalResult.count) || 0;
+
+    // Prescriptions with customers vs walk-ins
+    const withCustomer = await baseQuery.clone()
+      .whereNotNull('customer_id')
+      .count('* as count')
+      .first();
+
+    const walkIns = totalPrescriptions - (parseInt(withCustomer.count) || 0);
+
+    // Get prescription items count
+    const itemsQuery = db('prescription_items as pi')
+      .join('prescriptions as pr', 'pi.prescription_id', 'pr.id')
+      .where('pr.organization_id', req.organizationId)
+      .where('pr.created_at', '>=', startDate.toISOString());
+
+    if (branchFilter) {
+      itemsQuery.where('pr.branch_id', branchFilter);
+    }
+
+    const itemsResult = await itemsQuery
+      .select(
+        db.raw('COUNT(*) as total_items'),
+        db.raw('SUM(pi.quantity) as total_quantity')
+      )
+      .first();
+
+    // Top prescribed products
+    const topProducts = await db('prescription_items as pi')
+      .join('prescriptions as pr', 'pi.prescription_id', 'pr.id')
+      .join('products as p', 'pi.product_id', 'p.id')
+      .where('pr.organization_id', req.organizationId)
+      .where('pr.created_at', '>=', startDate.toISOString())
+      .modify(qb => {
+        if (branchFilter) qb.where('pr.branch_id', branchFilter);
+      })
+      .select('p.id', 'p.name', 'p.generic_name')
+      .sum('pi.quantity as total_quantity')
+      .count('* as prescription_count')
+      .groupBy('p.id', 'p.name', 'p.generic_name')
+      .orderBy('total_quantity', 'desc')
+      .limit(5);
+
+    res.json(successResponse({
+      totalPrescriptions,
+      withCustomer: parseInt(withCustomer.count) || 0,
+      walkIns,
+      totalItems: parseInt(itemsResult?.total_items) || 0,
+      totalQuantity: parseInt(itemsResult?.total_quantity) || 0,
+      avgItemsPerPrescription: totalPrescriptions > 0
+        ? ((parseInt(itemsResult?.total_items) || 0) / totalPrescriptions).toFixed(1)
+        : '0.0',
+      topProducts: topProducts.map(p => ({
+        id: p.id,
+        name: p.name,
+        genericName: p.generic_name,
+        totalQuantity: parseInt(p.total_quantity) || 0,
+        prescriptionCount: parseInt(p.prescription_count) || 0
+      })),
+      period
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/prescriptions/:id
 router.get('/:id', async (req, res, next) => {
   try {

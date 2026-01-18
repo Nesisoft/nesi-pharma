@@ -11,8 +11,11 @@ import {
   CheckCircle,
   ExternalLink,
   Send,
-  Info
+  Info,
+  Loader2
 } from 'lucide-react';
+import api from '@/api/client';
+import toast from 'react-hot-toast';
 
 export const Support = () => {
   const [feedbackForm, setFeedbackForm] = useState({
@@ -20,13 +23,22 @@ export const Support = () => {
     message: '',
     email: '',
   });
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmitFeedback = (e) => {
+  const handleSubmitFeedback = async (e) => {
     e.preventDefault();
-    // TODO: Implement feedback submission
-    console.log('Feedback submitted:', feedbackForm);
-    alert('Thank you for your feedback! We will get back to you soon.');
-    setFeedbackForm({ subject: '', message: '', email: '' });
+    setSubmitting(true);
+
+    try {
+      await api.post('/feedback', feedbackForm);
+      toast.success('Thank you for your feedback! We will get back to you soon.');
+      setFeedbackForm({ subject: '', message: '', email: '' });
+    } catch (error) {
+      console.error('Error submitting feedback:', error);
+      toast.error(error.message || 'Failed to submit feedback. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const faqs = [
@@ -251,8 +263,15 @@ export const Support = () => {
             />
           </div>
           <div className="flex justify-end">
-            <Button type="submit" variant="primary">
-              Submit Feedback
+            <Button type="submit" variant="primary" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Submitting...
+                </>
+              ) : (
+                'Submit Feedback'
+              )}
             </Button>
           </div>
         </form>
