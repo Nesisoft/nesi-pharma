@@ -159,9 +159,10 @@ export const getAuditLogs = async (organizationId, options = {}) => {
 		return {
 			logs: logs.map((log) => ({
 				...log,
-				old_values_parsed: log.old_values ? JSON.parse(log.old_values) : null,
-				new_values_parsed: log.new_values ? JSON.parse(log.new_values) : null,
-				metadata_parsed: log.metadata ? JSON.parse(log.metadata) : null,
+				// Backend already parses JSON fields, so use them directly
+				old_values_parsed: log.old_values || null,
+				new_values_parsed: log.new_values || null,
+				metadata_parsed: log.metadata || null,
 			})),
 			totalCount,
 			hasMore: offset + limit < totalCount,
