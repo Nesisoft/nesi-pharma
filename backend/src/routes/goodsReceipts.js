@@ -115,6 +115,111 @@ router.get('/next-number', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/goods-receipts/variance-report - Compare ordered vs received quantities
+router.get('/variance-report', async (req, res, next) => {
+  try {
+    const { start_date, end_date, supplier_id, branch_id } = req.query;
+    const branchFilter = branch_id || req.branchId;
+
+    // Build query for PO items with their received quantities
+    let query = db('purchase_order_items as poi')
+      .join('purchase_orders as po', 'poi.po_id', 'po.id')
+      .join('products as p', 'poi.product_id', 'p.id')
+      .join('suppliers as s', 'po.supplier_id', 's.id')
+      .where('po.organization_id', req.organizationId)
+      .whereIn('po.status', ['received', 'partial', 'closed']);
+
+    if (branchFilter) {
+      query = query.where('po.branch_id', branchFilter);
+    }
+
+    if (supplier_id) {
+      query = query.where('po.supplier_id', supplier_id);
+    }
+
+    if (start_date) {
+      query = query.where('po.created_at', '>=', start_date);
+    }
+
+    if (end_date) {
+      query = query.where('po.created_at', '<=', end_date);
+    }
+
+    const items = await query
+      .select(
+        'po.id as po_id',
+        'po.po_number',
+        'po.supplier_id',
+        's.name as supplier_name',
+        'poi.product_id',
+        'p.name as product_name',
+        'p.generic_name',
+        'poi.expected_quantity as ordered_quantity',
+        'poi.received_quantity',
+        'poi.unit_cost',
+        'po.created_at as order_date'
+      )
+      .orderBy('po.created_at', 'desc');
+
+    // Calculate variance for each item
+    const varianceItems = items.map(item => {
+      const orderedQty = parseFloat(item.ordered_quantity) || 0;
+      const receivedQty = parseFloat(item.received_quantity) || 0;
+      const variance = receivedQty - orderedQty;
+      const variancePercentage = orderedQty > 0 ? ((variance / orderedQty) * 100).toFixed(1) : '0.0';
+      const orderedValue = orderedQty * (parseFloat(item.unit_cost) || 0);
+      const receivedValue = receivedQty * (parseFloat(item.unit_cost) || 0);
+
+      return {
+        poId: item.po_id,
+        poNumber: item.po_number,
+        supplierId: item.supplier_id,
+        supplierName: item.supplier_name,
+        productId: item.product_id,
+        productName: item.product_name,
+        genericName: item.generic_name,
+        orderedQuantity: orderedQty,
+        receivedQuantity: receivedQty,
+        variance,
+        variancePercentage,
+        unitCost: parseFloat(item.unit_cost) || 0,
+        orderedValue,
+        receivedValue,
+        valueVariance: receivedValue - orderedValue,
+        orderDate: item.order_date,
+        status: variance === 0 ? 'complete' : variance < 0 ? 'under' : 'over'
+      };
+    });
+
+    // Calculate summary
+    const totalOrdered = varianceItems.reduce((sum, i) => sum + i.orderedQuantity, 0);
+    const totalReceived = varianceItems.reduce((sum, i) => sum + i.receivedQuantity, 0);
+    const totalOrderedValue = varianceItems.reduce((sum, i) => sum + i.orderedValue, 0);
+    const totalReceivedValue = varianceItems.reduce((sum, i) => sum + i.receivedValue, 0);
+    const underReceivedItems = varianceItems.filter(i => i.status === 'under').length;
+    const overReceivedItems = varianceItems.filter(i => i.status === 'over').length;
+    const completeItems = varianceItems.filter(i => i.status === 'complete').length;
+
+    res.json(successResponse({
+      items: varianceItems,
+      summary: {
+        totalItems: varianceItems.length,
+        totalOrdered,
+        totalReceived,
+        totalVariance: totalReceived - totalOrdered,
+        totalOrderedValue,
+        totalReceivedValue,
+        totalValueVariance: totalReceivedValue - totalOrderedValue,
+        underReceivedItems,
+        overReceivedItems,
+        completeItems
+      }
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/goods-receipts/:id
 router.get('/:id', async (req, res, next) => {
   try {
