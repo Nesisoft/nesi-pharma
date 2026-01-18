@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -246,6 +246,23 @@ router.post('/open', async (req, res, next) => {
 
     await db('cash_sessions').insert(session);
 
+    // Create audit log for opening cash session
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: targetBranch,
+      entityType: 'cash_session',
+      entityId: session.id,
+      action: 'open',
+      description: `Cash session ${session.session_number} opened with balance ${opening_balance}`,
+      newValues: {
+        session_number: session.session_number,
+        opening_balance
+      },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.status(201).json(successResponse(session));
   } catch (error) {
     next(error);
@@ -332,6 +349,32 @@ router.post('/:id/close', async (req, res, next) => {
     });
 
     const updated = await db('cash_sessions').where('id', id).first();
+
+    // Create audit log for closing cash session
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: session.branch_id,
+      entityType: 'cash_session',
+      entityId: id,
+      action: 'close',
+      description: `Cash session ${session.session_number} closed with balance ${closing_balance} (variance: ${variance.toFixed(2)})`,
+      oldValues: {
+        opening_balance: session.opening_balance,
+        status: 'open'
+      },
+      newValues: {
+        closing_balance,
+        expected_balance: expectedBalance,
+        variance,
+        cash_sales: cashSales,
+        transaction_count: transactionCount?.count || 0,
+        status: 'closed'
+      },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.json(successResponse(updated));
   } catch (error) {
     next(error);

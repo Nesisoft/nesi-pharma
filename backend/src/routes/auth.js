@@ -2,7 +2,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
 import { generateToken, authenticate } from '../middleware/auth.js';
-import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -64,6 +64,19 @@ router.post('/login', async (req, res, next) => {
     // Remove password hash from response
     const { password_hash, ...userWithoutPassword } = user;
 
+    // Create audit log for login
+    await createAuditLog(db, {
+      organizationId: user.organization_id,
+      userId: user.id,
+      branchId: user.branch_id,
+      entityType: 'user',
+      entityId: user.id,
+      action: 'login',
+      description: `User ${user.username} logged in`,
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.json(successResponse({
       token,
       user: userWithoutPassword,
@@ -84,6 +97,19 @@ router.post('/logout', authenticate, async (req, res, next) => {
     if (token) {
       await db('sessions').where('token', token).delete();
     }
+
+    // Create audit log for logout
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user',
+      entityId: req.user.id,
+      action: 'logout',
+      description: `User ${req.user.username} logged out`,
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
 
     res.json(successResponse({ message: 'Logged out successfully' }));
   } catch (error) {
@@ -155,6 +181,19 @@ router.post('/change-password', authenticate, async (req, res, next) => {
         password_reset_at: now(),
         updated_at: now()
       });
+
+    // Create audit log for password change
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user',
+      entityId: req.user.id,
+      action: 'password_change',
+      description: `User ${req.user.username} changed their password`,
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
 
     res.json(successResponse({ message: 'Password changed successfully' }));
   } catch (error) {
