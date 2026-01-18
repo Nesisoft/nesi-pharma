@@ -973,6 +973,84 @@ router.get('/fefo-recommendations', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/reports/product-performance - Product performance metrics
+router.get('/product-performance', async (req, res, next) => {
+  try {
+    const { period = 'month', branch_id, limit = 50 } = req.query;
+    const branchFilter = branch_id || req.branchId;
+    const { start, end } = getDateRange(period);
+
+    let query = db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .join('products as p', 'si.product_id', 'p.id')
+      .where('s.sale_date', '>=', start)
+      .where('s.sale_date', '<=', end)
+      .where('s.status', 'completed')
+      .where('p.organization_id', req.organizationId);
+
+    if (branchFilter) {
+      query = query.where('s.branch_id', branchFilter);
+    }
+
+    const rawProducts = await query
+      .select(
+        'p.id',
+        'p.name',
+        'p.generic_name',
+        db.raw('SUM(si.quantity) as quantity_sold'),
+        db.raw('SUM(si.subtotal) as revenue'),
+        db.raw('SUM(si.cost_price * si.quantity) as cost'),
+        db.raw('SUM((si.unit_price - COALESCE(si.cost_price, 0)) * si.quantity) as profit')
+      )
+      .groupBy('p.id', 'p.name', 'p.generic_name')
+      .orderBy('profit', 'desc')
+      .limit(parseInt(limit));
+
+    const products = rawProducts.map(p => {
+      const revenue = parseFloat(p.revenue) || 0;
+      const cost = parseFloat(p.cost) || 0;
+      const profit = parseFloat(p.profit) || 0;
+      const profitMargin = revenue > 0 ? ((profit / revenue) * 100) : 0;
+
+      return {
+        productId: p.id,
+        name: p.name,
+        genericName: p.generic_name,
+        quantitySold: parseInt(p.quantity_sold) || 0,
+        revenue,
+        cost,
+        profit,
+        profitMargin: profitMargin.toFixed(1)
+      };
+    });
+
+    // Calculate summary metrics
+    const totalProducts = products.length;
+    const totalProfit = products.reduce((sum, p) => sum + p.profit, 0);
+    const totalRevenue = products.reduce((sum, p) => sum + p.revenue, 0);
+    const avgProfitMargin = totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100) : 0;
+
+    // Find top and worst performers (by profit)
+    const topPerformer = products.length > 0 ? products[0] : null;
+    const worstPerformer = products.length > 0 ? products[products.length - 1] : null;
+
+    res.json(successResponse({
+      products,
+      totalProducts,
+      topPerformer,
+      worstPerformer,
+      avgProfitMargin: avgProfitMargin.toFixed(1),
+      summary: {
+        totalRevenue,
+        totalProfit,
+        avgProfitMargin: avgProfitMargin.toFixed(1)
+      }
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/reports/sales (original)
 router.get('/sales', async (req, res, next) => {
   try {
