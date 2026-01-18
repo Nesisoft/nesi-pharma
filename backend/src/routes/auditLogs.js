@@ -36,12 +36,13 @@ router.get('/summary', async (req, res, next) => {
         startDate.setHours(0, 0, 0, 0);
     }
 
+    // Use table-qualified column names to avoid ambiguity when joining
     let baseQuery = db('audit_logs')
-      .where('organization_id', req.organizationId)
-      .where('created_at', '>=', startDate.toISOString());
+      .where('audit_logs.organization_id', req.organizationId)
+      .where('audit_logs.created_at', '>=', startDate.toISOString());
 
     if (branch_id) {
-      baseQuery = baseQuery.where('branch_id', branch_id);
+      baseQuery = baseQuery.where('audit_logs.branch_id', branch_id);
     }
 
     // Total events
@@ -50,9 +51,9 @@ router.get('/summary', async (req, res, next) => {
 
     // Entity counts
     const entityResults = await baseQuery.clone()
-      .select('entity_type')
+      .select('audit_logs.entity_type')
       .count('* as count')
-      .groupBy('entity_type');
+      .groupBy('audit_logs.entity_type');
 
     const entityCounts = {};
     entityResults.forEach(row => {
@@ -61,9 +62,9 @@ router.get('/summary', async (req, res, next) => {
 
     // Action counts
     const actionResults = await baseQuery.clone()
-      .select('action')
+      .select('audit_logs.action')
       .count('* as count')
-      .groupBy('action');
+      .groupBy('audit_logs.action');
 
     const actionCounts = {};
     actionResults.forEach(row => {
