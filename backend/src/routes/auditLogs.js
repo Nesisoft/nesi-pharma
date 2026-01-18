@@ -9,6 +9,94 @@ const router = express.Router();
 router.use(authenticate);
 router.use(tenantIsolation);
 
+// GET /api/v1/audit-logs/summary - Get audit summary statistics
+router.get('/summary', async (req, res, next) => {
+  try {
+    const { period = 'today', branch_id } = req.query;
+
+    // Calculate date range based on period
+    const now = new Date();
+    let startDate = new Date();
+
+    switch (period) {
+      case 'today':
+        startDate.setHours(0, 0, 0, 0);
+        break;
+      case 'yesterday':
+        startDate.setDate(startDate.getDate() - 1);
+        startDate.setHours(0, 0, 0, 0);
+        break;
+      case 'week':
+        startDate.setDate(startDate.getDate() - 7);
+        break;
+      case 'month':
+        startDate.setMonth(startDate.getMonth() - 1);
+        break;
+      default:
+        startDate.setHours(0, 0, 0, 0);
+    }
+
+    let baseQuery = db('audit_logs')
+      .where('organization_id', req.organizationId)
+      .where('created_at', '>=', startDate.toISOString());
+
+    if (branch_id) {
+      baseQuery = baseQuery.where('branch_id', branch_id);
+    }
+
+    // Total events
+    const totalResult = await baseQuery.clone().count('* as count').first();
+    const totalEvents = parseInt(totalResult.count) || 0;
+
+    // Entity counts
+    const entityResults = await baseQuery.clone()
+      .select('entity_type')
+      .count('* as count')
+      .groupBy('entity_type');
+
+    const entityCounts = {};
+    entityResults.forEach(row => {
+      entityCounts[row.entity_type] = parseInt(row.count) || 0;
+    });
+
+    // Action counts
+    const actionResults = await baseQuery.clone()
+      .select('action')
+      .count('* as count')
+      .groupBy('action');
+
+    const actionCounts = {};
+    actionResults.forEach(row => {
+      actionCounts[row.action] = parseInt(row.count) || 0;
+    });
+
+    // User counts (top users by activity)
+    const userResults = await baseQuery.clone()
+      .leftJoin('users as u', 'audit_logs.user_id', 'u.id')
+      .select('audit_logs.user_id', 'u.full_name', 'u.username')
+      .count('* as count')
+      .groupBy('audit_logs.user_id', 'u.full_name', 'u.username')
+      .orderBy('count', 'desc')
+      .limit(10);
+
+    const userCounts = {};
+    userResults.forEach(row => {
+      const userName = row.full_name || row.username || 'Unknown';
+      userCounts[userName] = parseInt(row.count) || 0;
+    });
+
+    res.json(successResponse({
+      totalEvents,
+      entityCounts,
+      actionCounts,
+      userCounts,
+      period
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/audit-logs
 router.get('/', async (req, res, next) => {
   try {
