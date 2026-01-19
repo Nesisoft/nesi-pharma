@@ -1,5 +1,5 @@
 import express from 'express';
-import { getDb } from '../config/database.js';
+import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { successResponse, errorResponse, generateId, now } from '../utils/helpers.js';
 
@@ -41,7 +41,6 @@ const BACKUP_TABLES = [
 // GET /api/v1/backup/export - Export all data for backup
 router.get('/export', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
 
     const backupData = {
@@ -84,7 +83,6 @@ router.get('/export', async (req, res, next) => {
 // POST /api/v1/backup/restore - Restore data from backup
 router.post('/restore', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
     const { data } = req.body;
 
@@ -158,7 +156,6 @@ router.post('/restore', async (req, res, next) => {
 // GET /api/v1/backup/stats - Get database statistics
 router.get('/stats', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
 
     const tableStats = {};
@@ -204,7 +201,6 @@ router.get('/stats', async (req, res, next) => {
 // GET /api/v1/backup/schedule - Get backup schedule settings
 router.get('/schedule', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
 
     const schedule = await db('backup_schedules')
@@ -234,7 +230,6 @@ router.get('/schedule', async (req, res, next) => {
 // PUT /api/v1/backup/schedule - Update backup schedule settings
 router.put('/schedule', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
     const {
       schedule_type,
@@ -295,7 +290,6 @@ router.put('/schedule', async (req, res, next) => {
 // POST /api/v1/backup/run-scheduled - Run a scheduled backup
 router.post('/run-scheduled', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
 
     // Get schedule settings
@@ -373,7 +367,6 @@ router.post('/run-scheduled', async (req, res, next) => {
 // POST /api/v1/backup/history - Record a backup in history
 router.post('/history', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
     const {
       type,
@@ -409,7 +402,6 @@ router.post('/history', async (req, res, next) => {
 // GET /api/v1/backup/history - Get backup history
 router.get('/history', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
     const { limit = 50, offset = 0, type, status } = req.query;
 
@@ -438,7 +430,6 @@ router.get('/history', async (req, res, next) => {
 // POST /api/v1/backup/history/cleanup - Delete old backup history records
 router.post('/history/cleanup', async (req, res, next) => {
   try {
-    const db = getDb();
     const organizationId = req.organizationId;
     const { keepLast = 100 } = req.body;
 
