@@ -205,22 +205,28 @@ router.get('/schedule', async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
 
-    const schedule = await db('backup_schedules')
+    let schedule = await db('backup_schedules')
       .where('organization_id', organizationId)
       .first();
 
     if (!schedule) {
-      // Return default schedule
-      return res.json(successResponse({
-        id: null,
+      // Auto-create a default schedule for this organization
+      const newSchedule = {
+        id: generateId(),
+        organization_id: organizationId,
         schedule_type: 'daily',
         enabled: false,
         backup_destination: 'local',
         preferred_time: '02:00',
         preferred_day: 0,
         last_run: null,
-        next_run: null
-      }));
+        next_run: null,
+        created_at: now(),
+        updated_at: now()
+      };
+
+      await db('backup_schedules').insert(newSchedule);
+      schedule = newSchedule;
     }
 
     res.json(successResponse(schedule));
