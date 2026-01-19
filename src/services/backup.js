@@ -453,7 +453,8 @@ export const getBackupSchedule = async () => {
 /**
  * Update backup schedule settings via API
  */
-export const updateBackupSchedule = async (settings) => {
+export const updateBackupSchedule = async (organizationId, settings) => {
+	// organizationId is ignored - backend gets it from auth token
 	const response = await api.put("/backup/schedule", settings);
 	if (!response.success) {
 		throw new Error(
