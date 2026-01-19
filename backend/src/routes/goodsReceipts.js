@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -302,6 +302,20 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
       });
     }
 
+    // Audit log for GRN creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: receipt.branch_id,
+      entityType: 'goods_receipt',
+      entityId: receipt.id,
+      action: 'create',
+      description: `Created goods receipt ${receipt.grn_number} for ${totalCost.toFixed(2)}`,
+      newValues: { grn_number: receipt.grn_number, supplier_id, total_received_cost: totalCost, items_count: items.length },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.status(201).json(successResponse(receipt));
   } catch (error) {
     next(error);
@@ -425,6 +439,21 @@ router.put('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, nex
       updated_at: now()
     });
 
+    // Audit log for GRN posting
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: receipt.branch_id,
+      entityType: 'goods_receipt',
+      entityId: id,
+      action: 'post',
+      description: `Posted goods receipt ${receipt.grn_number} - inventory updated`,
+      oldValues: { status: 'draft' },
+      newValues: { status: 'posted', items_count: items.length },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     const updated = await db('goods_receipts').where('id', id).first();
     res.json(successResponse(updated));
   } catch (error) {
@@ -457,6 +486,21 @@ router.put('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, n
       cancelled_at: now(),
       cancelled_by: req.user.id,
       updated_at: now()
+    });
+
+    // Audit log for GRN cancellation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: receipt.branch_id,
+      entityType: 'goods_receipt',
+      entityId: id,
+      action: 'cancel',
+      description: `Cancelled goods receipt ${receipt.grn_number}`,
+      oldValues: { status: 'draft' },
+      newValues: { status: 'cancelled', reason },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
     });
 
     const updated = await db('goods_receipts').where('id', id).first();

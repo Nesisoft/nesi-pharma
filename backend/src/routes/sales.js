@@ -10,6 +10,7 @@ import {
 	parsePagination,
 	paginatedResponse,
 	generateReferenceNumber,
+	createAuditLog,
 } from "../utils/helpers.js";
 
 const router = express.Router();
@@ -383,6 +384,25 @@ router.post("/", async (req, res, next) => {
 					});
 			}
 		}
+
+		// Create audit log for sale
+		await createAuditLog(db, {
+			organizationId: req.organizationId,
+			userId: req.user.id,
+			branchId: targetBranch,
+			entityType: 'sale',
+			entityId: sale.id,
+			action: 'create',
+			description: `Sale ${sale.sale_number} completed for ${total_amount.toFixed(2)}`,
+			newValues: {
+				sale_number: sale.sale_number,
+				total_amount,
+				payment_method,
+				item_count: items.length
+			},
+			ipAddress: req.ip || req.connection?.remoteAddress,
+			userAgent: req.headers['user-agent']
+		});
 
 		res.status(201).json(successResponse(sale));
 	} catch (error) {

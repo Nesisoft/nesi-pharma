@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -95,6 +95,20 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
 
     await db('users').insert(user);
 
+    // Audit log for user creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user',
+      entityId: user.id,
+      action: 'create',
+      description: `Created user ${user.username} with role ${user.role}`,
+      newValues: { username: user.username, role: user.role, full_name: user.full_name },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     const { password_hash: _, ...userWithoutPassword } = user;
 
     res.status(201).json(successResponse(userWithoutPassword));
@@ -138,6 +152,21 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
       .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'created_at', 'updated_at')
       .first();
 
+    // Audit log for user update
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user',
+      entityId: id,
+      action: 'update',
+      description: `Updated user ${existing.username}`,
+      oldValues: { role: existing.role, is_active: existing.is_active },
+      newValues: updates,
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.json(successResponse(user));
   } catch (error) {
     next(error);
@@ -167,6 +196,21 @@ router.delete('/:id', requireRole('admin'), async (req, res, next) => {
 
     // Invalidate all sessions
     await db('sessions').where('user_id', id).delete();
+
+    // Audit log for user deactivation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user',
+      entityId: id,
+      action: 'deactivate',
+      description: `Deactivated user ${existing.username}`,
+      oldValues: { is_active: 1 },
+      newValues: { is_active: 0 },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
 
     res.json(successResponse({ message: 'User deactivated successfully' }));
   } catch (error) {

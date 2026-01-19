@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -205,6 +205,20 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
         notes: item.notes || null
       });
     }
+
+    // Audit log for prescription creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: prescription.branch_id,
+      entityType: 'prescription',
+      entityId: prescription.id,
+      action: 'create',
+      description: `Created prescription ${prescription.prescription_number}${prescriber_name ? ` by ${prescriber_name}` : ''}`,
+      newValues: { prescription_number: prescription.prescription_number, prescriber_name, items_count: items.length },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
 
     res.status(201).json(successResponse(prescription));
   } catch (error) {

@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -177,6 +177,24 @@ router.post('/adjust', requireRole('admin', 'pharmacist'), async (req, res, next
       created_at: now()
     });
 
+    // Get product name for audit log
+    const product = await db('products').where('id', product_id).first();
+
+    // Audit log for stock adjustment
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: targetBranch,
+      entityType: 'inventory',
+      entityId: inventory.id,
+      action: 'adjustment',
+      description: `Stock adjustment for ${product?.name || 'product'} (${batch_number}): ${adjustment_quantity > 0 ? '+' : ''}${adjustment_quantity}`,
+      oldValues: { quantity: previousQuantity },
+      newValues: { quantity: newQuantity, reason },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     const updated = await db('inventory').where('id', inventory.id).first();
 
     res.json(successResponse(updated));
@@ -303,6 +321,20 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
       .where('i.id', inventory.id)
       .select('i.*', 'p.name as product_name', 'p.generic_name', 'p.reorder_level')
       .first();
+
+    // Audit log for stock received
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: targetBranch,
+      entityType: 'inventory',
+      entityId: inventory.id,
+      action: 'receive',
+      description: `Received stock for ${product.name} (${batch_number}): ${quantity} units`,
+      newValues: { batch_number, quantity, cost_price, selling_price },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
 
     res.status(201).json(successResponse(result));
   } catch (error) {

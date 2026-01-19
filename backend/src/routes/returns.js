@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -203,6 +203,20 @@ router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res,
       refund_total: newRefundTotal,
       net_amount: newNetAmount,
       updated_at: now()
+    });
+
+    // Audit log for return/refund
+    await createAuditLog(db, {
+      organizationId: sale.organization_id,
+      userId: req.user.id,
+      branchId: sale.branch_id,
+      entityType: 'return',
+      entityId: returnRecord.id,
+      action: 'create',
+      description: `Processed return ${returnRecord.return_number} for sale ${sale.sale_number} - refund ${totalRefund.toFixed(2)}`,
+      newValues: { return_number: returnRecord.return_number, sale_number: sale.sale_number, total_refund: totalRefund, items_count: items.length },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
     });
 
     res.status(201).json(successResponse(returnRecord));

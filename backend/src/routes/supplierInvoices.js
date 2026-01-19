@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -204,6 +204,20 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
       });
     }
 
+    // Audit log for invoice creation
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: invoice.branch_id,
+      entityType: 'supplier_invoice',
+      entityId: invoice.id,
+      action: 'create',
+      description: `Created supplier invoice ${invoice.invoice_number} for ${totalAmount.toFixed(2)}`,
+      newValues: { invoice_number: invoice.invoice_number, supplier_id, total_amount: totalAmount },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
     res.status(201).json(successResponse(invoice));
   } catch (error) {
     next(error);
@@ -250,6 +264,21 @@ router.post('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, ne
       posted_at: now(),
       posted_by: req.user.id,
       updated_at: now()
+    });
+
+    // Audit log for invoice posting
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: invoice.branch_id,
+      entityType: 'supplier_invoice',
+      entityId: id,
+      action: 'post',
+      description: `Posted supplier invoice ${invoice.invoice_number} for ${invoice.total_amount}`,
+      oldValues: { status: 'draft' },
+      newValues: { status: 'posted' },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
     });
 
     const updated = await db('supplier_invoices').where('id', id).first();
@@ -372,6 +401,21 @@ router.put('/:id/void', requireRole('admin'), async (req, res, next) => {
       voided_at: now(),
       voided_by: req.user.id,
       updated_at: now()
+    });
+
+    // Audit log for invoice void
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: invoice.branch_id,
+      entityType: 'supplier_invoice',
+      entityId: id,
+      action: 'void',
+      description: `Voided supplier invoice ${invoice.invoice_number} - ${reason}`,
+      oldValues: { status: invoice.status, total_amount: invoice.total_amount },
+      newValues: { status: 'voided', void_reason: reason },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
     });
 
     const updated = await db('supplier_invoices').where('id', id).first();
