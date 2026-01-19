@@ -34,6 +34,7 @@ import settingsRoutes from "./routes/settings.js";
 import alertsRoutes from "./routes/alerts.js";
 import notificationsRoutes from "./routes/notifications.js";
 import feedbackRoutes from "./routes/feedback.js";
+import backupRoutes from "./routes/backup.js";
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -108,6 +109,7 @@ app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/alerts", alertsRoutes);
 app.use("/api/v1/notifications", notificationsRoutes);
 app.use("/api/v1/feedback", feedbackRoutes);
+app.use("/api/v1/backup", backupRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {
