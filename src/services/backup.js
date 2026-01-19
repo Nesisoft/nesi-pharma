@@ -396,7 +396,8 @@ export const recordBackupHistory = async (backupData) => {
 /**
  * Get backup history via API
  */
-export const getBackupHistory = async (options = {}) => {
+export const getBackupHistory = async (organizationId, options = {}) => {
+	// organizationId is ignored - backend gets it from auth token
 	const response = await api.get("/backup/history", options);
 	if (!response.success) {
 		throw new Error(response.error?.message || "Failed to get backup history");
@@ -433,7 +434,8 @@ export const SCHEDULE_TYPES = {
 /**
  * Get backup schedule settings via API
  */
-export const getBackupSchedule = async () => {
+export const getBackupSchedule = async (organizationId) => {
+	// organizationId is ignored - backend gets it from auth token
 	const response = await api.get("/backup/schedule");
 	if (!response.success) {
 		// Return default schedule if not found
@@ -500,10 +502,14 @@ export const checkScheduledBackups = async () => {
 /**
  * Start the backup scheduler (call on app init)
  */
-export const startBackupScheduler = (checkIntervalMinutes = 5) => {
+export const startBackupScheduler = (organizationId, checkIntervalMinutes = 5) => {
+	// organizationId is ignored - kept for API compatibility with caller
 	if (schedulerInterval) {
 		clearInterval(schedulerInterval);
 	}
+
+	// Ensure we have a valid number for the interval
+	const interval = typeof checkIntervalMinutes === 'number' ? checkIntervalMinutes : 5;
 
 	// Check every N minutes
 	schedulerInterval = setInterval(async () => {
@@ -513,7 +519,7 @@ export const startBackupScheduler = (checkIntervalMinutes = 5) => {
 		} catch (error) {
 			console.error("Scheduler check failed:", error);
 		}
-	}, checkIntervalMinutes * 60 * 1000);
+	}, interval * 60 * 1000);
 
 	// Also run immediately
 	checkScheduledBackups().catch(console.error);
@@ -534,7 +540,8 @@ export const stopBackupScheduler = () => {
 /**
  * Get scheduler status
  */
-export const getSchedulerStatus = async () => {
+export const getSchedulerStatus = async (organizationId) => {
+	// organizationId is ignored - kept for API compatibility with caller
 	const schedule = await getBackupSchedule();
 
 	return {
