@@ -1,12 +1,14 @@
 import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
+import { tenantIsolation } from '../middleware/tenant.js';
 import { successResponse, errorResponse, generateId, now } from '../utils/helpers.js';
 
 const router = express.Router();
 
-// Apply authentication to all routes
+// Apply authentication and tenant isolation to all routes
 router.use(authenticate);
+router.use(tenantIsolation);
 
 // Tables to include in backup (in order for proper foreign key handling)
 const BACKUP_TABLES = [
