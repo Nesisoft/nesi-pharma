@@ -101,10 +101,8 @@ router.post('/initialize', async (req, res, next) => {
         address: organization.address || null,
         phone: organization.phone || null,
         email: organization.email || null,
-        tax_number: organization.tax_number || null,
-        license_number: organization.license_number || null,
-        logo_url: null,
-        settings: JSON.stringify({}),
+        subscription_tier: 'basic',
+        license_key: null,
         is_active: 1,
         created_at: timestamp,
         updated_at: timestamp
@@ -118,15 +116,12 @@ router.post('/initialize', async (req, res, next) => {
         id: branchId,
         organization_id: organizationId,
         name: branch.name,
-        code: branch.code || 'MAIN',
         address: branch.address || organization.address || null,
         phone: branch.phone || organization.phone || null,
         email: branch.email || organization.email || null,
         is_main: 1,
         is_active: 1,
-        settings: JSON.stringify({}),
-        created_at: timestamp,
-        updated_at: timestamp
+        created_at: timestamp
       };
 
       await trx('branches').insert(branchData);
@@ -144,11 +139,9 @@ router.post('/initialize', async (req, res, next) => {
         email: admin.email || null,
         phone: admin.phone || null,
         role: 'admin',
-        permissions: JSON.stringify(['*']), // Full permissions
         is_active: 1,
-        is_deletable: 0, // First admin cannot be deleted
-        must_change_password: 0,
-        failed_login_attempts: 0,
+        is_deletable: 0, // First admin cannot be deleted (added by migration 019)
+        password_reset_required: false,
         created_at: timestamp,
         updated_at: timestamp
       };
