@@ -20,7 +20,10 @@
     "electron:build:win": "npm run build && electron-builder --win",
     "electron:build:mac": "npm run build && electron-builder --mac",
     "electron:build:linux": "npm run build && electron-builder --linux",
-    "postinstall": "electron-builder install-app-deps"
+    "postinstall": "electron-builder install-app-deps",
+    "backend:install": "cd backend && npm install",
+    "electron:rebuild": "electron-rebuild -f -w better-sqlite3",
+    "electron:prepare": "npm run backend:install && npm run electron:rebuild"
   },
   "dependencies": {
     "@headlessui/react": "^2.2.9",
@@ -56,6 +59,7 @@
     "better-sqlite3": "^12.5.0",
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
+    "@electron/rebuild": "^3.6.0",
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8",
     "eslint": "^9.39.1",
@@ -87,10 +91,14 @@
         "to": "backend",
         "filter": [
           "**/*",
-          "!node_modules/**/*",
-          "!data/**/*"
+          "!data/**/*",
+          "!.env*"
         ]
       }
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "**/node_modules/better-sqlite3/**/*"
     ],
     "win": {
       "target": [

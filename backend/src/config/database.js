@@ -22,11 +22,18 @@ if (tier === 'enterprise' && knexConfig.enterprise_read && process.env.DB_READ_H
 
 // Ensure data directory exists for SQLite
 export async function initializeDatabase() {
-  if (environment === 'development' || environment === 'test') {
-    const dataDir = path.join(__dirname, '..', '..', 'data');
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
-    }
+  // Determine data directory from DB_PATH or default location
+  let dataDir;
+  if (process.env.DB_PATH) {
+    // Use the directory containing the DB file
+    dataDir = path.dirname(process.env.DB_PATH);
+  } else if (environment === 'development' || environment === 'test') {
+    dataDir = path.join(__dirname, '..', '..', 'data');
+  }
+
+  if (dataDir && !fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+    console.log(`Created data directory: ${dataDir}`);
   }
 
   // Run migrations

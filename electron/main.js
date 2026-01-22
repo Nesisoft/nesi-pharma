@@ -50,6 +50,31 @@ function getDataPath() {
 }
 
 /**
+ * Check if backend is responding
+ */
+async function checkBackendHealth() {
+  try {
+    const response = await fetch(`http://localhost:${BACKEND_PORT}/api/v1/health`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Wait for backend to be ready
+ */
+async function waitForBackend(maxAttempts = 30, interval = 1000) {
+  for (let i = 0; i < maxAttempts; i++) {
+    if (await checkBackendHealth()) {
+      return true;
+    }
+    await new Promise(resolve => setTimeout(resolve, interval));
+  }
+  return false;
+}
+
+/**
  * Start the Express backend server
  */
 async function startBackend() {
@@ -69,29 +94,30 @@ async function startBackend() {
       DATA_DIR: dataPath,
     };
 
-    // In development, use node to run the backend
-    if (isDev) {
-      backendProcess = spawn('node', ['src/index.js'], {
-        cwd: backendPath,
-        env,
-        stdio: ['pipe', 'pipe', 'pipe']
-      });
-    } else {
-      // In production, run the bundled backend
-      const backendEntry = path.join(backendPath, 'src', 'index.js');
-      backendProcess = spawn(process.execPath, [backendEntry], {
-        cwd: backendPath,
-        env,
-        stdio: ['pipe', 'pipe', 'pipe']
-      });
+    // Determine the Node executable to use
+    // In production, we look for bundled Node or use system Node
+    let nodeExecutable = 'node';
+
+    if (!isDev) {
+      // Check for bundled Node.js in resources
+      const bundledNode = path.join(process.resourcesPath, 'node', process.platform === 'win32' ? 'node.exe' : 'node');
+      if (fs.existsSync(bundledNode)) {
+        nodeExecutable = bundledNode;
+      }
+      // Otherwise fall back to system Node
     }
+
+    const backendEntry = path.join('src', 'index.js');
+
+    backendProcess = spawn(nodeExecutable, [backendEntry], {
+      cwd: backendPath,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: process.platform === 'win32' // Use shell on Windows for PATH resolution
+    });
 
     backendProcess.stdout.on('data', (data) => {
       console.log(`Backend: ${data}`);
-      // Check if server is ready
-      if (data.toString().includes('Server running')) {
-        resolve();
-      }
     });
 
     backendProcess.stderr.on('data', (data) => {
@@ -108,10 +134,16 @@ async function startBackend() {
       backendProcess = null;
     });
 
-    // Timeout after 30 seconds
-    setTimeout(() => {
-      resolve(); // Resolve anyway to allow window to open
-    }, 30000);
+    // Wait for backend to be ready via health check
+    waitForBackend(30, 1000).then((isReady) => {
+      if (isReady) {
+        console.log('Backend is ready and responding');
+        resolve();
+      } else {
+        console.warn('Backend did not respond in time, continuing anyway');
+        resolve();
+      }
+    });
   });
 }
 
