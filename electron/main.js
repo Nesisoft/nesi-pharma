@@ -5,11 +5,13 @@
  * It creates the browser window and manages the application lifecycle.
  */
 
-import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { spawn } from 'child_process';
 import fs from 'fs';
+import { createMenu } from './menu.js';
+import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +19,7 @@ const __dirname = path.dirname(__filename);
 // Keep a global reference of the window object
 let mainWindow = null;
 let backendProcess = null;
+let tray = null;
 
 // Environment detection
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
@@ -252,6 +255,48 @@ function setupIpcHandlers() {
     const pdfData = await mainWindow.webContents.printToPDF(options);
     return pdfData;
   });
+
+  // Check for updates
+  ipcMain.handle('updater:check', async () => {
+    if (!isDev) {
+      checkForUpdates();
+      return { success: true };
+    }
+    return { success: false, message: 'Updates not available in development' };
+  });
+}
+
+/**
+ * Create system tray icon
+ */
+function createTray() {
+  // Look for tray icon in various locations
+  const iconPaths = [
+    path.join(__dirname, '..', 'public', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(process.resourcesPath || '', 'icon.png'),
+  ];
+
+  let iconPath = iconPaths.find(p => fs.existsSync(p));
+
+  if (!iconPath) {
+    console.log('No tray icon found, skipping tray creation');
+    return;
+  }
+
+  const icon = nativeImage.createFromPath(iconPath);
+  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  tray.setToolTip('PharmaPMS');
+
+  tray.on('click', () => {
+    if (mainWindow) {
+      if (mainWindow.isVisible()) {
+        mainWindow.focus();
+      } else {
+        mainWindow.show();
+      }
+    }
+  });
 }
 
 /**
@@ -274,6 +319,21 @@ app.whenReady().then(async () => {
 
   // Create the main window
   createWindow();
+
+  // Setup application menu
+  createMenu(mainWindow);
+
+  // Initialize auto-updater (only in production)
+  if (!isDev) {
+    initUpdater(mainWindow);
+    // Check for updates silently on startup (after 5 seconds)
+    setTimeout(() => {
+      checkForUpdatesSilent();
+    }, 5000);
+  }
+
+  // Create system tray (optional)
+  createTray();
 
   // On macOS, re-create window when dock icon is clicked
   app.on('activate', () => {

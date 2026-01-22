@@ -27,6 +27,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
   print: (options) => ipcRenderer.invoke('print:page', options),
   printToPDF: (options) => ipcRenderer.invoke('print:pdf', options),
 
+  // Auto-updater
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+
+  // Menu event listeners
+  onMenuNavigate: (callback) => {
+    ipcRenderer.on('menu:navigate', (event, path) => callback(path));
+  },
+  onMenuNewSale: (callback) => {
+    ipcRenderer.on('menu:newSale', () => callback());
+  },
+  onMenuExport: (callback) => {
+    ipcRenderer.on('menu:export', () => callback());
+  },
+  onMenuCheckUpdates: (callback) => {
+    ipcRenderer.on('menu:checkUpdates', () => callback());
+  },
+  onMenuAbout: (callback) => {
+    ipcRenderer.on('menu:about', () => callback());
+  },
+  onUpdaterStatus: (callback) => {
+    ipcRenderer.on('updater:status', (event, message) => callback(message));
+  },
+
+  // Remove listeners (for cleanup)
+  removeAllListeners: (channel) => {
+    ipcRenderer.removeAllListeners(channel);
+  },
+
   // Platform detection
   platform: process.platform,
   isElectron: true,
