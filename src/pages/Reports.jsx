@@ -363,7 +363,9 @@ export const Reports = () => {
             <Card title="Payment Methods" subtitle="Breakdown by payment type">
               {salesSummary?.paymentBreakdown && Object.keys(salesSummary.paymentBreakdown).length > 0 ? (
                 <div className="space-y-3">
-                  {Object.entries(salesSummary.paymentBreakdown).map(([method, amount]) => {
+                  {Object.entries(salesSummary.paymentBreakdown).map(([method, data]) => {
+                    // data can be {amount, count} object or just a number
+                    const amount = typeof data === 'object' ? (data.amount || 0) : (data || 0);
                     const percentage = salesSummary.totalRevenue > 0
                       ? ((amount / salesSummary.totalRevenue) * 100).toFixed(1)
                       : 0;
