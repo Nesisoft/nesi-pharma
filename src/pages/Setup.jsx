@@ -8,7 +8,6 @@ import {
   Mail,
   Phone,
   MapPin,
-  FileText,
   Settings,
   ChevronRight,
   ChevronLeft,
@@ -40,13 +39,10 @@ export const Setup = ({ onSetupComplete }) => {
       name: '',
       address: '',
       phone: '',
-      email: '',
-      tax_number: '',
-      license_number: ''
+      email: ''
     },
     branch: {
       name: 'Main Branch',
-      code: 'MAIN',
       address: '',
       phone: '',
       email: ''
@@ -263,22 +259,6 @@ export const Setup = ({ onSetupComplete }) => {
         />
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <Input
-          label="Tax Number"
-          placeholder="TIN/VAT Number"
-          icon={FileText}
-          value={formData.organization.tax_number}
-          onChange={(e) => updateFormData('organization', 'tax_number', e.target.value)}
-        />
-        <Input
-          label="License Number"
-          placeholder="Pharmacy License"
-          icon={FileText}
-          value={formData.organization.license_number}
-          onChange={(e) => updateFormData('organization', 'license_number', e.target.value)}
-        />
-      </div>
     </div>
   );
 
@@ -289,23 +269,15 @@ export const Setup = ({ onSetupComplete }) => {
         <p className="text-slate-600 dark:text-slate-400 mt-1">Configure your primary location</p>
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <Input
-          label="Branch Name"
-          placeholder="e.g., Main Branch"
-          icon={Store}
-          value={formData.branch.name}
-          onChange={(e) => updateFormData('branch', 'name', e.target.value)}
-          error={errors.branchName}
-          required
-        />
-        <Input
-          label="Branch Code"
-          placeholder="e.g., MAIN"
-          value={formData.branch.code}
-          onChange={(e) => updateFormData('branch', 'code', e.target.value.toUpperCase())}
-        />
-      </div>
+      <Input
+        label="Branch Name"
+        placeholder="e.g., Main Branch"
+        icon={Store}
+        value={formData.branch.name}
+        onChange={(e) => updateFormData('branch', 'name', e.target.value)}
+        error={errors.branchName}
+        required
+      />
 
       <Input
         label="Branch Address"
@@ -504,7 +476,7 @@ export const Setup = ({ onSetupComplete }) => {
         </h3>
         <div className="text-sm text-slate-600 dark:text-slate-400 space-y-1">
           <p><strong>Name:</strong> {formData.branch.name}</p>
-          <p><strong>Code:</strong> {formData.branch.code || 'MAIN'}</p>
+          {formData.branch.address && <p><strong>Address:</strong> {formData.branch.address}</p>}
         </div>
       </div>
 
