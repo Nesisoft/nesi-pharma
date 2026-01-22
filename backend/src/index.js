@@ -6,6 +6,10 @@ import { initializeDatabase } from "./config/database.js";
 // Load environment variables
 dotenv.config();
 
+// Import setup routes and guard (must be before other routes)
+import setupRoutes from "./routes/setup.js";
+import { setupGuard } from "./middleware/setupGuard.js";
+
 // Import routes
 import authRoutes from "./routes/auth.js";
 import organizationsRoutes from "./routes/organizations.js";
@@ -72,7 +76,7 @@ app.use(
 );
 app.use(express.json({ limit: "10mb" }));
 
-// Health check
+// Health check (always accessible)
 app.get("/api/v1/health", (req, res) => {
 	res.json({
 		success: true,
@@ -81,7 +85,13 @@ app.get("/api/v1/health", (req, res) => {
 	});
 });
 
-// API Routes
+// Setup routes (always accessible - handles first-run initialization)
+app.use("/api/v1/setup", setupRoutes);
+
+// Setup guard - blocks all other routes when system is uninitialized
+app.use(setupGuard);
+
+// API Routes (only accessible after setup is complete)
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/organizations", organizationsRoutes);
 app.use("/api/v1/branches", branchesRoutes);
