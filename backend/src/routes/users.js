@@ -192,6 +192,11 @@ router.delete('/:id', requireRole('admin'), async (req, res, next) => {
       return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
     }
 
+    // Prevent deletion of protected users (first admin created during setup)
+    if (existing.is_deletable === 0) {
+      return res.status(403).json(errorResponse('FORBIDDEN', 'This user account cannot be deleted or deactivated'));
+    }
+
     await db('users').where('id', id).update({ is_active: 0, updated_at: now() });
 
     // Invalidate all sessions

@@ -1,0 +1,126 @@
+/**
+ * Setup Service
+ *
+ * Handles first-run system initialization.
+ * This service is used before authentication is available.
+ */
+
+import { api } from '../api/client';
+
+// Setup status constants
+export const SETUP_STATUS = {
+  UNINITIALIZED: 'UNINITIALIZED',
+  READY: 'READY'
+};
+
+/**
+ * Get the current setup status of the system
+ * @returns {Promise<{status: string, initialized: boolean}>}
+ */
+export const getSetupStatus = async () => {
+  try {
+    const response = await api.get('/setup/status');
+    return response.data || { status: SETUP_STATUS.UNINITIALIZED, initialized: false };
+  } catch (error) {
+    console.error('Error checking setup status:', error);
+    // If we can't reach the server, assume uninitialized
+    throw error;
+  }
+};
+
+/**
+ * Get setup requirements (field validations)
+ * @returns {Promise<object>}
+ */
+export const getSetupRequirements = async () => {
+  try {
+    const response = await api.get('/setup/requirements');
+    return response.data;
+  } catch (error) {
+    console.error('Error getting setup requirements:', error);
+    throw error;
+  }
+};
+
+/**
+ * Initialize the system with organization, branch, and admin user
+ * @param {object} setupData - Setup configuration
+ * @param {object} setupData.organization - Organization details
+ * @param {object} setupData.branch - Main branch details
+ * @param {object} setupData.admin - Admin user credentials
+ * @param {object} [setupData.settings] - Optional system settings
+ * @returns {Promise<object>}
+ */
+export const initializeSystem = async (setupData) => {
+  try {
+    const response = await api.post('/setup/initialize', setupData);
+
+    if (!response.success) {
+      throw new Error(response.error?.message || 'Setup failed');
+    }
+
+    return response.data;
+  } catch (error) {
+    console.error('Error initializing system:', error);
+    throw error;
+  }
+};
+
+/**
+ * Validate setup data before submission
+ * @param {object} setupData
+ * @returns {{isValid: boolean, errors: object}}
+ */
+export const validateSetupData = (setupData) => {
+  const errors = {};
+
+  // Organization validation
+  if (!setupData.organization?.name?.trim()) {
+    errors.organizationName = 'Organization name is required';
+  } else if (setupData.organization.name.length < 2) {
+    errors.organizationName = 'Organization name must be at least 2 characters';
+  }
+
+  // Branch validation
+  if (!setupData.branch?.name?.trim()) {
+    errors.branchName = 'Branch name is required';
+  } else if (setupData.branch.name.length < 2) {
+    errors.branchName = 'Branch name must be at least 2 characters';
+  }
+
+  // Admin validation
+  if (!setupData.admin?.username?.trim()) {
+    errors.adminUsername = 'Admin username is required';
+  } else if (setupData.admin.username.length < 3) {
+    errors.adminUsername = 'Username must be at least 3 characters';
+  } else if (!/^[a-zA-Z0-9_]+$/.test(setupData.admin.username)) {
+    errors.adminUsername = 'Username can only contain letters, numbers, and underscores';
+  }
+
+  if (!setupData.admin?.password) {
+    errors.adminPassword = 'Admin password is required';
+  } else if (setupData.admin.password.length < 8) {
+    errors.adminPassword = 'Password must be at least 8 characters';
+  }
+
+  if (!setupData.admin?.full_name?.trim()) {
+    errors.adminFullName = 'Admin full name is required';
+  }
+
+  if (setupData.admin?.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(setupData.admin.email)) {
+    errors.adminEmail = 'Invalid email format';
+  }
+
+  return {
+    isValid: Object.keys(errors).length === 0,
+    errors
+  };
+};
+
+export default {
+  SETUP_STATUS,
+  getSetupStatus,
+  getSetupRequirements,
+  initializeSystem,
+  validateSetupData
+};
