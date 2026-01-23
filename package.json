@@ -23,7 +23,11 @@
     "postinstall": "electron-builder install-app-deps",
     "backend:install": "cd backend && npm install",
     "electron:rebuild": "electron-rebuild -f -w better-sqlite3",
-    "electron:prepare": "npm run backend:install && npm run electron:rebuild"
+    "electron:prepare": "npm run backend:install && npm run electron:rebuild",
+    "electron:dist": "npm run electron:prepare && npm run electron:build",
+    "electron:dist:win": "npm run electron:prepare && npm run electron:build:win",
+    "electron:dist:mac": "npm run electron:prepare && npm run electron:build:mac",
+    "electron:dist:linux": "npm run electron:prepare && npm run electron:build:linux"
   },
   "dependencies": {
     "@headlessui/react": "^2.2.9",
@@ -140,6 +144,11 @@
       ],
       "icon": "build/icons",
       "category": "Office"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Nesisoft",
+      "repo": "nesi-pharma"
     }
   }
 }
