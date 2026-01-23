@@ -6,12 +6,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Determine tier from environment
 const TIER = process.env.TIER || 'starter'; // starter, professional, enterprise
 
+// Database path - can be overridden by environment variable (for Electron)
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'pharmacy.db');
+
 export default {
   // Development environment - SQLite for all tiers
   development: {
     client: 'better-sqlite3',
     connection: {
-      filename: path.join(__dirname, 'data', 'pharmacy.db')
+      filename: DB_PATH
     },
     useNullAsDefault: true,
     migrations: {

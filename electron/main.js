@@ -1,0 +1,363 @@
+/**
+ * Electron Main Process
+ *
+ * This is the main entry point for the Electron application.
+ * It creates the browser window and manages the application lifecycle.
+ */
+
+import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage } from 'electron';
+import { fileURLToPath } from 'url';
+import path from 'path';
+import { spawn } from 'child_process';
+import fs from 'fs';
+import { createMenu } from './menu.js';
+import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Keep a global reference of the window object
+let mainWindow = null;
+let backendProcess = null;
+let tray = null;
+
+// Environment detection
+const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+const BACKEND_PORT = process.env.BACKEND_PORT || 3001;
+const FRONTEND_PORT = process.env.FRONTEND_PORT || 5173;
+
+/**
+ * Get the path to the backend directory
+ */
+function getBackendPath() {
+  if (isDev) {
+    return path.join(__dirname, '..', 'backend');
+  }
+  // In production, backend is bundled in resources
+  return path.join(process.resourcesPath, 'backend');
+}
+
+/**
+ * Get the path to store application data
+ */
+function getDataPath() {
+  const userDataPath = app.getPath('userData');
+  const dataPath = path.join(userDataPath, 'data');
+
+  // Ensure directory exists
+  if (!fs.existsSync(dataPath)) {
+    fs.mkdirSync(dataPath, { recursive: true });
+  }
+
+  return dataPath;
+}
+
+/**
+ * Check if backend is responding
+ */
+async function checkBackendHealth() {
+  try {
+    const response = await fetch(`http://localhost:${BACKEND_PORT}/api/v1/health`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Wait for backend to be ready
+ */
+async function waitForBackend(maxAttempts = 30, interval = 1000) {
+  for (let i = 0; i < maxAttempts; i++) {
+    if (await checkBackendHealth()) {
+      return true;
+    }
+    await new Promise(resolve => setTimeout(resolve, interval));
+  }
+  return false;
+}
+
+/**
+ * Start the Express backend server
+ */
+async function startBackend() {
+  return new Promise((resolve, reject) => {
+    const backendPath = getBackendPath();
+    const dataPath = getDataPath();
+
+    console.log(`Starting backend from: ${backendPath}`);
+    console.log(`Data directory: ${dataPath}`);
+
+    // Set environment variables for the backend
+    const env = {
+      ...process.env,
+      NODE_ENV: isDev ? 'development' : 'production',
+      PORT: BACKEND_PORT,
+      DB_PATH: path.join(dataPath, 'pharmacy.db'),
+      DATA_DIR: dataPath,
+    };
+
+    // Determine the Node executable to use
+    // In production, we look for bundled Node or use system Node
+    let nodeExecutable = 'node';
+
+    if (!isDev) {
+      // Check for bundled Node.js in resources
+      const bundledNode = path.join(process.resourcesPath, 'node', process.platform === 'win32' ? 'node.exe' : 'node');
+      if (fs.existsSync(bundledNode)) {
+        nodeExecutable = bundledNode;
+      }
+      // Otherwise fall back to system Node
+    }
+
+    const backendEntry = path.join('src', 'index.js');
+
+    backendProcess = spawn(nodeExecutable, [backendEntry], {
+      cwd: backendPath,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: process.platform === 'win32' // Use shell on Windows for PATH resolution
+    });
+
+    backendProcess.stdout.on('data', (data) => {
+      console.log(`Backend: ${data}`);
+    });
+
+    backendProcess.stderr.on('data', (data) => {
+      console.error(`Backend Error: ${data}`);
+    });
+
+    backendProcess.on('error', (error) => {
+      console.error('Failed to start backend:', error);
+      reject(error);
+    });
+
+    backendProcess.on('close', (code) => {
+      console.log(`Backend process exited with code ${code}`);
+      backendProcess = null;
+    });
+
+    // Wait for backend to be ready via health check
+    waitForBackend(30, 1000).then((isReady) => {
+      if (isReady) {
+        console.log('Backend is ready and responding');
+        resolve();
+      } else {
+        console.warn('Backend did not respond in time, continuing anyway');
+        resolve();
+      }
+    });
+  });
+}
+
+/**
+ * Stop the backend server
+ */
+function stopBackend() {
+  if (backendProcess) {
+    console.log('Stopping backend server...');
+    backendProcess.kill('SIGTERM');
+    backendProcess = null;
+  }
+}
+
+/**
+ * Create the main application window
+ */
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 768,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+    icon: path.join(__dirname, '..', 'public', 'icon.png'),
+    show: false, // Don't show until ready
+    titleBarStyle: 'default',
+    autoHideMenuBar: false,
+  });
+
+  // Show window when ready
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    if (isDev) {
+      mainWindow.webContents.openDevTools();
+    }
+  });
+
+  // Load the app
+  if (isDev) {
+    // In development, load from Vite dev server
+    mainWindow.loadURL(`http://localhost:${FRONTEND_PORT}`);
+  } else {
+    // In production, load from built files
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  // Handle external links
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  // Handle window close
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+/**
+ * IPC Handlers
+ */
+function setupIpcHandlers() {
+  // Get app version
+  ipcMain.handle('app:version', () => {
+    return app.getVersion();
+  });
+
+  // Get app paths
+  ipcMain.handle('app:paths', () => {
+    return {
+      userData: app.getPath('userData'),
+      documents: app.getPath('documents'),
+      downloads: app.getPath('downloads'),
+      data: getDataPath(),
+    };
+  });
+
+  // Open folder in file explorer
+  ipcMain.handle('shell:openPath', async (event, filePath) => {
+    return shell.openPath(filePath);
+  });
+
+  // Show save dialog
+  ipcMain.handle('dialog:save', async (event, options) => {
+    return dialog.showSaveDialog(mainWindow, options);
+  });
+
+  // Show open dialog
+  ipcMain.handle('dialog:open', async (event, options) => {
+    return dialog.showOpenDialog(mainWindow, options);
+  });
+
+  // Print current window
+  ipcMain.handle('print:page', async (event, options = {}) => {
+    return mainWindow.webContents.print(options);
+  });
+
+  // Print to PDF
+  ipcMain.handle('print:pdf', async (event, options = {}) => {
+    const pdfData = await mainWindow.webContents.printToPDF(options);
+    return pdfData;
+  });
+
+  // Check for updates
+  ipcMain.handle('updater:check', async () => {
+    if (!isDev) {
+      checkForUpdates();
+      return { success: true };
+    }
+    return { success: false, message: 'Updates not available in development' };
+  });
+}
+
+/**
+ * Create system tray icon
+ */
+function createTray() {
+  // Look for tray icon in various locations
+  const iconPaths = [
+    path.join(__dirname, '..', 'public', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(process.resourcesPath || '', 'icon.png'),
+  ];
+
+  let iconPath = iconPaths.find(p => fs.existsSync(p));
+
+  if (!iconPath) {
+    console.log('No tray icon found, skipping tray creation');
+    return;
+  }
+
+  const icon = nativeImage.createFromPath(iconPath);
+  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  tray.setToolTip('PharmaPMS');
+
+  tray.on('click', () => {
+    if (mainWindow) {
+      if (mainWindow.isVisible()) {
+        mainWindow.focus();
+      } else {
+        mainWindow.show();
+      }
+    }
+  });
+}
+
+/**
+ * App lifecycle events
+ */
+app.whenReady().then(async () => {
+  console.log('PharmaPMS Desktop starting...');
+
+  // Setup IPC handlers
+  setupIpcHandlers();
+
+  try {
+    // Start the backend server
+    await startBackend();
+    console.log('Backend server started');
+  } catch (error) {
+    console.error('Failed to start backend:', error);
+    // Continue anyway - user might want to configure settings
+  }
+
+  // Create the main window
+  createWindow();
+
+  // Setup application menu
+  createMenu(mainWindow);
+
+  // Initialize auto-updater (only in production)
+  if (!isDev) {
+    initUpdater(mainWindow);
+    // Check for updates silently on startup (after 5 seconds)
+    setTimeout(() => {
+      checkForUpdatesSilent();
+    }, 5000);
+  }
+
+  // Create system tray (optional)
+  createTray();
+
+  // On macOS, re-create window when dock icon is clicked
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+// Quit when all windows are closed (except on macOS)
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    stopBackend();
+    app.quit();
+  }
+});
+
+// Cleanup before quit
+app.on('before-quit', () => {
+  stopBackend();
+});
+
+// Handle uncaught exceptions
+process.on('uncaughtException', (error) => {
+  console.error('Uncaught exception:', error);
+  dialog.showErrorBox('Error', `An unexpected error occurred: ${error.message}`);
+});
