@@ -54,6 +54,7 @@
     "zustand": "^5.0.9"
   },
   "devDependencies": {
+    "@electron/rebuild": "^0.0.0",
     "@eslint/js": "^9.39.1",
     "@tailwindcss/cli": "^4.1.18",
     "@tailwindcss/vite": "^4.1.18",
@@ -63,9 +64,8 @@
     "better-sqlite3": "^12.5.0",
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
-    "@electron/rebuild": "^3.6.0",
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
+    "electron": "^40.0.0",
+    "electron-builder": "^23.0.6",
     "electron-updater": "^6.3.9",
     "eslint": "^9.39.1",
     "eslint-plugin-react": "^7.37.5",
@@ -109,7 +109,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "build/icon.ico"
@@ -125,7 +127,10 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["x64", "arm64"]
+          "arch": [
+            "x64",
+            "arm64"
+          ]
         }
       ],
       "icon": "build/icon.icns",
@@ -135,11 +140,15 @@
       "target": [
         {
           "target": "AppImage",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "deb",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "build/icons",
