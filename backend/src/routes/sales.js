@@ -97,6 +97,7 @@ router.get("/next-number", async (req, res, next) => {
 });
 
 // GET /api/v1/sales/pos-products - Get products with stock for POS
+// Returns aggregated products with batch details for FEFO selection
 router.get("/pos-products", async (req, res, next) => {
 	try {
 		const targetBranch = req.query.branch_id || req.branchId;
@@ -108,7 +109,7 @@ router.get("/pos-products", async (req, res, next) => {
 		}
 
 		// Get all products with their inventory data for this branch
-		const productsWithInventory = await db("products as p")
+		const inventoryRecords = await db("products as p")
 			.join("inventory as i", "p.id", "i.product_id")
 			.leftJoin("product_categories as pc", "p.category_id", "pc.id")
 			.where("p.organization_id", req.organizationId)
@@ -128,13 +129,69 @@ router.get("/pos-products", async (req, res, next) => {
 				"p.requires_prescription",
 				"p.category_id",
 				"pc.name as category_name",
+				"i.id as inventory_id",
 				"i.quantity_in_stock as stock",
 				"i.selling_price as price",
 				"i.cost_price",
 				"i.batch_number",
 				"i.expiry_date"
 			)
-			.orderBy("p.name");
+			.orderBy("p.name")
+			.orderBy("i.expiry_date", "asc"); // FEFO: earliest expiry first
+
+		// Aggregate products by product ID
+		const productMap = new Map();
+
+		for (const record of inventoryRecords) {
+			const productId = record.id;
+
+			if (!productMap.has(productId)) {
+				// First batch for this product
+				productMap.set(productId, {
+					id: record.id,
+					name: record.name,
+					generic_name: record.generic_name,
+					barcode: record.barcode,
+					dosage_form: record.dosage_form,
+					strength: record.strength,
+					unit_of_measure: record.unit_of_measure,
+					requires_prescription: record.requires_prescription,
+					category_id: record.category_id,
+					category_name: record.category_name,
+					// Aggregated values
+					stock: parseFloat(record.stock) || 0,
+					// Use price from earliest expiry batch (FEFO)
+					price: parseFloat(record.price) || 0,
+					earliest_expiry: record.expiry_date,
+					// Batch details array
+					batches: [
+						{
+							inventory_id: record.inventory_id,
+							batch_number: record.batch_number,
+							expiry_date: record.expiry_date,
+							stock: parseFloat(record.stock) || 0,
+							price: parseFloat(record.price) || 0,
+							cost_price: parseFloat(record.cost_price) || 0,
+						},
+					],
+				});
+			} else {
+				// Additional batch for existing product
+				const product = productMap.get(productId);
+				product.stock += parseFloat(record.stock) || 0;
+				product.batches.push({
+					inventory_id: record.inventory_id,
+					batch_number: record.batch_number,
+					expiry_date: record.expiry_date,
+					stock: parseFloat(record.stock) || 0,
+					price: parseFloat(record.price) || 0,
+					cost_price: parseFloat(record.cost_price) || 0,
+				});
+			}
+		}
+
+		// Convert map to array
+		const productsWithInventory = Array.from(productMap.values());
 
 		res.json(successResponse(productsWithInventory));
 	} catch (error) {
