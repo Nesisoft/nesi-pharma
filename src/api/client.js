@@ -6,7 +6,7 @@
  * IndexedDB is used as a cache layer for offline support.
  */
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3001/api/v1";
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3007/api/v1";
 
 /**
  * Make an API request with authentication
@@ -174,8 +174,7 @@ export const api = {
 		create: (data) => api.post("/goods-receipts", data),
 		update: (id, data) => api.put(`/goods-receipts/${id}`, data),
 		post: (id) => api.put(`/goods-receipts/${id}/post`, {}),
-		cancel: (id, reason) =>
-			api.put(`/goods-receipts/${id}/cancel`, { reason }),
+		cancel: (id, reason) => api.put(`/goods-receipts/${id}/cancel`, { reason }),
 	},
 
 	// Supplier Invoices
