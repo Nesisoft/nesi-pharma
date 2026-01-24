@@ -8,7 +8,7 @@
 import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
-import { spawn } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import fs from 'fs';
 import { createMenu } from './menu.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
@@ -81,6 +81,13 @@ async function waitForBackend(maxAttempts = 30, interval = 1000) {
  * Start the Express backend server
  */
 async function startBackend() {
+  // First check if backend is already running (from previous session or external)
+  const alreadyRunning = await checkBackendHealth();
+  if (alreadyRunning) {
+    console.log('Backend already running on port ' + BACKEND_PORT + ', using existing instance');
+    return Promise.resolve();
+  }
+
   return new Promise((resolve, reject) => {
     const backendPath = getBackendPath();
     const dataPath = getDataPath();
@@ -98,7 +105,6 @@ async function startBackend() {
     };
 
     // Determine the Node executable to use
-    // In production, we look for bundled Node or use system Node
     let nodeExecutable = 'node';
 
     if (!isDev) {
@@ -107,7 +113,16 @@ async function startBackend() {
       if (fs.existsSync(bundledNode)) {
         nodeExecutable = bundledNode;
       }
-      // Otherwise fall back to system Node
+    }
+
+    // On Windows, find the full path to node to avoid shell: true
+    if (process.platform === 'win32' && nodeExecutable === 'node') {
+      try {
+        nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
+      } catch {
+        // Fall back to 'node' if where command fails
+        nodeExecutable = 'node';
+      }
     }
 
     const backendEntry = path.join('src', 'index.js');
@@ -116,7 +131,7 @@ async function startBackend() {
       cwd: backendPath,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
-      shell: process.platform === 'win32' // Use shell on Windows for PATH resolution
+      // Don't use shell to avoid deprecation warning
     });
 
     backendProcess.stdout.on('data', (data) => {
