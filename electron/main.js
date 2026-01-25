@@ -115,9 +115,11 @@ async function startBackend() {
     }
 
     // Set environment variables for the backend
+    // Note: Always use 'development' NODE_ENV for desktop app since it uses SQLite
+    // The 'production' knex config is for MySQL server deployments
     const env = {
       ...process.env,
-      NODE_ENV: isDev ? 'development' : 'production',
+      NODE_ENV: 'development',
       PORT: BACKEND_PORT,
       DB_PATH: path.join(dataPath, 'pharmacy.db'),
       DATA_DIR: dataPath,
