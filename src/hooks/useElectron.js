@@ -63,6 +63,13 @@ export function useElectron() {
       alert(`PharmaPMS Desktop\nVersion: ${version}\n\nA comprehensive pharmacy management system.`);
     });
 
+    // Handle notification clicks (navigate to the specified path)
+    api.onNotificationClicked((action) => {
+      if (action && typeof action === 'string' && action.startsWith('/')) {
+        navigate(action);
+      }
+    });
+
     // Cleanup listeners
     return () => {
       api.removeAllListeners('menu:navigate');
@@ -70,6 +77,7 @@ export function useElectron() {
       api.removeAllListeners('menu:export');
       api.removeAllListeners('menu:checkUpdates');
       api.removeAllListeners('menu:about');
+      api.removeAllListeners('notification:clicked');
     };
   }, [api, navigate]);
 
@@ -138,6 +146,27 @@ export function useElectron() {
     return { success: false, message: 'Not running in Electron' };
   }, [api]);
 
+  // Show native notification
+  const showNotification = useCallback(async (title, options = {}) => {
+    if (api) {
+      return api.showNotification({ title, ...options });
+    }
+    // Fallback to browser notification
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const notification = new Notification(title, options);
+      return { success: true, notification };
+    }
+    return { success: false, message: 'Notifications not available' };
+  }, [api]);
+
+  // Check if notifications are supported
+  const isNotificationSupported = useCallback(async () => {
+    if (api) {
+      return api.isNotificationSupported();
+    }
+    return 'Notification' in window;
+  }, [api]);
+
   return {
     isElectron: !!api,
     platform: api?.platform || 'web',
@@ -149,6 +178,8 @@ export function useElectron() {
     getVersion,
     getPaths,
     checkForUpdates,
+    showNotification,
+    isNotificationSupported,
   };
 }
 

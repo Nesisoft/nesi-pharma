@@ -5,7 +5,7 @@
  * It creates the browser window and manages the application lifecycle.
  */
 
-import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage, Notification } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { spawn, execSync } from 'child_process';
@@ -278,6 +278,48 @@ function setupIpcHandlers() {
       return { success: true };
     }
     return { success: false, message: 'Updates not available in development' };
+  });
+
+  // Native notifications
+  ipcMain.handle('notification:show', async (event, options) => {
+    if (!Notification.isSupported()) {
+      console.warn('Notifications are not supported on this system');
+      return { success: false, reason: 'not_supported' };
+    }
+
+    try {
+      const notification = new Notification({
+        title: options.title || 'PharmaPMS',
+        body: options.body || '',
+        icon: options.icon || path.join(__dirname, '..', 'public', 'icon.png'),
+        silent: options.silent || false,
+        urgency: options.urgency || 'normal', // 'normal', 'critical', 'low'
+        timeoutType: options.requireInteraction ? 'never' : 'default',
+      });
+
+      notification.on('click', () => {
+        // Focus the main window when notification is clicked
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.focus();
+        }
+        // Send click event to renderer
+        if (mainWindow && options.clickAction) {
+          mainWindow.webContents.send('notification:clicked', options.clickAction);
+        }
+      });
+
+      notification.show();
+      return { success: true };
+    } catch (error) {
+      console.error('Error showing notification:', error);
+      return { success: false, reason: error.message };
+    }
+  });
+
+  // Check if notifications are supported
+  ipcMain.handle('notification:isSupported', () => {
+    return Notification.isSupported();
   });
 }
 

@@ -45,9 +45,23 @@ const DEFAULT_SETTINGS = {
 };
 
 /**
+ * Check if running in Electron
+ */
+const isElectron = () => {
+	return !!(window.electronAPI && window.electronAPI.isElectron);
+};
+
+/**
  * Request browser notification permission
+ * In Electron, notifications are always available without permission
  */
 export const requestNotificationPermission = async () => {
+	// In Electron, no permission needed for native notifications
+	if (isElectron()) {
+		const supported = await window.electronAPI.isNotificationSupported();
+		return supported;
+	}
+
 	if (!("Notification" in window)) {
 		console.warn("Browser does not support notifications");
 		return false;
@@ -190,7 +204,7 @@ export const deleteOldNotifications = async (userId, daysOld = 30) => {
 };
 
 /**
- * Show a browser notification
+ * Show a notification (uses native Electron notifications when available)
  */
 export const showNotification = async (
 	title,
@@ -210,7 +224,30 @@ export const showNotification = async (
 		});
 	}
 
-	if (!settings.enabled || Notification.permission !== "granted") {
+	if (!settings.enabled) {
+		return null;
+	}
+
+	// Use Electron native notifications if available
+	if (isElectron()) {
+		try {
+			const result = await window.electronAPI.showNotification({
+				title,
+				body: options.body || "",
+				silent: options.silent || false,
+				requireInteraction: options.requireInteraction || false,
+				urgency: options.urgency || "normal",
+				clickAction: options.clickAction || null,
+			});
+			return result.success ? { close: () => {} } : null;
+		} catch (error) {
+			console.error("Error showing Electron notification:", error);
+			return null;
+		}
+	}
+
+	// Fallback to browser notifications
+	if (Notification.permission !== "granted") {
 		return null;
 	}
 
