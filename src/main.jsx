@@ -2,11 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './styles/globals.css';
-import { initSentry } from './utils/sentry';
 import { initializeDatabase } from './services/database/db';
-
-// Initialize Sentry error tracking
-initSentry();
 
 // Initialize database before rendering the app
 // This ensures all required tables exist

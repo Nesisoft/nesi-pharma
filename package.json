@@ -32,7 +32,6 @@
   "dependencies": {
     "@headlessui/react": "^2.2.9",
     "@heroicons/react": "^2.2.0",
-    "@sentry/react": "^10.32.1",
     "@tanstack/react-query": "^5.90.12",
     "autoprefixer": "^10.4.23",
     "bcryptjs": "^3.0.3",

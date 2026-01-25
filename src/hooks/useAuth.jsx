@@ -1,6 +1,5 @@
 import { createContext, useContext, useState, useEffect } from "react";
 import * as authService from "@/services/auth";
-import { setUser as setSentryUser } from "@/utils/sentry";
 
 const AuthContext = createContext(null);
 
@@ -13,10 +12,6 @@ export function AuthProvider({ children }) {
 			try {
 				const currentUser = await authService.getCurrentUser();
 				setUser(currentUser);
-				// Set Sentry user context
-				if (currentUser) {
-					setSentryUser(currentUser);
-				}
 			} catch (error) {
 				console.error("Error loading user:", error);
 			} finally {
@@ -30,16 +25,12 @@ export function AuthProvider({ children }) {
 	const login = async (username, password) => {
 		const result = await authService.login(username, password);
 		setUser(result.user);
-		// Set Sentry user context on login
-		setSentryUser(result.user);
 		return result;
 	};
 
 	const logout = async () => {
 		await authService.logout();
 		setUser(null);
-		// Clear Sentry user context on logout
-		setSentryUser(null);
 	};
 
 	const refreshUser = async () => {
