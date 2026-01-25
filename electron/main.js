@@ -95,6 +95,25 @@ async function startBackend() {
     console.log(`Starting backend from: ${backendPath}`);
     console.log(`Data directory: ${dataPath}`);
 
+    // Verify backend path exists
+    if (!fs.existsSync(backendPath)) {
+      const error = new Error(`Backend directory not found: ${backendPath}`);
+      console.error(error.message);
+      dialog.showErrorBox('Backend Error', `Backend directory not found:\n${backendPath}`);
+      reject(error);
+      return;
+    }
+
+    // Check for backend entry file
+    const entryFile = path.join(backendPath, 'src', 'index.js');
+    if (!fs.existsSync(entryFile)) {
+      const error = new Error(`Backend entry file not found: ${entryFile}`);
+      console.error(error.message);
+      dialog.showErrorBox('Backend Error', `Backend entry file not found:\n${entryFile}`);
+      reject(error);
+      return;
+    }
+
     // Set environment variables for the backend
     const env = {
       ...process.env,
@@ -105,50 +124,64 @@ async function startBackend() {
     };
 
     // Determine the Node executable to use
-    let nodeExecutable = 'node';
+    let nodeExecutable = process.execPath; // Use Electron's bundled Node in production
 
-    if (!isDev) {
-      // Check for bundled Node.js in resources
-      const bundledNode = path.join(process.resourcesPath, 'node', process.platform === 'win32' ? 'node.exe' : 'node');
-      if (fs.existsSync(bundledNode)) {
-        nodeExecutable = bundledNode;
-      }
-    }
-
-    // On Windows, find the full path to node to avoid shell: true
-    if (process.platform === 'win32' && nodeExecutable === 'node') {
+    if (isDev) {
+      nodeExecutable = 'node';
+    } else if (process.platform === 'win32') {
+      // In production on Windows, try to use system Node.js
       try {
         nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
+        if (!nodeExecutable || !fs.existsSync(nodeExecutable)) {
+          throw new Error('Node not found');
+        }
       } catch {
-        // Fall back to 'node' if where command fails
-        nodeExecutable = 'node';
+        // Fall back to Electron's Node (might not work for native modules)
+        console.warn('System Node.js not found, trying Electron node');
+        nodeExecutable = process.execPath;
       }
     }
+
+    console.log(`Using Node executable: ${nodeExecutable}`);
 
     const backendEntry = path.join('src', 'index.js');
 
-    backendProcess = spawn(nodeExecutable, [backendEntry], {
-      cwd: backendPath,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      // Don't use shell to avoid deprecation warning
-    });
+    try {
+      backendProcess = spawn(nodeExecutable, [backendEntry], {
+        cwd: backendPath,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (spawnError) {
+      console.error('Failed to spawn backend process:', spawnError);
+      dialog.showErrorBox('Backend Error', `Failed to start backend:\n${spawnError.message}`);
+      reject(spawnError);
+      return;
+    }
+
+    let startupError = '';
 
     backendProcess.stdout.on('data', (data) => {
       console.log(`Backend: ${data}`);
     });
 
     backendProcess.stderr.on('data', (data) => {
-      console.error(`Backend Error: ${data}`);
+      const msg = data.toString();
+      console.error(`Backend Error: ${msg}`);
+      startupError += msg;
     });
 
     backendProcess.on('error', (error) => {
       console.error('Failed to start backend:', error);
+      dialog.showErrorBox('Backend Error', `Failed to start backend process:\n${error.message}`);
       reject(error);
     });
 
     backendProcess.on('close', (code) => {
       console.log(`Backend process exited with code ${code}`);
+      if (code !== 0 && code !== null && startupError) {
+        dialog.showErrorBox('Backend Crashed', `Backend exited with code ${code}:\n${startupError.slice(0, 500)}`);
+      }
       backendProcess = null;
     });
 
@@ -158,8 +191,11 @@ async function startBackend() {
         console.log('Backend is ready and responding');
         resolve();
       } else {
-        console.warn('Backend did not respond in time, continuing anyway');
-        resolve();
+        console.warn('Backend did not respond in time');
+        if (startupError) {
+          dialog.showErrorBox('Backend Error', `Backend failed to start:\n${startupError.slice(0, 500)}`);
+        }
+        resolve(); // Continue anyway to show UI
       }
     });
   });
