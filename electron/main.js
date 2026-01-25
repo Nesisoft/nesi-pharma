@@ -124,21 +124,33 @@ async function startBackend() {
     };
 
     // Determine the Node executable to use
-    let nodeExecutable = process.execPath; // Use Electron's bundled Node in production
+    let nodeExecutable = 'node';
 
     if (isDev) {
       nodeExecutable = 'node';
-    } else if (process.platform === 'win32') {
-      // In production on Windows, try to use system Node.js
+    } else {
+      // In production, we need system Node.js for native modules (better-sqlite3)
       try {
-        nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
-        if (!nodeExecutable || !fs.existsSync(nodeExecutable)) {
-          throw new Error('Node not found');
+        if (process.platform === 'win32') {
+          nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
+        } else {
+          nodeExecutable = execSync('which node', { encoding: 'utf8' }).trim();
         }
-      } catch {
-        // Fall back to Electron's Node (might not work for native modules)
-        console.warn('System Node.js not found, trying Electron node');
-        nodeExecutable = process.execPath;
+
+        if (!nodeExecutable || !fs.existsSync(nodeExecutable)) {
+          throw new Error('Node.js executable not found');
+        }
+      } catch (nodeError) {
+        const error = new Error('Node.js is required to run the backend server');
+        console.error(error.message, nodeError);
+        dialog.showErrorBox(
+          'Node.js Required',
+          'PharmaPMS requires Node.js to be installed on your system.\n\n' +
+          'Please download and install Node.js from:\nhttps://nodejs.org/\n\n' +
+          'After installing Node.js, restart PharmaPMS.'
+        );
+        reject(error);
+        return;
       }
     }
 
