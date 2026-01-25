@@ -22,7 +22,7 @@
     "electron:build:linux": "npm run build && electron-builder --linux",
     "postinstall": "electron-builder install-app-deps",
     "backend:install": "cd backend && npm install",
-    "electron:rebuild": "electron-rebuild -f -w better-sqlite3",
+    "electron:rebuild": "npx @electron/rebuild -f -w better-sqlite3",
     "electron:prepare": "npm run backend:install && npm run electron:rebuild",
     "electron:dist": "npm run electron:prepare && npm run electron:build",
     "electron:dist:win": "npm run electron:prepare && npm run electron:build:win",
@@ -53,7 +53,7 @@
     "zustand": "^5.0.9"
   },
   "devDependencies": {
-    "@electron/rebuild": "^0.0.0",
+    "@electron/rebuild": "^3.6.0",
     "@eslint/js": "^9.39.1",
     "@tailwindcss/cli": "^4.1.18",
     "@tailwindcss/vite": "^4.1.18",
