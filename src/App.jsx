@@ -126,6 +126,8 @@ function SetupCheckWrapper({ children }) {
   }, []);
 
   const handleSetupComplete = () => {
+    // Clear any stale auth tokens from previous installations
+    localStorage.removeItem('auth_token');
     // After setup, recheck status which should now be READY
     checkSetupStatus();
   };
@@ -140,8 +142,10 @@ function SetupCheckWrapper({ children }) {
     return <ErrorScreen message={errorMessage} onRetry={checkSetupStatus} />;
   }
 
-  // System needs setup
+  // System needs setup - clear any stale auth tokens
   if (setupStatus === SETUP_STATUS.UNINITIALIZED) {
+    // Clear stale tokens from previous installations
+    localStorage.removeItem('auth_token');
     return (
       <>
         <Setup onSetupComplete={handleSetupComplete} />
