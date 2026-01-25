@@ -23,7 +23,8 @@
     "postinstall": "electron-builder install-app-deps",
     "backend:install": "cd backend && npm install",
     "electron:rebuild": "npx @electron/rebuild -f -w better-sqlite3",
-    "electron:prepare": "npm run backend:install",
+    "download:node": "node scripts/download-node.js",
+    "electron:prepare": "npm run backend:install && npm run download:node",
     "electron:dist": "npm run electron:prepare && npm run electron:build",
     "electron:dist:win": "npm run electron:prepare && npm run electron:build:win",
     "electron:dist:mac": "npm run electron:prepare && npm run electron:build:mac",
@@ -97,6 +98,11 @@
           "!data/**/*",
           "!.env*"
         ]
+      },
+      {
+        "from": "resources/node",
+        "to": "node",
+        "filter": ["**/*"]
       }
     ],
     "asar": true,

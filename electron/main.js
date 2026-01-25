@@ -129,28 +129,41 @@ async function startBackend() {
     if (isDev) {
       nodeExecutable = 'node';
     } else {
-      // In production, we need system Node.js for native modules (better-sqlite3)
-      try {
-        if (process.platform === 'win32') {
-          nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
-        } else {
-          nodeExecutable = execSync('which node', { encoding: 'utf8' }).trim();
-        }
+      // In production, first try bundled Node.js, then fall back to system Node.js
+      const bundledNode = path.join(
+        process.resourcesPath,
+        'node',
+        process.platform === 'win32' ? 'node.exe' : 'node'
+      );
 
-        if (!nodeExecutable || !fs.existsSync(nodeExecutable)) {
-          throw new Error('Node.js executable not found');
+      if (fs.existsSync(bundledNode)) {
+        nodeExecutable = bundledNode;
+        console.log('Using bundled Node.js');
+      } else {
+        // Fall back to system Node.js
+        console.log('Bundled Node.js not found, trying system Node.js');
+        try {
+          if (process.platform === 'win32') {
+            nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
+          } else {
+            nodeExecutable = execSync('which node', { encoding: 'utf8' }).trim();
+          }
+
+          if (!nodeExecutable || !fs.existsSync(nodeExecutable)) {
+            throw new Error('Node.js executable not found');
+          }
+        } catch (nodeError) {
+          const error = new Error('Node.js is required to run the backend server');
+          console.error(error.message, nodeError);
+          dialog.showErrorBox(
+            'Node.js Required',
+            'PharmaPMS requires Node.js to be installed on your system.\n\n' +
+            'Please download and install Node.js from:\nhttps://nodejs.org/\n\n' +
+            'After installing Node.js, restart PharmaPMS.'
+          );
+          reject(error);
+          return;
         }
-      } catch (nodeError) {
-        const error = new Error('Node.js is required to run the backend server');
-        console.error(error.message, nodeError);
-        dialog.showErrorBox(
-          'Node.js Required',
-          'PharmaPMS requires Node.js to be installed on your system.\n\n' +
-          'Please download and install Node.js from:\nhttps://nodejs.org/\n\n' +
-          'After installing Node.js, restart PharmaPMS.'
-        );
-        reject(error);
-        return;
       }
     }
 
