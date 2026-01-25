@@ -11,8 +11,8 @@ export default defineConfig({
 			"@": path.resolve(__dirname, "./src"),
 		},
 	},
-	// Base path for production builds (Electron loads from file://)
-	base: process.env.ELECTRON === 'true' ? './' : '/',
+	// Use relative paths for Electron (file://) compatibility
+	base: './',
 	server: {
 		port: 5173,
 		// Don't open browser when running with Electron
