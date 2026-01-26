@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Auto-updater
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
 
+  // Native notifications
+  showNotification: (options) => ipcRenderer.invoke('notification:show', options),
+  isNotificationSupported: () => ipcRenderer.invoke('notification:isSupported'),
+  onNotificationClicked: (callback) => {
+    ipcRenderer.on('notification:clicked', (event, action) => callback(action));
+  },
+
   // Menu event listeners
   onMenuNavigate: (callback) => {
     ipcRenderer.on('menu:navigate', (event, path) => callback(path));

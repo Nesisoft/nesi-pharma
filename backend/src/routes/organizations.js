@@ -27,6 +27,39 @@ router.get('/current', async (req, res, next) => {
   }
 });
 
+// PUT /api/v1/organizations/current - Update current user's organization
+router.put('/current', async (req, res, next) => {
+  try {
+    // Only admin can update organization
+    if (req.user.role !== 'admin') {
+      return res.status(403).json(errorResponse('FORBIDDEN', 'Only admin can update organization'));
+    }
+
+    const { name, email, phone, address } = req.body;
+
+    const updates = {
+      updated_at: now()
+    };
+
+    if (name) updates.name = name;
+    if (email !== undefined) updates.email = email;
+    if (phone !== undefined) updates.phone = phone;
+    if (address !== undefined) updates.address = address;
+
+    await db('organizations')
+      .where('id', req.organizationId)
+      .update(updates);
+
+    const organization = await db('organizations')
+      .where('id', req.organizationId)
+      .first();
+
+    res.json(successResponse(organization));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/organizations/:id
 router.get('/:id', async (req, res, next) => {
   try {

@@ -373,4 +373,197 @@ router.get('/product/:productId', async (req, res, next) => {
   }
 });
 
+// PATCH /api/v1/inventory/:id - Update inventory record (e.g., apply discount)
+router.patch('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { selling_price, notes } = req.body;
+
+    // Find inventory and verify ownership
+    const inventory = await db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('i.id', id)
+      .where('p.organization_id', req.organizationId)
+      .select('i.*', 'p.name as product_name')
+      .first();
+
+    if (!inventory) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
+    }
+
+    const oldPrice = inventory.selling_price;
+    const updates = { updated_at: now() };
+
+    if (selling_price !== undefined) {
+      updates.selling_price = parseFloat(selling_price);
+    }
+
+    await db('inventory').where('id', id).update(updates);
+
+    // Audit log for price change
+    if (selling_price !== undefined && selling_price !== oldPrice) {
+      await createAuditLog(db, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: inventory.branch_id,
+        entityType: 'inventory',
+        entityId: id,
+        action: 'price_update',
+        description: notes || `Price updated for ${inventory.product_name} (${inventory.batch_number})`,
+        oldValues: { selling_price: oldPrice },
+        newValues: { selling_price: parseFloat(selling_price) },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+    }
+
+    const updated = await db('inventory').where('id', id).first();
+    res.json(successResponse(updated));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/inventory/:id/dispose - Dispose of expired/damaged inventory
+router.post('/:id/dispose', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    // Find inventory and verify ownership
+    const inventory = await db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('i.id', id)
+      .where('p.organization_id', req.organizationId)
+      .select('i.*', 'p.name as product_name')
+      .first();
+
+    if (!inventory) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
+    }
+
+    const previousQuantity = inventory.quantity_in_stock;
+
+    // Set quantity to zero
+    await db('inventory').where('id', id).update({
+      quantity_in_stock: 0,
+      updated_at: now()
+    });
+
+    // Record stock movement
+    await db('stock_movements').insert({
+      id: generateId(),
+      branch_id: inventory.branch_id,
+      product_id: inventory.product_id,
+      batch_number: inventory.batch_number,
+      movement_type: 'out',
+      quantity: previousQuantity,
+      previous_quantity: previousQuantity,
+      new_quantity: 0,
+      reference_type: 'disposal',
+      reason: reason || 'Disposed - expired/damaged',
+      created_by: req.user.id,
+      created_at: now()
+    });
+
+    // Audit log for disposal
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: inventory.branch_id,
+      entityType: 'inventory',
+      entityId: id,
+      action: 'disposal',
+      description: `Disposed ${previousQuantity} units of ${inventory.product_name} (${inventory.batch_number})`,
+      oldValues: { quantity: previousQuantity },
+      newValues: { quantity: 0, reason },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
+    res.json(successResponse({
+      success: true,
+      disposedQuantity: previousQuantity,
+      message: `${previousQuantity} units disposed successfully`
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/inventory/:id/return - Mark inventory for return to supplier
+router.post('/:id/return', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { reason, quantity } = req.body;
+
+    // Find inventory and verify ownership
+    const inventory = await db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('i.id', id)
+      .where('p.organization_id', req.organizationId)
+      .select('i.*', 'p.name as product_name')
+      .first();
+
+    if (!inventory) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
+    }
+
+    const returnQuantity = quantity || inventory.quantity_in_stock;
+
+    if (returnQuantity > inventory.quantity_in_stock) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Return quantity exceeds available stock'));
+    }
+
+    const previousQuantity = inventory.quantity_in_stock;
+    const newQuantity = previousQuantity - returnQuantity;
+
+    // Update inventory
+    await db('inventory').where('id', id).update({
+      quantity_in_stock: newQuantity,
+      updated_at: now()
+    });
+
+    // Record stock movement
+    await db('stock_movements').insert({
+      id: generateId(),
+      branch_id: inventory.branch_id,
+      product_id: inventory.product_id,
+      batch_number: inventory.batch_number,
+      movement_type: 'out',
+      quantity: returnQuantity,
+      previous_quantity: previousQuantity,
+      new_quantity: newQuantity,
+      reference_type: 'return',
+      reason: reason || 'Return to supplier',
+      created_by: req.user.id,
+      created_at: now()
+    });
+
+    // Audit log for return
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: inventory.branch_id,
+      entityType: 'inventory',
+      entityId: id,
+      action: 'return',
+      description: `Marked ${returnQuantity} units of ${inventory.product_name} (${inventory.batch_number}) for return to supplier`,
+      oldValues: { quantity: previousQuantity },
+      newValues: { quantity: newQuantity, reason },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
+    res.json(successResponse({
+      success: true,
+      returnedQuantity: returnQuantity,
+      remainingStock: newQuantity,
+      message: `${returnQuantity} units marked for return to supplier`
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;

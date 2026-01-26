@@ -77,6 +77,13 @@ export const api = {
 		return request(endpoint, { method: "DELETE" });
 	},
 
+	patch: (endpoint, data) => {
+		return request(endpoint, {
+			method: "PATCH",
+			body: JSON.stringify(data),
+		});
+	},
+
 	// Auth endpoints
 	auth: {
 		login: (username, password) =>
@@ -135,6 +142,9 @@ export const api = {
 		getByProduct: (productId, params) =>
 			api.get(`/inventory/product/${productId}`, params),
 		adjust: (data) => api.post("/inventory/adjust", data),
+		update: (id, data) => api.patch(`/inventory/${id}`, data),
+		dispose: (id, reason) => api.post(`/inventory/${id}/dispose`, { reason }),
+		return: (id, data) => api.post(`/inventory/${id}/return`, data),
 	},
 
 	// Customers

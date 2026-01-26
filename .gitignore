@@ -30,3 +30,7 @@ dist-ssr
 *.db-journal
 *.db-shm
 *.db-wal
+
+# Electron build artifacts
+release
+resources/node

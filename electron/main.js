@@ -5,10 +5,10 @@
  * It creates the browser window and manages the application lifecycle.
  */
 
-import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage, Notification } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
-import { spawn } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import fs from 'fs';
 import { createMenu } from './menu.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
@@ -81,6 +81,13 @@ async function waitForBackend(maxAttempts = 30, interval = 1000) {
  * Start the Express backend server
  */
 async function startBackend() {
+  // First check if backend is already running (from previous session or external)
+  const alreadyRunning = await checkBackendHealth();
+  if (alreadyRunning) {
+    console.log('Backend already running on port ' + BACKEND_PORT + ', using existing instance');
+    return Promise.resolve();
+  }
+
   return new Promise((resolve, reject) => {
     const backendPath = getBackendPath();
     const dataPath = getDataPath();
@@ -88,52 +95,120 @@ async function startBackend() {
     console.log(`Starting backend from: ${backendPath}`);
     console.log(`Data directory: ${dataPath}`);
 
+    // Verify backend path exists
+    if (!fs.existsSync(backendPath)) {
+      const error = new Error(`Backend directory not found: ${backendPath}`);
+      console.error(error.message);
+      dialog.showErrorBox('Backend Error', `Backend directory not found:\n${backendPath}`);
+      reject(error);
+      return;
+    }
+
+    // Check for backend entry file
+    const entryFile = path.join(backendPath, 'src', 'index.js');
+    if (!fs.existsSync(entryFile)) {
+      const error = new Error(`Backend entry file not found: ${entryFile}`);
+      console.error(error.message);
+      dialog.showErrorBox('Backend Error', `Backend entry file not found:\n${entryFile}`);
+      reject(error);
+      return;
+    }
+
     // Set environment variables for the backend
+    // Note: Always use 'development' NODE_ENV for desktop app since it uses SQLite
+    // The 'production' knex config is for MySQL server deployments
     const env = {
       ...process.env,
-      NODE_ENV: isDev ? 'development' : 'production',
+      NODE_ENV: 'development',
       PORT: BACKEND_PORT,
       DB_PATH: path.join(dataPath, 'pharmacy.db'),
       DATA_DIR: dataPath,
     };
 
     // Determine the Node executable to use
-    // In production, we look for bundled Node or use system Node
     let nodeExecutable = 'node';
 
-    if (!isDev) {
-      // Check for bundled Node.js in resources
-      const bundledNode = path.join(process.resourcesPath, 'node', process.platform === 'win32' ? 'node.exe' : 'node');
+    if (isDev) {
+      nodeExecutable = 'node';
+    } else {
+      // In production, first try bundled Node.js, then fall back to system Node.js
+      const bundledNode = path.join(
+        process.resourcesPath,
+        'node',
+        process.platform === 'win32' ? 'node.exe' : 'node'
+      );
+
       if (fs.existsSync(bundledNode)) {
         nodeExecutable = bundledNode;
+        console.log('Using bundled Node.js');
+      } else {
+        // Fall back to system Node.js
+        console.log('Bundled Node.js not found, trying system Node.js');
+        try {
+          if (process.platform === 'win32') {
+            nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
+          } else {
+            nodeExecutable = execSync('which node', { encoding: 'utf8' }).trim();
+          }
+
+          if (!nodeExecutable || !fs.existsSync(nodeExecutable)) {
+            throw new Error('Node.js executable not found');
+          }
+        } catch (nodeError) {
+          const error = new Error('Node.js is required to run the backend server');
+          console.error(error.message, nodeError);
+          dialog.showErrorBox(
+            'Node.js Required',
+            'PharmaPMS requires Node.js to be installed on your system.\n\n' +
+            'Please download and install Node.js from:\nhttps://nodejs.org/\n\n' +
+            'After installing Node.js, restart PharmaPMS.'
+          );
+          reject(error);
+          return;
+        }
       }
-      // Otherwise fall back to system Node
     }
+
+    console.log(`Using Node executable: ${nodeExecutable}`);
 
     const backendEntry = path.join('src', 'index.js');
 
-    backendProcess = spawn(nodeExecutable, [backendEntry], {
-      cwd: backendPath,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: process.platform === 'win32' // Use shell on Windows for PATH resolution
-    });
+    try {
+      backendProcess = spawn(nodeExecutable, [backendEntry], {
+        cwd: backendPath,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (spawnError) {
+      console.error('Failed to spawn backend process:', spawnError);
+      dialog.showErrorBox('Backend Error', `Failed to start backend:\n${spawnError.message}`);
+      reject(spawnError);
+      return;
+    }
+
+    let startupError = '';
 
     backendProcess.stdout.on('data', (data) => {
       console.log(`Backend: ${data}`);
     });
 
     backendProcess.stderr.on('data', (data) => {
-      console.error(`Backend Error: ${data}`);
+      const msg = data.toString();
+      console.error(`Backend Error: ${msg}`);
+      startupError += msg;
     });
 
     backendProcess.on('error', (error) => {
       console.error('Failed to start backend:', error);
+      dialog.showErrorBox('Backend Error', `Failed to start backend process:\n${error.message}`);
       reject(error);
     });
 
     backendProcess.on('close', (code) => {
       console.log(`Backend process exited with code ${code}`);
+      if (code !== 0 && code !== null && startupError) {
+        dialog.showErrorBox('Backend Crashed', `Backend exited with code ${code}:\n${startupError.slice(0, 500)}`);
+      }
       backendProcess = null;
     });
 
@@ -143,8 +218,11 @@ async function startBackend() {
         console.log('Backend is ready and responding');
         resolve();
       } else {
-        console.warn('Backend did not respond in time, continuing anyway');
-        resolve();
+        console.warn('Backend did not respond in time');
+        if (startupError) {
+          dialog.showErrorBox('Backend Error', `Backend failed to start:\n${startupError.slice(0, 500)}`);
+        }
+        resolve(); // Continue anyway to show UI
       }
     });
   });
@@ -263,6 +341,48 @@ function setupIpcHandlers() {
       return { success: true };
     }
     return { success: false, message: 'Updates not available in development' };
+  });
+
+  // Native notifications
+  ipcMain.handle('notification:show', async (event, options) => {
+    if (!Notification.isSupported()) {
+      console.warn('Notifications are not supported on this system');
+      return { success: false, reason: 'not_supported' };
+    }
+
+    try {
+      const notification = new Notification({
+        title: options.title || 'PharmaPMS',
+        body: options.body || '',
+        icon: options.icon || path.join(__dirname, '..', 'public', 'icon.png'),
+        silent: options.silent || false,
+        urgency: options.urgency || 'normal', // 'normal', 'critical', 'low'
+        timeoutType: options.requireInteraction ? 'never' : 'default',
+      });
+
+      notification.on('click', () => {
+        // Focus the main window when notification is clicked
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.focus();
+        }
+        // Send click event to renderer
+        if (mainWindow && options.clickAction) {
+          mainWindow.webContents.send('notification:clicked', options.clickAction);
+        }
+      });
+
+      notification.show();
+      return { success: true };
+    } catch (error) {
+      console.error('Error showing notification:', error);
+      return { success: false, reason: error.message };
+    }
+  });
+
+  // Check if notifications are supported
+  ipcMain.handle('notification:isSupported', () => {
+    return Notification.isSupported();
   });
 }
 

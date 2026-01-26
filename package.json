@@ -22,8 +22,9 @@
     "electron:build:linux": "npm run build && electron-builder --linux",
     "postinstall": "electron-builder install-app-deps",
     "backend:install": "cd backend && npm install",
-    "electron:rebuild": "electron-rebuild -f -w better-sqlite3",
-    "electron:prepare": "npm run backend:install && npm run electron:rebuild",
+    "electron:rebuild": "npx @electron/rebuild -f -w better-sqlite3",
+    "download:node": "node scripts/download-node.js",
+    "electron:prepare": "npm run backend:install && npm run download:node",
     "electron:dist": "npm run electron:prepare && npm run electron:build",
     "electron:dist:win": "npm run electron:prepare && npm run electron:build:win",
     "electron:dist:mac": "npm run electron:prepare && npm run electron:build:mac",
@@ -32,7 +33,6 @@
   "dependencies": {
     "@headlessui/react": "^2.2.9",
     "@heroicons/react": "^2.2.0",
-    "@sentry/react": "^10.32.1",
     "@tanstack/react-query": "^5.90.12",
     "autoprefixer": "^10.4.23",
     "bcryptjs": "^3.0.3",
@@ -40,6 +40,7 @@
     "date-fns": "^4.1.0",
     "dexie": "^4.2.1",
     "dexie-react-hooks": "^4.2.0",
+    "electron-updater": "^6.3.9",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.0.0",
     "lucide-react": "^0.561.0",
@@ -54,7 +55,7 @@
     "zustand": "^5.0.9"
   },
   "devDependencies": {
-    "@electron/rebuild": "^0.0.0",
+    "@electron/rebuild": "^3.6.0",
     "@eslint/js": "^9.39.1",
     "@tailwindcss/cli": "^4.1.18",
     "@tailwindcss/vite": "^4.1.18",
@@ -66,7 +67,6 @@
     "cross-env": "^7.0.3",
     "electron": "^40.0.0",
     "electron-builder": "^23.0.6",
-    "electron-updater": "^6.3.9",
     "eslint": "^9.39.1",
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.0.1",
@@ -87,8 +87,7 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*",
-      "!node_modules/**/*"
+      "electron/**/*"
     ],
     "extraResources": [
       {
@@ -99,6 +98,11 @@
           "!data/**/*",
           "!.env*"
         ]
+      },
+      {
+        "from": "resources/node",
+        "to": "node",
+        "filter": ["**/*"]
       }
     ],
     "asar": true,

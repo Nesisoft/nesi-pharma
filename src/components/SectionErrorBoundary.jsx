@@ -24,21 +24,6 @@ export class SectionErrorBoundary extends React.Component {
     console.error(`Section Error (${this.props.section || 'Unknown'}):`, error, errorInfo);
 
     this.setState({ error });
-
-    // Log to Sentry if available
-    if (window.Sentry) {
-      window.Sentry.captureException(error, {
-        tags: {
-          section: this.props.section || 'unknown',
-          errorBoundary: 'SectionErrorBoundary',
-        },
-        contexts: {
-          react: {
-            componentStack: errorInfo.componentStack,
-          },
-        },
-      });
-    }
   }
 
   handleReset = () => {
