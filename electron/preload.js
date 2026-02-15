@@ -29,6 +29,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Auto-updater
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('updater:download'),
+  installUpdate: () => ipcRenderer.invoke('updater:install'),
+  onUpdaterEvent: (callback) => {
+    ipcRenderer.on('updater:event', (event, data) => callback(data));
+  },
 
   // Native notifications
   showNotification: (options) => ipcRenderer.invoke('notification:show', options),

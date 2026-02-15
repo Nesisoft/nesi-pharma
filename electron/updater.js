@@ -2,11 +2,12 @@
  * Electron Auto-Updater
  *
  * Handles automatic application updates using electron-updater.
+ * Sends structured events to the renderer for UI display.
  */
 
 import pkg from 'electron-updater';
 const { autoUpdater } = pkg;
-import { dialog } from 'electron';
+import { dialog, ipcMain } from 'electron';
 
 let mainWindow = null;
 
@@ -23,9 +24,18 @@ export function initUpdater(window) {
   // Event handlers
   autoUpdater.on('checking-for-update', () => {
     sendStatusToWindow('Checking for updates...');
+    sendEventToWindow('updater:event', { type: 'checking' });
   });
 
   autoUpdater.on('update-available', (info) => {
+    sendStatusToWindow(`Update available: v${info.version}`);
+    sendEventToWindow('updater:event', {
+      type: 'available',
+      version: info.version,
+      releaseDate: info.releaseDate,
+      releaseNotes: info.releaseNotes,
+    });
+
     dialog.showMessageBox(mainWindow, {
       type: 'info',
       title: 'Update Available',
@@ -40,18 +50,33 @@ export function initUpdater(window) {
     });
   });
 
-  autoUpdater.on('update-not-available', () => {
+  autoUpdater.on('update-not-available', (info) => {
     sendStatusToWindow('Application is up to date.');
+    sendEventToWindow('updater:event', {
+      type: 'not-available',
+      version: info.version,
+    });
   });
 
   autoUpdater.on('error', (err) => {
     console.error('Auto-updater error:', err);
     sendStatusToWindow(`Update error: ${err.message}`);
+    sendEventToWindow('updater:event', {
+      type: 'error',
+      message: err.message,
+    });
   });
 
   autoUpdater.on('download-progress', (progressObj) => {
     const message = `Downloading: ${Math.round(progressObj.percent)}%`;
     sendStatusToWindow(message);
+    sendEventToWindow('updater:event', {
+      type: 'progress',
+      percent: progressObj.percent,
+      bytesPerSecond: progressObj.bytesPerSecond,
+      transferred: progressObj.transferred,
+      total: progressObj.total,
+    });
 
     // Update window progress bar
     if (mainWindow) {
@@ -64,6 +89,12 @@ export function initUpdater(window) {
     if (mainWindow) {
       mainWindow.setProgressBar(-1);
     }
+
+    sendStatusToWindow(`Update v${info.version} ready to install`);
+    sendEventToWindow('updater:event', {
+      type: 'downloaded',
+      version: info.version,
+    });
 
     dialog.showMessageBox(mainWindow, {
       type: 'info',
@@ -78,10 +109,21 @@ export function initUpdater(window) {
       }
     });
   });
+
+  // IPC handlers for renderer-triggered update actions
+  ipcMain.handle('updater:download', () => {
+    autoUpdater.downloadUpdate();
+    return { success: true };
+  });
+
+  ipcMain.handle('updater:install', () => {
+    autoUpdater.quitAndInstall();
+    return { success: true };
+  });
 }
 
 /**
- * Send update status to renderer
+ * Send update status message to renderer
  */
 function sendStatusToWindow(message) {
   console.log('Update status:', message);
@@ -91,17 +133,28 @@ function sendStatusToWindow(message) {
 }
 
 /**
- * Check for updates manually
+ * Send structured event to renderer
+ */
+function sendEventToWindow(channel, data) {
+  if (mainWindow && mainWindow.webContents) {
+    mainWindow.webContents.send(channel, data);
+  }
+}
+
+/**
+ * Check for updates manually (shows dialogs)
  */
 export function checkForUpdates() {
   autoUpdater.checkForUpdates().catch((err) => {
     console.error('Failed to check for updates:', err);
-    dialog.showMessageBox(mainWindow, {
-      type: 'error',
-      title: 'Update Check Failed',
-      message: 'Could not check for updates.',
-      detail: err.message,
-    });
+    if (mainWindow) {
+      dialog.showMessageBox(mainWindow, {
+        type: 'error',
+        title: 'Update Check Failed',
+        message: 'Could not check for updates.',
+        detail: err.message,
+      });
+    }
   });
 }
 
