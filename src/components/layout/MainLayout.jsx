@@ -9,6 +9,7 @@ import { useIdleTimer } from '@/hooks/useIdleTimer';
 import { useNotifications } from '@/hooks/useNotifications';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
+import { useElectron } from '@/hooks/useElectron';
 import { requiresPasswordChange } from '@/services/auth';
 
 export const MainLayout = ({ children }) => {
@@ -23,6 +24,9 @@ export const MainLayout = ({ children }) => {
 
   // Periodic notification checks for offline alerts
   useNotifications();
+
+  // Electron integration (menu navigation, shortcuts, etc.)
+  useElectron();
 
   // Check if password change is required
   useEffect(() => {

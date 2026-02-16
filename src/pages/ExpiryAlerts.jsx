@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Card, Button, Input, Modal, Table, Badge, ExportButton, FeatureUpgradePage } from '@/components/common';
-import { AlertTriangle, Search, Calendar, Trash2, Package, Clock, AlertCircle } from 'lucide-react';
+import { AlertTriangle, Search, Calendar, Trash2, Package, Clock, AlertCircle, Tag, RotateCcw, MoreVertical } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
 import { FEATURES } from '@/config/features';
@@ -11,6 +11,7 @@ import {
   EXPIRY_RANGES,
   EXPIRY_RANGE_LABELS,
 } from '@/services/expiryAlerts';
+import { api } from '@/api/client';
 import toast from 'react-hot-toast';
 
 export const ExpiryAlerts = () => {
@@ -28,6 +29,30 @@ export const ExpiryAlerts = () => {
   const [showDisposalModal, setShowDisposalModal] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
   const [isDisposing, setIsDisposing] = useState(false);
+
+  // Discount modal
+  const [showDiscountModal, setShowDiscountModal] = useState(false);
+  const [discountPercent, setDiscountPercent] = useState(20);
+  const [isApplyingDiscount, setIsApplyingDiscount] = useState(false);
+
+  // Return to supplier modal
+  const [showReturnModal, setShowReturnModal] = useState(false);
+  const [returnReason, setReturnReason] = useState('');
+  const [isReturning, setIsReturning] = useState(false);
+
+  // Action dropdown
+  const [openActionMenu, setOpenActionMenu] = useState(null);
+
+  // Close action menu when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (openActionMenu && !e.target.closest('.action-menu-container')) {
+        setOpenActionMenu(null);
+      }
+    };
+    document.addEventListener('click', handleClickOutside);
+    return () => document.removeEventListener('click', handleClickOutside);
+  }, [openActionMenu]);
 
   useEffect(() => {
     if (branchId) {
@@ -84,6 +109,64 @@ export const ExpiryAlerts = () => {
   const openDisposalModal = (item) => {
     setSelectedItem(item);
     setShowDisposalModal(true);
+    setOpenActionMenu(null);
+  };
+
+  const openDiscountModal = (item) => {
+    setSelectedItem(item);
+    setDiscountPercent(item.days_until_expiry <= 7 ? 30 : 20);
+    setShowDiscountModal(true);
+    setOpenActionMenu(null);
+  };
+
+  const openReturnModal = (item) => {
+    setSelectedItem(item);
+    setReturnReason('');
+    setShowReturnModal(true);
+    setOpenActionMenu(null);
+  };
+
+  const handleApplyDiscount = async () => {
+    if (!selectedItem) return;
+
+    setIsApplyingDiscount(true);
+    try {
+      const newPrice = selectedItem.selling_price * (1 - discountPercent / 100);
+      await api.patch(`/inventory/${selectedItem.id}`, {
+        selling_price: newPrice.toFixed(2),
+        notes: `Discounted ${discountPercent}% due to approaching expiry (${selectedItem.expiry_date_formatted})`
+      });
+      toast.success(`${discountPercent}% discount applied to ${selectedItem.product_name}`);
+      setShowDiscountModal(false);
+      setSelectedItem(null);
+      loadData();
+    } catch (error) {
+      console.error('Error applying discount:', error);
+      toast.error('Failed to apply discount');
+    } finally {
+      setIsApplyingDiscount(false);
+    }
+  };
+
+  const handleReturnToSupplier = async () => {
+    if (!selectedItem) return;
+
+    setIsReturning(true);
+    try {
+      await api.post(`/inventory/${selectedItem.id}/return`, {
+        reason: returnReason || 'Near expiry return',
+        quantity: selectedItem.quantity_in_stock
+      });
+      toast.success(`${selectedItem.quantity_in_stock} units marked for return to supplier`);
+      setShowReturnModal(false);
+      setSelectedItem(null);
+      loadData();
+    } catch (error) {
+      console.error('Error returning to supplier:', error);
+      toast.error('Failed to mark for return');
+    } finally {
+      setIsReturning(false);
+    }
   };
 
   const formatCurrency = (amount) => `GHS ${(amount || 0).toFixed(2)}`;
@@ -162,18 +245,61 @@ export const ExpiryAlerts = () => {
     {
       header: 'Actions',
       accessor: 'actions',
-      render: (row) => (
-        row.quantity_in_stock > 0 && row.days_until_expiry <= 0 && (
-          <Button
-            size="sm"
-            variant="danger"
-            icon={Trash2}
-            onClick={() => openDisposalModal(row)}
-          >
-            Dispose
-          </Button>
-        )
-      ),
+      render: (row) => {
+        if (row.quantity_in_stock <= 0) return null;
+
+        return (
+          <div className="relative action-menu-container">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={MoreVertical}
+              onClick={() => setOpenActionMenu(openActionMenu === row.id ? null : row.id)}
+            />
+            {openActionMenu === row.id && (
+              <div className="absolute right-0 top-full mt-1 w-48 bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 py-1 z-50">
+                {row.days_until_expiry <= 0 ? (
+                  // Expired items - only dispose
+                  <button
+                    onClick={() => openDisposalModal(row)}
+                    className="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-2"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Dispose
+                  </button>
+                ) : (
+                  // Not expired yet - show all options
+                  <>
+                    <button
+                      onClick={() => openDiscountModal(row)}
+                      className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
+                    >
+                      <Tag className="w-4 h-4" />
+                      Apply Discount
+                    </button>
+                    <button
+                      onClick={() => openReturnModal(row)}
+                      className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Return to Supplier
+                    </button>
+                    {row.days_until_expiry <= 7 && (
+                      <button
+                        onClick={() => openDisposalModal(row)}
+                        className="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-2"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        Dispose
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -399,6 +525,164 @@ export const ExpiryAlerts = () => {
                 disabled={isDisposing}
               >
                 {isDisposing ? 'Disposing...' : 'Confirm Disposal'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Apply Discount Modal */}
+      <Modal
+        isOpen={showDiscountModal}
+        onClose={() => setShowDiscountModal(false)}
+        title="Apply Expiry Discount"
+        size="sm"
+      >
+        {selectedItem && (
+          <div className="space-y-4">
+            <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+              <div className="flex items-start gap-3">
+                <Tag className="w-6 h-6 text-yellow-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-medium text-yellow-900">
+                    Apply discount to encourage quick sale
+                  </p>
+                  <p className="text-sm text-yellow-700 mt-1">
+                    This will reduce the selling price to clear stock before expiry.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-2">
+              <p className="font-medium text-slate-900 dark:text-white">{selectedItem.product_name}</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">Batch: {selectedItem.batch_number}</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Expires: <span className="font-medium">{selectedItem.expiry_date_formatted}</span>
+                <span className={`ml-2 ${selectedItem.days_until_expiry <= 7 ? 'text-red-600' : 'text-yellow-600'}`}>
+                  ({selectedItem.days_until_expiry} days left)
+                </span>
+              </p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Current Price: <span className="font-medium">{formatCurrency(selectedItem.selling_price)}</span>
+              </p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Stock: <span className="font-medium">{selectedItem.quantity_in_stock} units</span>
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                Discount Percentage
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min="5"
+                  max="50"
+                  step="5"
+                  value={discountPercent}
+                  onChange={(e) => setDiscountPercent(parseInt(e.target.value))}
+                  className="flex-1"
+                />
+                <span className="w-12 text-center font-medium text-slate-900 dark:text-white">
+                  {discountPercent}%
+                </span>
+              </div>
+              <div className="flex justify-between text-sm text-slate-600 dark:text-slate-400">
+                <span>New Price: {formatCurrency(selectedItem.selling_price * (1 - discountPercent / 100))}</span>
+                <span>Save: {formatCurrency(selectedItem.selling_price * discountPercent / 100)}</span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4">
+              <Button
+                variant="ghost"
+                onClick={() => setShowDiscountModal(false)}
+                disabled={isApplyingDiscount}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                icon={Tag}
+                onClick={handleApplyDiscount}
+                disabled={isApplyingDiscount}
+              >
+                {isApplyingDiscount ? 'Applying...' : 'Apply Discount'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Return to Supplier Modal */}
+      <Modal
+        isOpen={showReturnModal}
+        onClose={() => setShowReturnModal(false)}
+        title="Return to Supplier"
+        size="sm"
+      >
+        {selectedItem && (
+          <div className="space-y-4">
+            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+              <div className="flex items-start gap-3">
+                <RotateCcw className="w-6 h-6 text-blue-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-medium text-blue-900">
+                    Return products to supplier
+                  </p>
+                  <p className="text-sm text-blue-700 mt-1">
+                    Mark this batch for return. You'll need to coordinate with your supplier for actual return.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-2">
+              <p className="font-medium text-slate-900 dark:text-white">{selectedItem.product_name}</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">Batch: {selectedItem.batch_number}</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Expires: <span className="font-medium">{selectedItem.expiry_date_formatted}</span>
+              </p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Quantity: <span className="font-medium">{selectedItem.quantity_in_stock} units</span>
+              </p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Value: <span className="font-medium">{formatCurrency(selectedItem.total_value)}</span>
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                Reason for Return (Optional)
+              </label>
+              <textarea
+                value={returnReason}
+                onChange={(e) => setReturnReason(e.target.value)}
+                placeholder="e.g., Near expiry, Supplier agreement for returns..."
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg
+                         bg-white dark:bg-slate-800 text-slate-900 dark:text-white
+                         focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                rows={3}
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-4">
+              <Button
+                variant="ghost"
+                onClick={() => setShowReturnModal(false)}
+                disabled={isReturning}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                icon={RotateCcw}
+                onClick={handleReturnToSupplier}
+                disabled={isReturning}
+              >
+                {isReturning ? 'Processing...' : 'Mark for Return'}
               </Button>
             </div>
           </div>

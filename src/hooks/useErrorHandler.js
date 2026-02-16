@@ -13,7 +13,6 @@ export function useErrorHandler() {
    * @param {string} options.context - Context where error occurred (e.g., 'POS', 'Inventory')
    * @param {string} options.userMessage - User-friendly message to show
    * @param {boolean} options.showToast - Whether to show toast notification (default: true)
-   * @param {boolean} options.logToSentry - Whether to log to Sentry (default: true)
    * @param {Object} options.metadata - Additional metadata to log
    */
   const handleError = useCallback((error, options = {}) => {
@@ -21,7 +20,6 @@ export function useErrorHandler() {
       context = 'Unknown',
       userMessage,
       showToast = true,
-      logToSentry = true,
       metadata = {},
     } = options;
 
@@ -29,16 +27,6 @@ export function useErrorHandler() {
     console.error(`Error in ${context}:`, error);
     if (Object.keys(metadata).length > 0) {
       console.error('Metadata:', metadata);
-    }
-
-    // Log to Sentry if available and enabled
-    if (logToSentry && window.Sentry) {
-      window.Sentry.captureException(error, {
-        tags: {
-          context,
-        },
-        extra: metadata,
-      });
     }
 
     // Show user-friendly toast notification
@@ -89,13 +77,6 @@ export function useErrorHandler() {
    */
   const logWarning = useCallback((message, metadata = {}) => {
     console.warn(message, metadata);
-
-    if (window.Sentry) {
-      window.Sentry.captureMessage(message, {
-        level: 'warning',
-        extra: metadata,
-      });
-    }
   }, []);
 
   /**
@@ -105,13 +86,6 @@ export function useErrorHandler() {
    */
   const logInfo = useCallback((message, metadata = {}) => {
     console.info(message, metadata);
-
-    if (window.Sentry) {
-      window.Sentry.captureMessage(message, {
-        level: 'info',
-        extra: metadata,
-      });
-    }
   }, []);
 
   return {

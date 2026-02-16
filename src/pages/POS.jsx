@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, Input, Button, Modal, Select, Badge } from '@/components/common';
-import { POSCart, Receipt, HeldCartsDrawer, OpenCashSessionModal } from '@/components/features';
+import { POSCart, Receipt, HeldCartsDrawer, OpenCashSessionModal, BatchSelectionModal } from '@/components/features';
 import { Search, Scan, CreditCard, Banknote, ScanLine, Volume2, VolumeX, Printer, X, CheckCircle, User, Phone, Plus, Trash2, Split, Download } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
@@ -59,6 +59,10 @@ export const POS = () => {
     const [currentSession, setCurrentSession] = useState(null);
     const [requireCashSession, setRequireCashSession] = useState(false);
     const [sessionCheckComplete, setSessionCheckComplete] = useState(false);
+
+    // Batch selection modal
+    const [showBatchModal, setShowBatchModal] = useState(false);
+    const [selectedProductForBatch, setSelectedProductForBatch] = useState(null);
 
     // Barcode scanner handler
     const handleBarcodeScanned = useCallback((barcode) => {
@@ -162,20 +166,26 @@ export const POS = () => {
         }
     };
 
-    // Add to cart (used by barcode scanner)
+    // Add to cart (used by barcode scanner) - auto-selects FEFO batch
     const addToCartByBarcode = (product) => {
-        const existingIndex = cartItems.findIndex(item => item.id === product.id);
-
-        if (existingIndex >= 0) {
-            const newItems = [...cartItems];
-            if (newItems[existingIndex].quantity < product.stock) {
-                newItems[existingIndex].quantity += 1;
-                setCartItems(newItems);
-            } else {
-                toast.error('Insufficient stock');
-            }
+        // For barcode scanning, auto-select FEFO batch (don't show modal)
+        const batch = getFEFOBatch(product);
+        if (batch) {
+            addItemWithBatch(product, batch, 1);
         } else {
-            setCartItems(prev => [...prev, { ...product, quantity: 1 }]);
+            // Fallback for products without batch info
+            const existingIndex = cartItems.findIndex(item => item.id === product.id);
+            if (existingIndex >= 0) {
+                const newItems = [...cartItems];
+                if (newItems[existingIndex].quantity < product.stock) {
+                    newItems[existingIndex].quantity += 1;
+                    setCartItems(newItems);
+                } else {
+                    toast.error('Insufficient stock');
+                }
+            } else {
+                setCartItems(prev => [...prev, { ...product, quantity: 1 }]);
+            }
         }
     };
 
@@ -366,21 +376,87 @@ export const POS = () => {
         }
     };
 
-    const addToCart = (product) => {
-        const existingIndex = cartItems.findIndex(item => item.id === product.id);
-        
+    // Helper to get FEFO batch (First Expiry First Out)
+    const getFEFOBatch = (product) => {
+        if (!product.batches || product.batches.length === 0) return null;
+        // Batches are already sorted by expiry date from backend
+        return product.batches[0];
+    };
+
+    // Add item with specific batch to cart
+    const addItemWithBatch = (product, batch, quantity = 1) => {
+        // Create a unique cart item key using product ID and batch
+        const cartItemKey = `${product.id}-${batch.batch_number}`;
+        const existingIndex = cartItems.findIndex(
+            item => item.id === product.id && item.batch_number === batch.batch_number
+        );
+
         if (existingIndex >= 0) {
-        const newItems = [...cartItems];
-        if (newItems[existingIndex].quantity < product.stock) {
-            newItems[existingIndex].quantity += 1;
-            setCartItems(newItems);
-            toast.success(`Increased ${product.name} quantity`);
+            const newItems = [...cartItems];
+            const newQty = newItems[existingIndex].quantity + quantity;
+            if (newQty <= batch.stock) {
+                newItems[existingIndex].quantity = newQty;
+                setCartItems(newItems);
+                toast.success(`Increased ${product.name} quantity`);
+            } else {
+                toast.error('Insufficient stock in this batch');
+            }
         } else {
-            toast.error('Insufficient stock');
+            const cartItem = {
+                ...product,
+                quantity,
+                // Batch-specific info
+                batch_number: batch.batch_number,
+                expiry_date: batch.expiry_date,
+                inventory_id: batch.inventory_id,
+                price: batch.price,
+                cost_price: batch.cost_price,
+                stock: batch.stock, // Stock for this specific batch
+            };
+            setCartItems([...cartItems, cartItem]);
+            toast.success(`Added ${product.name} to cart`);
         }
+    };
+
+    // Handle batch selection from modal
+    const handleBatchSelect = (selectedBatches) => {
+        if (!selectedProductForBatch || selectedBatches.length === 0) return;
+
+        for (const batch of selectedBatches) {
+            addItemWithBatch(selectedProductForBatch, batch, batch.quantity || 1);
+        }
+        setSelectedProductForBatch(null);
+    };
+
+    const addToCart = (product) => {
+        // Check if product has multiple batches
+        if (product.batches && product.batches.length > 1) {
+            // Show batch selection modal
+            setSelectedProductForBatch(product);
+            setShowBatchModal(true);
+            return;
+        }
+
+        // Single batch or no batch info - use FEFO batch or product directly
+        const batch = getFEFOBatch(product);
+        if (batch) {
+            addItemWithBatch(product, batch, 1);
         } else {
-        setCartItems([...cartItems, { ...product, quantity: 1 }]);
-        toast.success(`Added ${product.name} to cart`);
+            // Fallback for products without batch info (shouldn't happen normally)
+            const existingIndex = cartItems.findIndex(item => item.id === product.id);
+            if (existingIndex >= 0) {
+                const newItems = [...cartItems];
+                if (newItems[existingIndex].quantity < product.stock) {
+                    newItems[existingIndex].quantity += 1;
+                    setCartItems(newItems);
+                    toast.success(`Increased ${product.name} quantity`);
+                } else {
+                    toast.error('Insufficient stock');
+                }
+            } else {
+                setCartItems([...cartItems, { ...product, quantity: 1 }]);
+                toast.success(`Added ${product.name} to cart`);
+            }
         }
     };
 
@@ -1172,6 +1248,17 @@ export const POS = () => {
                 onClose={handleSessionModalClose}
                 onSessionOpened={handleSessionOpened}
                 allowClose={true}
+            />
+
+            {/* Batch Selection Modal */}
+            <BatchSelectionModal
+                isOpen={showBatchModal}
+                onClose={() => {
+                    setShowBatchModal(false);
+                    setSelectedProductForBatch(null);
+                }}
+                product={selectedProductForBatch}
+                onSelectBatch={handleBatchSelect}
             />
         </div>
     );

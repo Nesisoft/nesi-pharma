@@ -14,7 +14,7 @@ router.use(tenantIsolation);
 // GET /api/v1/alerts/expiry - Get expiring and expired items
 router.get('/expiry', async (req, res, next) => {
   try {
-    const { range = 'all', include_zero_stock = 'false', branch_id } = req.query;
+    const { range = 'all', include_zero_stock = 'false', branch_id, search } = req.query;
     const branchFilter = branch_id || req.branchId;
     const includeZeroStock = include_zero_stock === 'true';
 
@@ -34,33 +34,53 @@ router.get('/expiry', async (req, res, next) => {
       query = query.where('i.branch_id', branchFilter);
     }
 
-    // Filter by range
+    // Search filter
+    if (search) {
+      query = query.where(function() {
+        this.where('p.name', 'like', `%${search}%`)
+          .orWhere('p.generic_name', 'like', `%${search}%`)
+          .orWhere('i.batch_number', 'like', `%${search}%`);
+      });
+    }
+
+    // Filter by range - aligned with frontend expectations
     if (range === 'expired') {
       query = query.where('i.expiry_date', '<', today);
-    } else if (range === '30days') {
-      const futureDate = new Date();
-      futureDate.setDate(futureDate.getDate() + 30);
+    } else if (range === 'critical') {
+      // Within 7 days
+      const sevenDays = new Date();
+      sevenDays.setDate(sevenDays.getDate() + 7);
       query = query.where('i.expiry_date', '>=', today)
-        .where('i.expiry_date', '<=', futureDate.toISOString().split('T')[0]);
-    } else if (range === '60days') {
-      const futureDate = new Date();
-      futureDate.setDate(futureDate.getDate() + 60);
-      query = query.where('i.expiry_date', '>=', today)
-        .where('i.expiry_date', '<=', futureDate.toISOString().split('T')[0]);
-    } else if (range === '90days') {
-      const futureDate = new Date();
-      futureDate.setDate(futureDate.getDate() + 90);
-      query = query.where('i.expiry_date', '>=', today)
-        .where('i.expiry_date', '<=', futureDate.toISOString().split('T')[0]);
+        .where('i.expiry_date', '<=', sevenDays.toISOString().split('T')[0]);
+    } else if (range === 'warning') {
+      // 8-30 days
+      const eightDays = new Date();
+      eightDays.setDate(eightDays.getDate() + 8);
+      const thirtyDays = new Date();
+      thirtyDays.setDate(thirtyDays.getDate() + 30);
+      query = query.where('i.expiry_date', '>=', eightDays.toISOString().split('T')[0])
+        .where('i.expiry_date', '<=', thirtyDays.toISOString().split('T')[0]);
+    } else if (range === 'upcoming') {
+      // 31-90 days
+      const thirtyOneDays = new Date();
+      thirtyOneDays.setDate(thirtyOneDays.getDate() + 31);
+      const ninetyDays = new Date();
+      ninetyDays.setDate(ninetyDays.getDate() + 90);
+      query = query.where('i.expiry_date', '>=', thirtyOneDays.toISOString().split('T')[0])
+        .where('i.expiry_date', '<=', ninetyDays.toISOString().split('T')[0]);
+    } else if (range === 'all') {
+      // Show only items expiring within 90 days or already expired
+      const ninetyDays = new Date();
+      ninetyDays.setDate(ninetyDays.getDate() + 90);
+      query = query.where('i.expiry_date', '<=', ninetyDays.toISOString().split('T')[0]);
     }
-    // 'all' - no additional date filter, shows all items with expiry dates
 
     const items = await query
       .select(
         'i.id',
         'i.product_id',
         'p.name as product_name',
-        'p.generic_name',
+        'p.generic_name as product_generic',
         'i.batch_number',
         'i.quantity_in_stock',
         'i.cost_price',
@@ -69,28 +89,39 @@ router.get('/expiry', async (req, res, next) => {
       )
       .orderBy('i.expiry_date', 'asc');
 
-    // Calculate status for each item
+    // Format date helper
+    const formatDate = (dateStr) => {
+      const date = new Date(dateStr);
+      return date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    };
+
+    // Calculate status for each item - aligned with frontend expectations
     const enrichedItems = items.map(item => {
       const expiryDate = new Date(item.expiry_date);
       const todayDate = new Date(today);
       const daysUntilExpiry = Math.floor((expiryDate - todayDate) / (1000 * 60 * 60 * 24));
 
-      let status = 'ok';
+      // Determine expiry category (aligned with frontend EXPIRY_RANGES)
+      let expiry_category = 'upcoming';
       if (daysUntilExpiry < 0) {
-        status = 'expired';
+        expiry_category = 'expired';
+      } else if (daysUntilExpiry <= 7) {
+        expiry_category = 'critical';
       } else if (daysUntilExpiry <= 30) {
-        status = 'critical';
-      } else if (daysUntilExpiry <= 60) {
-        status = 'warning';
-      } else if (daysUntilExpiry <= 90) {
-        status = 'attention';
+        expiry_category = 'warning';
       }
+
+      const total_value = parseFloat(item.quantity_in_stock || 0) * parseFloat(item.cost_price || 0);
 
       return {
         ...item,
         days_until_expiry: daysUntilExpiry,
-        status,
-        value_at_risk: item.quantity_in_stock * item.cost_price
+        expiry_category,
+        expiry_date_formatted: formatDate(item.expiry_date),
+        total_value: parseFloat(total_value.toFixed(2)),
+        cost_price: parseFloat(item.cost_price || 0),
+        selling_price: parseFloat(item.selling_price || 0),
+        quantity_in_stock: parseFloat(item.quantity_in_stock || 0)
       };
     });
 
@@ -118,7 +149,7 @@ router.get('/expiry/summary', async (req, res, next) => {
       baseQuery = baseQuery.where('i.branch_id', branchFilter);
     }
 
-    // Get counts for different categories
+    // Get counts for different categories - aligned with frontend (expired, critical 7 days, warning 30 days, upcoming 90 days)
     const expired = await baseQuery.clone()
       .where('i.expiry_date', '<', today)
       .count('* as count')
@@ -126,35 +157,46 @@ router.get('/expiry/summary', async (req, res, next) => {
       .select(db.raw('SUM(i.quantity_in_stock * i.cost_price) as value'))
       .first();
 
+    // Critical: within 7 days
+    const sevenDays = new Date();
+    sevenDays.setDate(sevenDays.getDate() + 7);
+    const critical = await baseQuery.clone()
+      .where('i.expiry_date', '>=', today)
+      .where('i.expiry_date', '<=', sevenDays.toISOString().split('T')[0])
+      .count('* as count')
+      .sum('i.quantity_in_stock as units')
+      .select(db.raw('SUM(i.quantity_in_stock * i.cost_price) as value'))
+      .first();
+
+    // Warning: 8-30 days
     const thirtyDays = new Date();
     thirtyDays.setDate(thirtyDays.getDate() + 30);
-    const expiring30 = await baseQuery.clone()
-      .where('i.expiry_date', '>=', today)
+    const warning = await baseQuery.clone()
+      .where('i.expiry_date', '>', sevenDays.toISOString().split('T')[0])
       .where('i.expiry_date', '<=', thirtyDays.toISOString().split('T')[0])
       .count('* as count')
       .sum('i.quantity_in_stock as units')
       .select(db.raw('SUM(i.quantity_in_stock * i.cost_price) as value'))
       .first();
 
-    const sixtyDays = new Date();
-    sixtyDays.setDate(sixtyDays.getDate() + 60);
-    const expiring60 = await baseQuery.clone()
-      .where('i.expiry_date', '>', thirtyDays.toISOString().split('T')[0])
-      .where('i.expiry_date', '<=', sixtyDays.toISOString().split('T')[0])
-      .count('* as count')
-      .sum('i.quantity_in_stock as units')
-      .select(db.raw('SUM(i.quantity_in_stock * i.cost_price) as value'))
-      .first();
-
+    // Upcoming: 31-90 days
     const ninetyDays = new Date();
     ninetyDays.setDate(ninetyDays.getDate() + 90);
-    const expiring90 = await baseQuery.clone()
-      .where('i.expiry_date', '>', sixtyDays.toISOString().split('T')[0])
+    const upcoming = await baseQuery.clone()
+      .where('i.expiry_date', '>', thirtyDays.toISOString().split('T')[0])
       .where('i.expiry_date', '<=', ninetyDays.toISOString().split('T')[0])
       .count('* as count')
       .sum('i.quantity_in_stock as units')
       .select(db.raw('SUM(i.quantity_in_stock * i.cost_price) as value'))
       .first();
+
+    // Calculate totals
+    const totalCount = (parseInt(expired.count) || 0) + (parseInt(critical.count) || 0) +
+                       (parseInt(warning.count) || 0) + (parseInt(upcoming.count) || 0);
+    const totalUnits = (parseFloat(expired.units) || 0) + (parseFloat(critical.units) || 0) +
+                       (parseFloat(warning.units) || 0) + (parseFloat(upcoming.units) || 0);
+    const totalValue = (parseFloat(expired.value) || 0) + (parseFloat(critical.value) || 0) +
+                       (parseFloat(warning.value) || 0) + (parseFloat(upcoming.value) || 0);
 
     const summary = {
       expired: {
@@ -162,24 +204,25 @@ router.get('/expiry/summary', async (req, res, next) => {
         units: parseFloat(expired.units) || 0,
         value: parseFloat(expired.value) || 0
       },
-      expiring_30_days: {
-        count: parseInt(expiring30.count) || 0,
-        units: parseFloat(expiring30.units) || 0,
-        value: parseFloat(expiring30.value) || 0
+      critical: {
+        count: parseInt(critical.count) || 0,
+        units: parseFloat(critical.units) || 0,
+        value: parseFloat(critical.value) || 0
       },
-      expiring_60_days: {
-        count: parseInt(expiring60.count) || 0,
-        units: parseFloat(expiring60.units) || 0,
-        value: parseFloat(expiring60.value) || 0
+      warning: {
+        count: parseInt(warning.count) || 0,
+        units: parseFloat(warning.units) || 0,
+        value: parseFloat(warning.value) || 0
       },
-      expiring_90_days: {
-        count: parseInt(expiring90.count) || 0,
-        units: parseFloat(expiring90.units) || 0,
-        value: parseFloat(expiring90.value) || 0
+      upcoming: {
+        count: parseInt(upcoming.count) || 0,
+        units: parseFloat(upcoming.units) || 0,
+        value: parseFloat(upcoming.value) || 0
       },
-      total_at_risk: {
-        count: (parseInt(expired.count) || 0) + (parseInt(expiring30.count) || 0),
-        value: (parseFloat(expired.value) || 0) + (parseFloat(expiring30.value) || 0)
+      total: {
+        count: totalCount,
+        units: totalUnits,
+        value: totalValue
       }
     };
 

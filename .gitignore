@@ -11,6 +11,7 @@ node_modules
 dist
 dist-ssr
 *.local
+package-lock.json
 
 # Editor directories and files
 .vscode/*
@@ -30,3 +31,7 @@ dist-ssr
 *.db-journal
 *.db-shm
 *.db-wal
+
+# Electron build artifacts
+release
+resources

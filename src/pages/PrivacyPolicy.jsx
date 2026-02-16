@@ -73,7 +73,7 @@ export const PrivacyPolicy = () => {
               <ul className="list-disc list-inside text-slate-600 dark:text-slate-300 ml-4 mt-2 space-y-1">
                 <li><strong>Usage Data:</strong> Features used, pages visited, time spent in the application</li>
                 <li><strong>Device Information:</strong> Browser type, operating system, device identifiers</li>
-                <li><strong>Error Logs:</strong> Application errors and performance data (via Sentry, if enabled)</li>
+                <li><strong>Error Logs:</strong> Application errors and performance data</li>
               </ul>
 
               <h3 className="text-xl font-semibold text-slate-900 dark:text-white mt-4 mb-2">
@@ -147,7 +147,6 @@ export const PrivacyPolicy = () => {
                 We may use third-party services for:
               </p>
               <ul className="list-disc list-inside text-slate-600 dark:text-slate-300 ml-4 mt-2 space-y-1">
-                <li><strong>Sentry:</strong> Error tracking and performance monitoring (if enabled)</li>
                 <li><strong>Cloud Backup:</strong> Optional cloud storage for data backup (Professional/Enterprise tiers)</li>
               </ul>
             </section>

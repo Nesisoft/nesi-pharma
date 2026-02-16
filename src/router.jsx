@@ -1,5 +1,5 @@
 import React from 'react';
-import { createBrowserRouter, Navigate } from 'react-router-dom';
+import { createHashRouter, Navigate } from 'react-router-dom';
 import { MainLayout } from './components/layout';
 import { Dashboard } from './pages/Dashboard';
 import { POS } from './pages/POS';
@@ -36,7 +36,8 @@ const ProtectedRoute = ({ children }) => {
   return <MainLayout>{children}</MainLayout>;
 };
 
-export const router = createBrowserRouter([
+// Use HashRouter for Electron file:// protocol compatibility
+export const router = createHashRouter([
   {
     path: '/login',
     element: <Login />,

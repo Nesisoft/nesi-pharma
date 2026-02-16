@@ -11,8 +11,17 @@ export default defineConfig({
 			"@": path.resolve(__dirname, "./src"),
 		},
 	},
+	// Use relative paths for Electron (file://) compatibility
+	base: './',
 	server: {
-		port: 3000,
-		open: true,
+		port: 5173,
+		// Don't open browser when running with Electron
+		open: process.env.ELECTRON !== 'true',
+	},
+	build: {
+		// Output to dist folder for Electron
+		outDir: 'dist',
+		// Ensure assets use relative paths
+		assetsDir: 'assets',
 	},
 });
