@@ -5,19 +5,21 @@
  * It creates the browser window and manages the application lifecycle.
  */
 
-import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage, Notification } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage, Notification, screen } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { spawn, execSync } from 'child_process';
 import fs from 'fs';
 import { createMenu } from './menu.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
+import { loadWindowState, trackWindowState } from './windowState.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Keep a global reference of the window object
 let mainWindow = null;
+let splashWindow = null;
 let backendProcess = null;
 let tray = null;
 
@@ -240,12 +242,79 @@ function stopBackend() {
 }
 
 /**
+ * Create the splash screen window
+ */
+function createSplashWindow() {
+  splashWindow = new BrowserWindow({
+    width: 400,
+    height: 340,
+    frame: false,
+    transparent: false,
+    resizable: false,
+    center: true,
+    skipTaskbar: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'splashPreload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+    icon: path.join(__dirname, '..', 'public', 'icon.png'),
+  });
+
+  splashWindow.loadFile(path.join(__dirname, 'splash.html'));
+
+  splashWindow.on('closed', () => {
+    splashWindow = null;
+  });
+}
+
+/**
+ * Send status message to splash screen
+ */
+function sendSplashStatus(message) {
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.webContents.send('splash:status', message);
+  }
+}
+
+/**
+ * Close splash screen and show main window
+ */
+function closeSplash() {
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.close();
+    splashWindow = null;
+  }
+}
+
+/**
  * Create the main application window
  */
 function createWindow() {
+  // Load saved window state
+  const windowState = loadWindowState();
+
+  // Validate that the saved position is still on a visible display
+  let { x, y, width, height } = windowState;
+  if (x !== undefined && y !== undefined) {
+    const displays = screen.getAllDisplays();
+    const isOnScreen = displays.some(display => {
+      const bounds = display.bounds;
+      return x >= bounds.x && x < bounds.x + bounds.width &&
+             y >= bounds.y && y < bounds.y + bounds.height;
+    });
+    if (!isOnScreen) {
+      x = undefined;
+      y = undefined;
+    }
+  }
+
   mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 900,
+    width,
+    height,
+    x,
+    y,
     minWidth: 1024,
     minHeight: 768,
     webPreferences: {
@@ -260,8 +329,17 @@ function createWindow() {
     autoHideMenuBar: false,
   });
 
-  // Show window when ready
+  // Restore maximized state
+  if (windowState.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  // Track window state changes for persistence
+  trackWindowState(mainWindow);
+
+  // Show window when ready and close splash
   mainWindow.once('ready-to-show', () => {
+    closeSplash();
     mainWindow.show();
     if (isDev) {
       mainWindow.webContents.openDevTools();
@@ -428,16 +506,23 @@ app.whenReady().then(async () => {
   // Setup IPC handlers
   setupIpcHandlers();
 
+  // Show splash screen while loading
+  createSplashWindow();
+
   try {
     // Start the backend server
+    sendSplashStatus('Starting backend server...');
     await startBackend();
+    sendSplashStatus('Backend server ready');
     console.log('Backend server started');
   } catch (error) {
     console.error('Failed to start backend:', error);
+    sendSplashStatus('Backend startup failed, continuing...');
     // Continue anyway - user might want to configure settings
   }
 
   // Create the main window
+  sendSplashStatus('Loading application...');
   createWindow();
 
   // Setup application menu
@@ -446,10 +531,10 @@ app.whenReady().then(async () => {
   // Initialize auto-updater (only in production)
   if (!isDev) {
     initUpdater(mainWindow);
-    // Check for updates silently on startup (after 5 seconds)
+    // Check for updates silently on startup (after 10 seconds)
     setTimeout(() => {
       checkForUpdatesSilent();
-    }, 5000);
+    }, 10000);
   }
 
   // Create system tray (optional)

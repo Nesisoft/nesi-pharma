@@ -49,18 +49,28 @@ const allowedOrigins = [
 	"http://127.0.0.1:5173",
 	"http://localhost:3000",
 	"http://127.0.0.1:3000",
+	"http://localhost:3001",
+	"http://127.0.0.1:3001",
 ];
 
-// Add custom origin from environment if set
+// Add custom origin from environment if set (single origin)
 if (process.env.CORS_ORIGIN) {
 	allowedOrigins.push(process.env.CORS_ORIGIN);
+}
+
+// Add multiple custom origins from environment (comma-separated)
+if (process.env.CORS_ORIGINS) {
+	process.env.CORS_ORIGINS.split(",").forEach((origin) => {
+		allowedOrigins.push(origin.trim());
+	});
 }
 
 app.use(
 	cors({
 		origin: function (origin, callback) {
 			// Allow requests with no origin (mobile apps, curl, etc.)
-			if (!origin) return callback(null, true);
+			// Also allow "null" origin string from Electron file:// protocol
+			if (!origin || origin === "null") return callback(null, true);
 
 			if (
 				allowedOrigins.includes(origin) ||
