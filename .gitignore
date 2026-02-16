@@ -33,4 +33,4 @@ dist-ssr
 
 # Electron build artifacts
 release
-resources/node
+resources
