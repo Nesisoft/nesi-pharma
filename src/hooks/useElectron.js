@@ -60,7 +60,7 @@ export function useElectron() {
     // About dialog
     api.onMenuAbout(async () => {
       const version = await api.getVersion();
-      alert(`PharmaPMS Desktop\nVersion: ${version}\n\nA comprehensive pharmacy management system.`);
+      alert(`Adurofie PMS Desktop\nVersion: ${version}\n\nA comprehensive pharmacy management system.`);
     });
 
     // Handle notification clicks (navigate to the specified path)

@@ -161,9 +161,9 @@ async function startBackend() {
           console.error(error.message, nodeError);
           dialog.showErrorBox(
             'Node.js Required',
-            'PharmaPMS requires Node.js to be installed on your system.\n\n' +
+            'Adurofie PMS requires Node.js to be installed on your system.\n\n' +
             'Please download and install Node.js from:\nhttps://nodejs.org/\n\n' +
-            'After installing Node.js, restart PharmaPMS.'
+            'After installing Node.js, restart Adurofie PMS.'
           );
           reject(error);
           return;
@@ -430,7 +430,7 @@ function setupIpcHandlers() {
 
     try {
       const notification = new Notification({
-        title: options.title || 'PharmaPMS',
+        title: options.title || 'Adurofie PMS',
         body: options.body || '',
         icon: options.icon || path.join(__dirname, '..', 'public', 'icon.png'),
         silent: options.silent || false,
@@ -484,7 +484,7 @@ function createTray() {
 
   const icon = nativeImage.createFromPath(iconPath);
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip('PharmaPMS');
+  tray.setToolTip('Adurofie PMS');
 
   tray.on('click', () => {
     if (mainWindow) {
@@ -501,7 +501,7 @@ function createTray() {
  * App lifecycle events
  */
 app.whenReady().then(async () => {
-  console.log('PharmaPMS Desktop starting...');
+  console.log('Adurofie PMS Desktop starting...');
 
   // Setup IPC handlers
   setupIpcHandlers();

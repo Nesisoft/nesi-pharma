@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Input, Button, Alert } from '@/components/common';
-import { Package, Lock, User } from 'lucide-react';
+import { Lock, User } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useNavigate } from 'react-router-dom';
 import { useFormValidation } from '@/hooks/useFormValidation';
@@ -40,14 +40,14 @@ export const Login = () => {
         <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-8">
           {/* Logo */}
           <div className="flex justify-center mb-8">
-            <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center">
-              <Package className="w-10 h-10 text-white" />
+            <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center overflow-hidden">
+              <img src="/icon.png" alt="Adurofie PMS" className="w-12 h-12 object-contain" />
             </div>
           </div>
 
           {/* Title */}
           <div className="text-center mb-8">
-            <h1 className="text-3xl font-bold text-slate-900 dark:text-white">PharmaPMS</h1>
+            <h1 className="text-3xl font-bold text-slate-900 dark:text-white">Adurofie PMS</h1>
             <p className="text-slate-600 dark:text-slate-300 mt-2">Pharmacy Management System</p>
           </div>
 
@@ -113,7 +113,7 @@ export const Login = () => {
 
     {/* Footer */}
     <div className="text-center mt-6 text-sm text-slate-600 dark:text-slate-300">
-      <p>© 2024 PharmaPMS. All rights reserved.</p>
+      <p>© 2024 Adurofie PMS. All rights reserved.</p>
       <div className="mt-2 space-x-4">
         <a href="/terms-of-service" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">
           Terms of Service
