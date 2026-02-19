@@ -175,7 +175,7 @@ export function createMenu(mainWindow) {
         },
         { type: 'separator' },
         {
-          label: 'About PharmaPMS',
+          label: 'About Adurofie PMS',
           click: () => {
             mainWindow.webContents.send('menu:about');
           }

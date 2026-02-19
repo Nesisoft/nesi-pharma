@@ -39,7 +39,7 @@ export const PrivacyPolicy = () => {
                 1. Introduction
               </h2>
               <p className="text-slate-600 dark:text-slate-300">
-                PharmaPMS ("we", "our", or "us") is committed to protecting your privacy. This Privacy Policy explains how we collect, use, disclose, and safeguard your information when you use our pharmacy management system (the "Service").
+                Adurofie PMS ("we", "our", or "us") is committed to protecting your privacy. This Privacy Policy explains how we collect, use, disclose, and safeguard your information when you use our pharmacy management system (the "Service").
               </p>
               <p className="text-slate-600 dark:text-slate-300 mt-2">
                 Please read this privacy policy carefully. If you do not agree with the terms of this privacy policy, please do not use the Service.
@@ -117,7 +117,7 @@ export const PrivacyPolicy = () => {
                 4.1 Local Storage
               </h3>
               <p className="text-slate-600 dark:text-slate-300">
-                PharmaPMS primarily stores your data locally on your device using IndexedDB. This means:
+                Adurofie PMS primarily stores your data locally on your device using IndexedDB. This means:
               </p>
               <ul className="list-disc list-inside text-slate-600 dark:text-slate-300 ml-4 mt-2 space-y-1">
                 <li>Your pharmacy data remains on your device</li>
@@ -188,7 +188,7 @@ export const PrivacyPolicy = () => {
                 7. Customer Data Privacy
               </h2>
               <p className="text-slate-600 dark:text-slate-300">
-                If you store customer information in PharmaPMS, you are the data controller and are responsible for:
+                If you store customer information in Adurofie PMS, you are the data controller and are responsible for:
               </p>
               <ul className="list-disc list-inside text-slate-600 dark:text-slate-300 ml-4 mt-2 space-y-1">
                 <li>Obtaining proper consent from your customers</li>
@@ -244,8 +244,8 @@ export const PrivacyPolicy = () => {
               </p>
               <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-4 mt-3">
                 <p className="text-slate-700 dark:text-slate-300">
-                  <strong>Email:</strong> privacy@pharmapms.com<br />
-                  <strong>Support Email:</strong> support@pharmapms.com<br />
+                  <strong>Email:</strong> privacy@adurofiepms.com<br />
+                  <strong>Support Email:</strong> support@adurofiepms.com<br />
                   <strong>Address:</strong> Accra, Ghana
                 </p>
               </div>

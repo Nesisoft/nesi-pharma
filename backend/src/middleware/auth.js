@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import db from '../config/database.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'pharmacy-pms-secret-key-change-in-production';
+const JWT_SECRET = process.env.JWT_SECRET || 'adurofie-pms-secret-key-change-in-production';
 
 /**
  * Middleware to verify JWT token and attach user to request

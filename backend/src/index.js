@@ -90,7 +90,7 @@ app.use(express.json({ limit: "10mb" }));
 app.get("/api/v1/health", (req, res) => {
 	res.json({
 		success: true,
-		message: "Pharmacy PMS API is running",
+		message: "Adurofie PMS API is running",
 		timestamp: new Date().toISOString(),
 	});
 });

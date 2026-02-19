@@ -1,7 +1,7 @@
 {
-  "name": "pharmacy-pms",
-  "productName": "PharmaPMS",
-  "description": "Pharmacy Management System - Desktop Application",
+  "name": "adurofie-pms",
+  "productName": "Adurofie PMS",
+  "description": "Adurofie PMS - Pharmacy Management System",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -78,8 +78,8 @@
     "wait-on": "^8.0.1"
   },
   "build": {
-    "appId": "com.nesisoft.pharmapms",
-    "productName": "PharmaPMS",
+    "appId": "com.nesisoft.adurofiepms",
+    "productName": "Adurofie PMS",
     "copyright": "Copyright © 2024 Nesisoft",
     "directories": {
       "output": "release",
@@ -127,7 +127,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "PharmaPMS"
+      "shortcutName": "Adurofie PMS"
     },
     "mac": {
       "target": [
