@@ -7,7 +7,7 @@
   "type": "module",
   "main": "electron/main.js",
   "author": {
-    "name": "Nesisoft",
+    "name": "Nesisoft Inc",
     "email": "info@nesisoft.com"
   },
   "scripts": {
