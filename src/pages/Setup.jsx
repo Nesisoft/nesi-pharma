@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Input, Button, Alert } from '@/components/common';
+import appIcon from '/icon.png';
 import {
   Building,
   User,
@@ -524,7 +525,7 @@ export const Setup = ({ onSetupComplete }) => {
           {/* Logo */}
           <div className="flex justify-center mb-6">
             <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center overflow-hidden">
-              <img src="/icon.png" alt="Adurofie PMS" className="w-12 h-12 object-contain" />
+              <img src={appIcon} alt="Adurofie PMS" className="w-12 h-12 object-contain" />
             </div>
           </div>
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import appIcon from '/icon.png';
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -100,7 +101,7 @@ export const Sidebar = ({ isOpen }) => {
       <div className="p-6 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
         <div className={`flex items-center ${isOpen ? '' : 'justify-center w-full'}`}>
           <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center overflow-hidden">
-            <img src="/icon.png" alt="Adurofie PMS" className="w-6 h-6 object-contain" />
+            <img src={appIcon} alt="Adurofie PMS" className="w-6 h-6 object-contain" />
           </div>
           {isOpen && <span className="ml-3 text-lg font-bold">Adurofie PMS</span>}
         </div>

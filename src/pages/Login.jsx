@@ -5,6 +5,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useNavigate } from 'react-router-dom';
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { CommonSchemas } from '@/utils/validation';
+import appIcon from '/icon.png';
 
 export const Login = () => {
   const [error, setError] = useState('');
@@ -41,7 +42,7 @@ export const Login = () => {
           {/* Logo */}
           <div className="flex justify-center mb-8">
             <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center overflow-hidden">
-              <img src="/icon.png" alt="Adurofie PMS" className="w-12 h-12 object-contain" />
+              <img src={appIcon} alt="Adurofie PMS" className="w-12 h-12 object-contain" />
             </div>
           </div>
 
