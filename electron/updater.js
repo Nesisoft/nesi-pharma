@@ -10,6 +10,7 @@ const { autoUpdater } = pkg;
 import { dialog, ipcMain } from 'electron';
 
 let mainWindow = null;
+let isManualCheck = false;
 
 /**
  * Initialize the auto-updater
@@ -56,14 +57,27 @@ export function initUpdater(window) {
       type: 'not-available',
       version: info.version,
     });
+
+    // Show confirmation dialog only for manual checks
+    if (isManualCheck && mainWindow) {
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: 'No Updates Available',
+        message: 'You are running the latest version.',
+        detail: `Current version: v${info.version}`,
+        buttons: ['OK'],
+      });
+    }
+    isManualCheck = false;
   });
 
   autoUpdater.on('error', (err) => {
     console.error('Auto-updater error:', err);
-    sendStatusToWindow(`Update error: ${err.message}`);
+    const friendlyMessage = getUpdateErrorMessage(err);
+    sendStatusToWindow(`Update error: ${friendlyMessage}`);
     sendEventToWindow('updater:event', {
       type: 'error',
-      message: err.message,
+      message: friendlyMessage,
     });
   });
 
@@ -142,17 +156,48 @@ function sendEventToWindow(channel, data) {
 }
 
 /**
+ * Get a user-friendly error message from updater errors
+ */
+function getUpdateErrorMessage(err) {
+  const msg = err.message || String(err);
+
+  if (msg.includes('404') || msg.includes('Not Found')) {
+    return 'No published releases found. Updates will be available once a release is published on GitHub.';
+  }
+  if (msg.includes('net::') || msg.includes('ENOTFOUND') || msg.includes('ECONNREFUSED') || msg.includes('network')) {
+    return 'Network error. Please check your internet connection and try again.';
+  }
+  if (msg.includes('403') || msg.includes('Forbidden')) {
+    return 'Access denied when checking for updates. The repository may be private.';
+  }
+  if (msg.includes('ENOENT') || msg.includes('Cannot find')) {
+    return 'Update configuration error. Please contact support.';
+  }
+
+  // Truncate excessively long messages (e.g., raw HTTP response dumps)
+  if (msg.length > 200) {
+    const firstLine = msg.split('\n')[0];
+    return firstLine.length > 200 ? firstLine.slice(0, 200) + '...' : firstLine;
+  }
+
+  return msg;
+}
+
+/**
  * Check for updates manually (shows dialogs)
  */
 export function checkForUpdates() {
+  isManualCheck = true;
   autoUpdater.checkForUpdates().catch((err) => {
+    isManualCheck = false;
     console.error('Failed to check for updates:', err);
+    const friendlyMessage = getUpdateErrorMessage(err);
     if (mainWindow) {
       dialog.showMessageBox(mainWindow, {
-        type: 'error',
-        title: 'Update Check Failed',
+        type: 'info',
+        title: 'Update Check',
         message: 'Could not check for updates.',
-        detail: err.message,
+        detail: friendlyMessage,
       });
     }
   });
