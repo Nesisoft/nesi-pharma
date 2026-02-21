@@ -167,6 +167,55 @@ export function useElectron() {
     return 'Notification' in window;
   }, [api]);
 
+  // Get list of available printers
+  const getPrinters = useCallback(async () => {
+    if (api) {
+      return api.getPrinters();
+    }
+    return { success: false, printers: [] };
+  }, [api]);
+
+  // Print silently to a specific printer (for thermal receipts)
+  const printSilent = useCallback(async (options = {}) => {
+    if (api) {
+      return api.printSilent(options);
+    }
+    return { success: false, failureReason: 'Not running in Electron' };
+  }, [api]);
+
+  // Save file with native dialog
+  const saveFile = useCallback(async (options = {}) => {
+    if (api) {
+      return api.saveFile(options);
+    }
+    // Fallback to browser download
+    const { data, filename } = options;
+    try {
+      const blob = typeof data === 'string'
+        ? new Blob([data], { type: 'application/octet-stream' })
+        : new Blob([data]);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'download';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }, [api]);
+
+  // Write file directly to path (Electron only)
+  const writeFile = useCallback(async (options = {}) => {
+    if (api) {
+      return api.writeFile(options);
+    }
+    return { success: false, error: 'Not running in Electron' };
+  }, [api]);
+
   return {
     isElectron: !!api,
     platform: api?.platform || 'web',
@@ -180,6 +229,11 @@ export function useElectron() {
     checkForUpdates,
     showNotification,
     isNotificationSupported,
+    // New native print/file APIs
+    getPrinters,
+    printSilent,
+    saveFile,
+    writeFile,
   };
 }
 

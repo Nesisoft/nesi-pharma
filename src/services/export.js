@@ -334,6 +334,140 @@ export const exportData = (data, options = {}) => {
 	return downloadCSV(data, columns, filename);
 };
 
+/**
+ * Check if native file save is available (Electron)
+ */
+export const isNativeSaveAvailable = () => {
+	return typeof window !== 'undefined' && !!window.electronAPI?.saveFile;
+};
+
+/**
+ * Save CSV file using native dialog (Electron) or browser download
+ */
+export const saveCSVNative = async (data, columns, filename = "export") => {
+	const csv = convertToCSV(data, columns);
+	const fullFilename = `${filename}-${formatDateForFilename()}.csv`;
+
+	// If running in Electron, use native save dialog
+	if (isNativeSaveAvailable()) {
+		try {
+			const result = await window.electronAPI.saveFile({
+				data: "\ufeff" + csv, // UTF-8 BOM for Excel compatibility
+				filename: fullFilename,
+				title: "Save CSV File",
+				filters: [
+					{ name: "CSV Files", extensions: ["csv"] },
+					{ name: "All Files", extensions: ["*"] },
+				],
+			});
+
+			if (result.canceled) {
+				return { success: false, canceled: true };
+			}
+
+			return { success: true, filePath: result.filePath };
+		} catch (error) {
+			console.error("Native CSV save failed:", error);
+			// Fall back to browser download
+		}
+	}
+
+	// Browser fallback
+	return downloadCSV(data, columns, filename);
+};
+
+/**
+ * Save Excel file using native dialog (Electron) or browser download
+ */
+export const saveExcelNative = async (data, columns, filename = "export", sheetName = "Data") => {
+	const xml = convertToExcelXML(data, columns, sheetName);
+	const fullFilename = `${filename}-${formatDateForFilename()}.xls`;
+
+	// If running in Electron, use native save dialog
+	if (isNativeSaveAvailable()) {
+		try {
+			const result = await window.electronAPI.saveFile({
+				data: xml,
+				filename: fullFilename,
+				title: "Save Excel File",
+				filters: [
+					{ name: "Excel Files", extensions: ["xls", "xlsx"] },
+					{ name: "All Files", extensions: ["*"] },
+				],
+			});
+
+			if (result.canceled) {
+				return { success: false, canceled: true };
+			}
+
+			return { success: true, filePath: result.filePath };
+		} catch (error) {
+			console.error("Native Excel save failed:", error);
+			// Fall back to browser download
+		}
+	}
+
+	// Browser fallback
+	return downloadExcel(data, columns, filename, sheetName);
+};
+
+/**
+ * Export data with native save dialog support
+ */
+export const exportDataNative = async (data, options = {}) => {
+	const {
+		format = "csv",
+		filename = "export",
+		sheetName = "Data",
+		columns = null,
+	} = options;
+
+	if (format === "excel" || format === "xls") {
+		return saveExcelNative(data, columns, filename, sheetName);
+	}
+
+	return saveCSVNative(data, columns, filename);
+};
+
+/**
+ * Export using preset configuration with native save support
+ */
+export const exportWithConfigNative = async (data, configName, format = "csv") => {
+	const config = EXPORT_CONFIGS[configName];
+	if (!config) {
+		throw new Error(`Unknown export configuration: ${configName}`);
+	}
+
+	if (format === "excel" || format === "xls") {
+		return saveExcelNative(
+			data,
+			config.columns,
+			config.filename,
+			config.sheetName
+		);
+	}
+
+	return saveCSVNative(data, config.columns, config.filename);
+};
+
+/**
+ * Save any file using native dialog (Electron only)
+ */
+export const saveFileNative = async (content, filename, filters = []) => {
+	if (!isNativeSaveAvailable()) {
+		throw new Error("Native file save is only available in the desktop app");
+	}
+
+	const result = await window.electronAPI.saveFile({
+		data: content,
+		filename,
+		title: "Save File",
+		filters: filters.length > 0 ? filters : [{ name: "All Files", extensions: ["*"] }],
+	});
+
+	return result;
+};
+
 export default {
 	convertToCSV,
 	downloadCSV,
@@ -342,4 +476,11 @@ export default {
 	exportData,
 	exportWithConfig,
 	EXPORT_CONFIGS,
+	// Native save functions
+	isNativeSaveAvailable,
+	saveCSVNative,
+	saveExcelNative,
+	exportDataNative,
+	exportWithConfigNative,
+	saveFileNative,
 };

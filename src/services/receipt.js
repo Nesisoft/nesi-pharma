@@ -831,6 +831,244 @@ export const downloadReceiptPDF = async (
 	}
 };
 
+/**
+ * Print receipt directly to a thermal printer (Electron only)
+ * Uses silent printing without dialog
+ */
+export const printToThermalPrinter = async (receiptData, printerName) => {
+	// Check if running in Electron
+	if (!window.electronAPI?.printSilent) {
+		console.warn("Thermal printing requires Electron desktop app");
+		return { success: false, error: "Thermal printing requires desktop app" };
+	}
+
+	const { settings, sale } = receiptData;
+	const { date, time } = formatReceiptDate(sale.sale_date);
+
+	// Generate thermal-optimized HTML for 80mm receipt paper
+	const receiptHtml = `
+		<!DOCTYPE html>
+		<html>
+		<head>
+			<meta charset="utf-8">
+			<style>
+				@page {
+					size: 80mm auto;
+					margin: 0;
+				}
+				* {
+					margin: 0;
+					padding: 0;
+					box-sizing: border-box;
+				}
+				body {
+					font-family: 'Courier New', monospace;
+					font-size: 12px;
+					line-height: 1.3;
+					padding: 5mm;
+					width: 80mm;
+				}
+				.center { text-align: center; }
+				.bold { font-weight: bold; }
+				.header {
+					text-align: center;
+					border-bottom: 1px dashed #000;
+					padding-bottom: 3mm;
+					margin-bottom: 3mm;
+				}
+				.pharmacy-name {
+					font-size: 14px;
+					font-weight: bold;
+					text-transform: uppercase;
+				}
+				.divider {
+					border-top: 1px dashed #000;
+					margin: 2mm 0;
+				}
+				.double-divider {
+					border-top: 2px solid #000;
+					margin: 2mm 0;
+				}
+				.row {
+					display: flex;
+					justify-content: space-between;
+					margin: 1mm 0;
+				}
+				.item-name {
+					font-weight: bold;
+				}
+				.item-details {
+					padding-left: 3mm;
+				}
+				.total-row {
+					font-weight: bold;
+					font-size: 14px;
+				}
+				.footer {
+					text-align: center;
+					margin-top: 3mm;
+					font-size: 11px;
+				}
+			</style>
+		</head>
+		<body>
+			<div class="header">
+				<div class="pharmacy-name">${settings.pharmacyName}</div>
+				${settings.address ? `<div>${settings.address}</div>` : ""}
+				${settings.phone ? `<div>Tel: ${settings.phone}</div>` : ""}
+				${settings.email ? `<div>${settings.email}</div>` : ""}
+			</div>
+
+			${settings.receiptHeader ? `<div class="center">${settings.receiptHeader}</div>` : ""}
+
+			<div class="row"><span>Receipt No:</span><span>${sale.sale_number}</span></div>
+			<div class="row"><span>Date:</span><span>${date}</span></div>
+			<div class="row"><span>Time:</span><span>${time}</span></div>
+			<div class="row"><span>Cashier:</span><span>${sale.cashierName || "Staff"}</span></div>
+
+			<div class="divider"></div>
+
+			<div class="row bold"><span>ITEM</span><span>AMOUNT</span></div>
+			<div class="divider"></div>
+
+			${sale.items
+				.map(
+					(item) => `
+				<div class="item-name">${item.productName}</div>
+				<div class="row item-details">
+					<span>${item.quantity} x ${formatCurrency(item.unit_price, settings.currency)}</span>
+					<span>${formatCurrency(item.subtotal, settings.currency)}</span>
+				</div>
+			`
+				)
+				.join("")}
+
+			<div class="divider"></div>
+
+			<div class="row"><span>Subtotal:</span><span>${formatCurrency(sale.subtotal, settings.currency)}</span></div>
+			${
+				sale.discount_amount > 0
+					? `<div class="row"><span>Discount:</span><span>-${formatCurrency(sale.discount_amount, settings.currency)}</span></div>`
+					: ""
+			}
+			${
+				sale.tax_amount > 0
+					? `<div class="row"><span>Tax:</span><span>${formatCurrency(sale.tax_amount, settings.currency)}</span></div>`
+					: ""
+			}
+
+			<div class="double-divider"></div>
+			<div class="row total-row"><span>TOTAL:</span><span>${formatCurrency(sale.total_amount, settings.currency)}</span></div>
+			<div class="double-divider"></div>
+
+			<div class="row"><span>Payment:</span><span>${sale.payment_method}</span></div>
+			${
+				sale.payment_method === "Cash"
+					? `
+				<div class="row"><span>Tendered:</span><span>${formatCurrency(sale.amount_tendered, settings.currency)}</span></div>
+				<div class="row"><span>Change:</span><span>${formatCurrency(sale.change_amount, settings.currency)}</span></div>
+			`
+					: ""
+			}
+
+			<div class="divider"></div>
+
+			<div class="footer">
+				${settings.receiptFooter || "Thank you for your patronage!"}
+				<br>
+				${new Date().toLocaleDateString()}
+			</div>
+		</body>
+		</html>
+	`;
+
+	try {
+		const result = await window.electronAPI.printSilent({
+			printerName,
+			html: receiptHtml,
+			pageSize: { width: 80000, height: 297000 }, // 80mm width in microns
+		});
+
+		return result;
+	} catch (error) {
+		console.error("Thermal printing failed:", error);
+		return { success: false, error: error.message };
+	}
+};
+
+/**
+ * Save receipt PDF to a user-selected location (Electron native dialog)
+ */
+export const saveReceiptPDF = async (receiptElementId, saleNumber) => {
+	// Check if running in Electron
+	if (!window.electronAPI?.saveFile) {
+		// Fall back to regular download
+		return downloadReceiptPDF(receiptElementId, saleNumber);
+	}
+
+	const receiptElement = document.getElementById(receiptElementId);
+	if (!receiptElement) {
+		throw new Error("Receipt element not found");
+	}
+
+	try {
+		// Clone and process colors (same as downloadReceiptPDF)
+		const clonedElement = receiptElement.cloneNode(true);
+		clonedElement.style.position = "absolute";
+		clonedElement.style.left = "-9999px";
+		clonedElement.style.top = "0";
+		document.body.appendChild(clonedElement);
+
+		// Create canvas
+		const canvas = await html2canvas(clonedElement, {
+			scale: 2,
+			useCORS: true,
+			logging: false,
+			backgroundColor: "#ffffff",
+		});
+
+		document.body.removeChild(clonedElement);
+
+		// Create PDF
+		const imgWidth = 80;
+		const imgHeight = (canvas.height * imgWidth) / canvas.width;
+		const pdf = new jsPDF({
+			orientation: "portrait",
+			unit: "mm",
+			format: [imgWidth, imgHeight + 10],
+		});
+
+		const imgData = canvas.toDataURL("image/png");
+		pdf.addImage(imgData, "PNG", 0, 0, imgWidth, imgHeight);
+
+		// Get PDF as array buffer
+		const pdfData = pdf.output("arraybuffer");
+
+		// Save using native dialog
+		const result = await window.electronAPI.saveFile({
+			data: Array.from(new Uint8Array(pdfData)),
+			filename: `receipt-${saleNumber}.pdf`,
+			title: "Save Receipt PDF",
+			filters: [{ name: "PDF Files", extensions: ["pdf"] }],
+		});
+
+		return result.success;
+	} catch (error) {
+		console.error("Error saving PDF:", error);
+		throw error;
+	}
+};
+
+/**
+ * Get available printers (Electron only)
+ */
+export const getAvailablePrinters = async () => {
+	if (!window.electronAPI?.getPrinters) {
+		return { success: false, printers: [] };
+	}
+	return window.electronAPI.getPrinters();
+};
+
 export default {
 	getReceiptSettings,
 	getSaleDetails,
@@ -840,4 +1078,8 @@ export default {
 	printReceipt,
 	downloadReceiptPDF,
 	generateTextReceipt,
+	// New native Electron functions
+	printToThermalPrinter,
+	saveReceiptPDF,
+	getAvailablePrinters,
 };

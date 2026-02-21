@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
-import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X, Clock, Play, Pause, History, Lock, ChevronDown, ChevronRight, Package, Users, FileText, Barcode, ClipboardList, ShoppingCart, DollarSign, TrendingUp, PieChart, BarChart3, Calendar, Truck, Receipt, Layers } from 'lucide-react';
+import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X, Clock, Play, Pause, History, Lock, ChevronDown, ChevronRight, Package, Users, FileText, Barcode, ClipboardList, ShoppingCart, DollarSign, TrendingUp, PieChart, BarChart3, Calendar, Truck, Receipt, Layers, Printer } from 'lucide-react';
+import { isElectron } from '@/hooks/useElectron';
+import { getAvailablePrinters } from '@/services/receipt';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
@@ -120,6 +122,15 @@ export const Settings = () => {
     typeof Notification !== 'undefined' ? Notification.permission : 'denied'
   );
 
+  // Printer Settings (Electron only)
+  const [printers, setPrinters] = useState([]);
+  const [loadingPrinters, setLoadingPrinters] = useState(false);
+  const [selectedPrinter, setSelectedPrinter] = useState(
+    localStorage.getItem('defaultReceiptPrinter') || ''
+  );
+  const [printerTestStatus, setPrinterTestStatus] = useState(null);
+  const isDesktopApp = isElectron();
+
   useEffect(() => {
     if (organizationId) {
       loadSettings();
@@ -127,7 +138,12 @@ export const Settings = () => {
     // Load notification settings
     const notifSettings = getNotificationSettings();
     setNotificationSettings(notifSettings);
-  }, [organizationId]);
+
+    // Load printers if in desktop app
+    if (isDesktopApp) {
+      loadPrinters();
+    }
+  }, [organizationId, isDesktopApp]);
 
   const loadSettings = async () => {
     if (!organizationId) return;
@@ -222,6 +238,85 @@ export const Settings = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  // Printer Functions (Electron Desktop Only)
+  const loadPrinters = async () => {
+    if (!isDesktopApp) return;
+
+    setLoadingPrinters(true);
+    try {
+      const result = await getAvailablePrinters();
+      if (result.success) {
+        setPrinters(result.printers);
+      }
+    } catch (error) {
+      console.error('Error loading printers:', error);
+    } finally {
+      setLoadingPrinters(false);
+    }
+  };
+
+  const savePrinterSettings = () => {
+    if (selectedPrinter) {
+      localStorage.setItem('defaultReceiptPrinter', selectedPrinter);
+      toast.success('Default printer saved');
+    }
+  };
+
+  const testPrint = async () => {
+    if (!selectedPrinter) {
+      toast.error('Please select a printer first');
+      return;
+    }
+
+    setPrinterTestStatus('testing');
+    try {
+      const testHtml = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <style>
+            body { font-family: monospace; font-size: 12px; padding: 5mm; width: 80mm; }
+            .center { text-align: center; }
+            .divider { border-top: 1px dashed #000; margin: 3mm 0; }
+          </style>
+        </head>
+        <body>
+          <div class="center"><strong>TEST PRINT</strong></div>
+          <div class="divider"></div>
+          <p>Printer: ${selectedPrinter}</p>
+          <p>Date: ${new Date().toLocaleString()}</p>
+          <div class="divider"></div>
+          <p class="center">If you can read this,</p>
+          <p class="center">your printer is working!</p>
+          <div class="divider"></div>
+          <p class="center">Adurofie PMS</p>
+        </body>
+        </html>
+      `;
+
+      const result = await window.electronAPI.printSilent({
+        printerName: selectedPrinter,
+        html: testHtml,
+        pageSize: { width: 80000, height: 100000 },
+      });
+
+      if (result.success) {
+        setPrinterTestStatus('success');
+        toast.success('Test print sent successfully');
+      } else {
+        setPrinterTestStatus('error');
+        toast.error(result.failureReason || 'Test print failed');
+      }
+    } catch (error) {
+      console.error('Test print error:', error);
+      setPrinterTestStatus('error');
+      toast.error('Failed to send test print');
+    }
+
+    // Reset status after 3 seconds
+    setTimeout(() => setPrinterTestStatus(null), 3000);
   };
 
   // Backup Functions
@@ -565,6 +660,8 @@ export const Settings = () => {
     { id: 'backup', label: 'Backup & Restore', icon: HardDrive },
     // Only show notifications tab if hasNotifications is true (Standard+ tier)
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
+    // Only show printer tab in desktop app
+    ...(isDesktopApp ? [{ id: 'printer', label: 'Receipt Printer', icon: Printer }] : []),
   ];
 
   // Comprehensive feature groups for feature comparison
@@ -2100,6 +2197,137 @@ export const Settings = () => {
                 <Alert
                   type="info"
                   message="Notification checks run automatically every hour. You can also manually trigger checks from the notification icon in the header."
+                />
+              </div>
+            </Card>
+          )}
+
+          {/* Printer Settings Tab (Desktop Only) */}
+          {activeTab === 'printer' && isDesktopApp && (
+            <Card>
+              <div className="flex items-center space-x-3 mb-6">
+                <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-900 rounded-lg flex items-center justify-center">
+                  <Printer className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
+                    Receipt Printer Settings
+                  </h2>
+                  <p className="text-sm text-slate-500">
+                    Configure your thermal receipt printer for direct printing
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-6">
+                {/* Printer Selection */}
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Default Receipt Printer
+                    </h3>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={loadPrinters}
+                      disabled={loadingPrinters}
+                    >
+                      <RefreshCw className={`w-4 h-4 mr-1 ${loadingPrinters ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </Button>
+                  </div>
+
+                  {loadingPrinters ? (
+                    <div className="flex items-center space-x-2 py-4">
+                      <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+                      <span className="text-sm text-slate-500">Loading printers...</span>
+                    </div>
+                  ) : printers.length === 0 ? (
+                    <Alert
+                      type="warning"
+                      message="No printers found. Make sure your printer is connected and drivers are installed."
+                    />
+                  ) : (
+                    <div className="space-y-2">
+                      {printers.map((printer) => (
+                        <label
+                          key={printer.name}
+                          className={`flex items-center p-3 border rounded-lg cursor-pointer transition-colors ${
+                            selectedPrinter === printer.name
+                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
+                              : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="printer"
+                            value={printer.name}
+                            checked={selectedPrinter === printer.name}
+                            onChange={(e) => setSelectedPrinter(e.target.value)}
+                            className="w-4 h-4 text-blue-600"
+                          />
+                          <div className="ml-3 flex-1">
+                            <div className="flex items-center">
+                              <span className="font-medium text-slate-900 dark:text-white">
+                                {printer.displayName}
+                              </span>
+                              {printer.isDefault && (
+                                <Badge className="ml-2" variant="info">System Default</Badge>
+                              )}
+                            </div>
+                            {printer.description && (
+                              <span className="text-sm text-slate-500">{printer.description}</span>
+                            )}
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Test Print & Save */}
+                <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-700">
+                  <Button
+                    variant="secondary"
+                    onClick={testPrint}
+                    disabled={!selectedPrinter || printerTestStatus === 'testing'}
+                  >
+                    {printerTestStatus === 'testing' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                        Printing...
+                      </>
+                    ) : printerTestStatus === 'success' ? (
+                      <>
+                        <CheckCircle className="w-4 h-4 mr-2 text-green-600" />
+                        Test Sent
+                      </>
+                    ) : printerTestStatus === 'error' ? (
+                      <>
+                        <AlertCircle className="w-4 h-4 mr-2 text-red-600" />
+                        Failed
+                      </>
+                    ) : (
+                      <>
+                        <Printer className="w-4 h-4 mr-2" />
+                        Test Print
+                      </>
+                    )}
+                  </Button>
+
+                  <Button
+                    variant="primary"
+                    icon={Save}
+                    onClick={savePrinterSettings}
+                    disabled={!selectedPrinter}
+                  >
+                    Save Printer Settings
+                  </Button>
+                </div>
+
+                <Alert
+                  type="info"
+                  message="For best results, use a thermal receipt printer with 80mm paper width. The printer will be used for silent printing of receipts without showing the print dialog."
                 />
               </div>
             </Card>
