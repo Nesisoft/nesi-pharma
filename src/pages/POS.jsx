@@ -90,16 +90,19 @@ export const POS = () => {
     }, [products, soundEnabled]);
 
     // Initialize barcode scanner (only if feature is enabled)
+    // USB barcode scanners type quickly (10-100ms per char) and end with Enter
     const {
         isScanning,
         scannerEnabled,
+        lastScannedCode,
         toggleScanner,
         manualScan
     } = useBarcodeScanner({
         onScan: handleBarcodeScanned,
         minLength: 3,
-        maxDelay: 50,
+        maxDelay: 100, // Allow up to 100ms between characters for slower scanners
         enabled: barcodeScanningEnabled,
+        preventDefault: true, // Prevent Enter from submitting forms
     });
 
     // Play beep sound for successful scan
