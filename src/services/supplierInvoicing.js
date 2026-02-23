@@ -130,7 +130,7 @@ export const createInvoiceFromGRN = async (
 
 export const postSupplierInvoice = async (invoiceId, userId, branchId) => {
 	try {
-		const response = await api.put(`/supplier-invoices/${invoiceId}/post`);
+		const response = await api.post(`/supplier-invoices/${invoiceId}/post`);
 		return response.data;
 	} catch (error) {
 		console.error("Error posting supplier invoice:", error);
@@ -217,7 +217,7 @@ export const cancelSupplierInvoice = async (
 	branchId
 ) => {
 	try {
-		const response = await api.put(`/supplier-invoices/${invoiceId}/cancel`, {
+		const response = await api.post(`/supplier-invoices/${invoiceId}/cancel`, {
 			reason,
 		});
 		return response.data;
@@ -256,9 +256,9 @@ export const getSupplierAccount = async (organizationId, supplierId) => {
 
 export const getAccountsPayable = async (organizationId, options = {}) => {
 	try {
-		const response = await api.get("/supplier-accounts", {
-			with_balance: options.withBalance,
-			overdue_only: options.overdueOnly,
+		const response = await api.get("/suppliers/accounts", {
+			has_balance: options.withBalance ? "1" : undefined,
+			search: options.search,
 		});
 		return response.data || [];
 	} catch (error) {
