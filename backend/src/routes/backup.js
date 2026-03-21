@@ -4,6 +4,9 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, errorResponse, generateId, now } from '../utils/helpers.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('backup');
 
 const router = express.Router();
 
@@ -72,7 +75,7 @@ router.get('/export', requireRole('admin'), async (req, res, next) => {
         const data = await query.select('*');
         backupData.tables[tableName] = data;
       } catch (tableError) {
-        console.error(`Error exporting table ${tableName}:`, tableError.message);
+        log.error({ table: tableName, err: tableError }, 'Error exporting table');
         // Continue with other tables
       }
     }
@@ -186,7 +189,7 @@ router.get('/stats', requirePermission('settings.manage_features'), async (req, 
         // Rough estimate: ~500 bytes per record
         estimatedSize += recordCount * 500;
       } catch (err) {
-        console.error(`Error getting stats for ${tableName}:`, err.message);
+        log.error({ table: tableName, err }, 'Error getting stats for table');
       }
     }
 
@@ -331,7 +334,7 @@ router.post('/run-scheduled', requireRole('admin'), async (req, res, next) => {
 
         backupData.tables[tableName] = await query.select('*');
       } catch (err) {
-        console.error(`Error in scheduled backup for ${tableName}:`, err.message);
+        log.error({ table: tableName, err }, 'Error in scheduled backup for table');
       }
     }
 

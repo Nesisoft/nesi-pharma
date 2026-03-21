@@ -1,0 +1,81 @@
+import pino from 'pino';
+
+const isDevelopment = process.env.NODE_ENV !== 'production';
+
+// Configure base logger options
+const options = {
+  level: process.env.LOG_LEVEL || (isDevelopment ? 'debug' : 'info'),
+  formatters: {
+    level: (label) => ({ level: label }),
+    bindings: (bindings) => ({
+      pid: bindings.pid,
+      hostname: bindings.hostname,
+    }),
+  },
+  timestamp: pino.stdTimeFunctions.isoTime,
+  base: {
+    service: 'adurofie-pms-backend',
+    version: process.env.npm_package_version || '1.0.0',
+  },
+};
+
+// Use pino-pretty for development
+const transport = isDevelopment
+  ? {
+      target: 'pino-pretty',
+      options: {
+        colorize: true,
+        translateTime: 'SYS:standard',
+        ignore: 'pid,hostname,service,version',
+      },
+    }
+  : undefined;
+
+const logger = pino({
+  ...options,
+  transport,
+});
+
+// Create child logger for specific modules
+export function createLogger(module) {
+  return logger.child({ module });
+}
+
+// Request logger middleware for Express
+export function requestLogger(req, res, next) {
+  const startTime = Date.now();
+  const requestId = req.headers['x-request-id'] || crypto.randomUUID();
+
+  req.log = logger.child({ requestId });
+  req.requestId = requestId;
+
+  res.on('finish', () => {
+    const duration = Date.now() - startTime;
+    const logData = {
+      method: req.method,
+      url: req.originalUrl,
+      statusCode: res.statusCode,
+      duration,
+      userAgent: req.headers['user-agent'],
+      ip: req.ip || req.connection.remoteAddress,
+    };
+
+    if (req.user) {
+      logData.userId = req.user.id;
+      logData.userEmail = req.user.email;
+    }
+
+    if (res.statusCode >= 500) {
+      req.log.error(logData, 'Request completed with server error');
+    } else if (res.statusCode >= 400) {
+      req.log.warn(logData, 'Request completed with client error');
+    } else {
+      req.log.info(logData, 'Request completed');
+    }
+  });
+
+  next();
+}
+
+// Export default logger instance
+export default logger;

@@ -1,5 +1,8 @@
 import db from '../config/database.js';
 import { getEffectivePermissions, ROLE_DEFAULT_PERMISSIONS } from '../constants/permissions.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('permissions');
 
 /**
  * Cache for user permissions to avoid repeated DB queries
@@ -95,7 +98,7 @@ export const requirePermission = (...requiredPermissions) => {
 
       next();
     } catch (error) {
-      console.error('Permission middleware error:', error);
+      log.error({ err: error }, 'Permission middleware error');
       return res.status(500).json({
         success: false,
         error: {
@@ -154,7 +157,7 @@ export const requireAllPermissions = (...requiredPermissions) => {
 
       next();
     } catch (error) {
-      console.error('Permission middleware error:', error);
+      log.error({ err: error }, 'Permission middleware error');
       return res.status(500).json({
         success: false,
         error: {
@@ -186,7 +189,7 @@ export const loadPermissions = async (req, res, next) => {
     req.userPermissions = await getUserPermissions(req.user.id, req.user.role);
     next();
   } catch (error) {
-    console.error('Load permissions error:', error);
+    log.error({ err: error }, 'Load permissions error');
     // Don't fail the request, just continue without permissions
     req.userPermissions = [];
     next();

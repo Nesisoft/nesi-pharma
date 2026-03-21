@@ -2,9 +2,12 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import { initializeDatabase } from "./config/database.js";
+import { requestLogger, createLogger } from "./utils/logger.js";
 
 // Load environment variables
 dotenv.config();
+
+const log = createLogger("server");
 
 // Import setup routes and guard (must be before other routes)
 import setupRoutes from "./routes/setup.js";
@@ -85,6 +88,7 @@ app.use(
 	})
 );
 app.use(express.json({ limit: "10mb" }));
+app.use(requestLogger);
 
 // Health check (always accessible)
 app.get("/api/v1/health", (req, res) => {
@@ -133,7 +137,8 @@ app.use("/api/v1/backup", backupRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {
-	console.error("Error:", err);
+	const errorLog = req.log || log;
+	errorLog.error({ err, path: req.path, method: req.method }, "Request error");
 	res.status(err.status || 500).json({
 		success: false,
 		error: {
@@ -158,14 +163,14 @@ app.use((req, res) => {
 async function start() {
 	try {
 		await initializeDatabase();
-		console.log("Database initialized successfully");
+		log.info("Database initialized successfully");
 
 		app.listen(PORT, () => {
-			console.log(`Server running on http://localhost:${PORT}`);
-			console.log(`API available at http://localhost:${PORT}/api/v1`);
+			log.info({ port: PORT, url: `http://localhost:${PORT}` }, "Server started");
+			log.info({ apiUrl: `http://localhost:${PORT}/api/v1` }, "API available");
 		});
 	} catch (error) {
-		console.error("Failed to start server:", error);
+		log.fatal({ err: error }, "Failed to start server");
 		process.exit(1);
 	}
 }

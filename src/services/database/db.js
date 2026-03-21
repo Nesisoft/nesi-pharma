@@ -1,4 +1,7 @@
 import Dexie from "dexie";
+import { createLogger } from "../../utils/logger";
+
+const log = createLogger("database");
 
 export const db = new Dexie("PharmacyPMS");
 
@@ -296,20 +299,20 @@ export async function initializeDatabase() {
 				// Try to access the table
 				await db.table(tableName).count();
 			} catch (tableError) {
-				console.error(`Table ${tableName} is missing or corrupted:`, tableError);
+				log.error(`Table ${tableName} is missing or corrupted:`, tableError);
 				// If a critical table is missing, we need to reset the database
 				throw new Error(`Database schema is corrupted. Missing table: ${tableName}`);
 			}
 		}
 
-		console.log('Database initialized successfully with all tables');
+		log.info('Database initialized successfully with all tables');
 		return true;
 	} catch (error) {
-		console.error('Database initialization failed:', error);
+		log.error('Database initialization failed:', error);
 
 		// If database is corrupted, offer to reset it
 		if (error.message?.includes('corrupted') || error.name === 'NotFoundError') {
-			console.warn('Database appears to be corrupted. Attempting to recreate...');
+			log.warn('Database appears to be corrupted. Attempting to recreate...');
 
 			try {
 				// Close and delete the database
@@ -320,10 +323,10 @@ export async function initializeDatabase() {
 
 				// Reopen with fresh schema
 				await db.open();
-				console.log('Database recreated successfully');
+				log.info('Database recreated successfully');
 				return true;
 			} catch (resetError) {
-				console.error('Failed to recreate database:', resetError);
+				log.error('Failed to recreate database:', resetError);
 				throw resetError;
 			}
 		}
@@ -348,13 +351,13 @@ export async function checkDatabaseIntegrity() {
 		const missingTables = requiredTables.filter(t => !existingTables.includes(t));
 
 		if (missingTables.length > 0) {
-			console.warn('Missing database tables:', missingTables);
+			log.warn('Missing database tables:', missingTables);
 			return { valid: false, missingTables };
 		}
 
 		return { valid: true, missingTables: [] };
 	} catch (error) {
-		console.error('Database integrity check failed:', error);
+		log.error('Database integrity check failed:', error);
 		return { valid: false, error: error.message };
 	}
 }
@@ -370,10 +373,10 @@ export async function resetDatabase() {
 		}
 		await Dexie.delete('PharmacyPMS');
 		await db.open();
-		console.log('Database has been reset');
+		log.info('Database has been reset');
 		return true;
 	} catch (error) {
-		console.error('Failed to reset database:', error);
+		log.error('Failed to reset database:', error);
 		throw error;
 	}
 }

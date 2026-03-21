@@ -1,4 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
+import { createLogger } from './logger.js';
+
+const log = createLogger('helpers');
 
 /**
  * Generate a UUID
@@ -128,7 +131,7 @@ export async function createAuditLog(db, options) {
     } = options;
 
     if (!organizationId || !userId || !entityType || !action || !description) {
-      console.error('createAuditLog: Missing required fields', { organizationId, userId, entityType, action, description });
+      log.warn({ organizationId, userId, entityType, action, description }, 'createAuditLog: Missing required fields');
       return null;
     }
 
@@ -153,7 +156,7 @@ export async function createAuditLog(db, options) {
     return auditLog;
   } catch (error) {
     // Log error but don't throw - audit logging should not break main functionality
-    console.error('createAuditLog error:', error.message);
+    log.error({ err: error }, 'createAuditLog error');
     return null;
   }
 }

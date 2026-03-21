@@ -7,6 +7,9 @@
 
 import { createExtendedService } from './baseService';
 import { api, isBackendAvailable } from '../../api/client';
+import { createLogger } from '../../utils/logger';
+
+const log = createLogger("apiServices");
 
 // ============================================================================
 // PRODUCTS SERVICE
@@ -226,7 +229,7 @@ export const inventoryService = createExtendedService(
         const response = await api.get(`/inventory/product/${productId}`, { branch_id: branchId });
         return response.data || [];
       } catch (error) {
-        console.warn('API inventory/product failed:', error.message);
+        log.warn({ err: error }, 'API inventory/product failed');
         return [];
       }
     },

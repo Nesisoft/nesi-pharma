@@ -1,5 +1,8 @@
 import jwt from 'jsonwebtoken';
 import db from '../config/database.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('auth');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'adurofie-pms-secret-key-change-in-production';
 
@@ -79,7 +82,7 @@ export const authenticate = async (req, res, next) => {
       throw jwtError;
     }
   } catch (error) {
-    console.error('Auth middleware error:', error);
+    log.error({ err: error }, 'Auth middleware error');
     return res.status(401).json({
       success: false,
       error: {
