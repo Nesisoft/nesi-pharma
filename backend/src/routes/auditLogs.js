@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/audit-logs/summary - Get audit summary statistics
-router.get('/summary', async (req, res, next) => {
+router.get('/summary', requirePermission('audit.view_logs'), async (req, res, next) => {
   try {
     const { period = 'today', branch_id } = req.query;
 
@@ -99,7 +100,7 @@ router.get('/summary', async (req, res, next) => {
 });
 
 // GET /api/v1/audit-logs
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('audit.view_logs'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { entity_type, user_id, action, date_from, date_to } = req.query;

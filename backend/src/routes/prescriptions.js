@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/prescriptions
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('prescriptions.view'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { branch_id, customer_id, search } = req.query;
@@ -40,7 +41,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/prescriptions/stats - Get prescription statistics
-router.get('/stats', async (req, res, next) => {
+router.get('/stats', requirePermission('prescriptions.view'), async (req, res, next) => {
   try {
     const { branch_id, period = 'month' } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -141,7 +142,7 @@ router.get('/stats', async (req, res, next) => {
 });
 
 // GET /api/v1/prescriptions/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('prescriptions.view'), async (req, res, next) => {
   try {
     const prescription = await db('prescriptions as pr')
       .leftJoin('customers as c', 'pr.customer_id', 'c.id')
@@ -167,7 +168,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/prescriptions
-router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/', requirePermission('prescriptions.create'), async (req, res, next) => {
   try {
     const { branch_id, customer_id, prescriber_name, prescriber_license, diagnosis, notes, items } = req.body;
 
@@ -227,7 +228,7 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
 });
 
 // PUT /api/v1/prescriptions/:id
-router.put('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.put('/:id', requirePermission('prescriptions.edit'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { customer_id, prescriber_name, prescriber_license, diagnosis, notes, items } = req.body;

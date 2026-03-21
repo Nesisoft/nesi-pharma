@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/held-carts
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('pos.hold_cart', 'pos.access'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { branch_id } = req.query;
@@ -41,7 +42,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // POST /api/v1/held-carts - Create a new held cart
-router.post('/', async (req, res, next) => {
+router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
   try {
     const { label, phone, items, branch_id, item_count, subtotal: providedSubtotal } = req.body;
 
@@ -80,7 +81,7 @@ router.post('/', async (req, res, next) => {
 
 // POST /api/v1/held-carts/cleanup - Clean up old held carts (older than 24 hours)
 // Must be defined before /:id routes to avoid matching 'cleanup' as an id
-router.post('/cleanup', async (req, res, next) => {
+router.post('/cleanup', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const cutoffDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
@@ -100,7 +101,7 @@ router.post('/cleanup', async (req, res, next) => {
 });
 
 // GET /api/v1/held-carts/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('pos.hold_cart', 'pos.access'), async (req, res, next) => {
   try {
     const cart = await db('held_carts as hc')
       .join('users as u', 'hc.created_by', 'u.id')
@@ -121,7 +122,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // PUT /api/v1/held-carts/:id
-router.put('/:id', async (req, res, next) => {
+router.put('/:id', requirePermission('pos.hold_cart'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { label, phone, items } = req.body;
@@ -153,7 +154,7 @@ router.put('/:id', async (req, res, next) => {
 });
 
 // DELETE /api/v1/held-carts/:id
-router.delete('/:id', async (req, res, next) => {
+router.delete('/:id', requirePermission('pos.hold_cart', 'pos.access'), async (req, res, next) => {
   try {
     const { id } = req.params;
 

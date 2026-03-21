@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/customers
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('customers.view'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { search, is_active } = req.query;
@@ -39,7 +40,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/customers/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('customers.view'), async (req, res, next) => {
   try {
     const customer = await db('customers')
       .where('id', req.params.id)
@@ -57,7 +58,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/customers
-router.post('/', async (req, res, next) => {
+router.post('/', requirePermission('customers.create'), async (req, res, next) => {
   try {
     const { full_name, phone, email, address, date_of_birth, gender, notes } = req.body;
 
@@ -105,7 +106,7 @@ router.post('/', async (req, res, next) => {
 });
 
 // PUT /api/v1/customers/:id
-router.put('/:id', async (req, res, next) => {
+router.put('/:id', requirePermission('customers.edit'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { full_name, phone, email, address, date_of_birth, gender, notes, is_active } = req.body;
@@ -140,7 +141,7 @@ router.put('/:id', async (req, res, next) => {
 });
 
 // GET /api/v1/customers/:id/purchases - Get customer purchase history
-router.get('/:id/purchases', async (req, res, next) => {
+router.get('/:id/purchases', requirePermission('customers.view_purchase_history'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { limit = 50 } = req.query;
@@ -180,7 +181,7 @@ router.get('/:id/purchases', async (req, res, next) => {
 });
 
 // GET /api/v1/customers/:id/stats - Get customer statistics
-router.get('/:id/stats', async (req, res, next) => {
+router.get('/:id/stats', requirePermission('customers.view_purchase_history'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -219,7 +220,7 @@ router.get('/:id/stats', async (req, res, next) => {
 });
 
 // DELETE /api/v1/customers/:id (soft delete)
-router.delete('/:id', async (req, res, next) => {
+router.delete('/:id', requirePermission('customers.delete'), async (req, res, next) => {
   try {
     const { id } = req.params;
 

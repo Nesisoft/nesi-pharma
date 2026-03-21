@@ -1,7 +1,8 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, errorResponse, generateId, now } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -41,7 +42,7 @@ const BACKUP_TABLES = [
 ];
 
 // GET /api/v1/backup/export - Export all data for backup
-router.get('/export', async (req, res, next) => {
+router.get('/export', requireRole('admin'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
 
@@ -83,7 +84,7 @@ router.get('/export', async (req, res, next) => {
 });
 
 // POST /api/v1/backup/restore - Restore data from backup
-router.post('/restore', async (req, res, next) => {
+router.post('/restore', requireRole('admin'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
     const { data } = req.body;
@@ -156,7 +157,7 @@ router.post('/restore', async (req, res, next) => {
 });
 
 // GET /api/v1/backup/stats - Get database statistics
-router.get('/stats', async (req, res, next) => {
+router.get('/stats', requirePermission('settings.manage_features'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
 
@@ -201,7 +202,7 @@ router.get('/stats', async (req, res, next) => {
 });
 
 // GET /api/v1/backup/schedule - Get backup schedule settings
-router.get('/schedule', async (req, res, next) => {
+router.get('/schedule', requirePermission('settings.manage_features'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
 
@@ -236,7 +237,7 @@ router.get('/schedule', async (req, res, next) => {
 });
 
 // PUT /api/v1/backup/schedule - Update backup schedule settings
-router.put('/schedule', async (req, res, next) => {
+router.put('/schedule', requireRole('admin'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
     const {
@@ -296,7 +297,7 @@ router.put('/schedule', async (req, res, next) => {
 });
 
 // POST /api/v1/backup/run-scheduled - Run a scheduled backup
-router.post('/run-scheduled', async (req, res, next) => {
+router.post('/run-scheduled', requireRole('admin'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
 
@@ -373,7 +374,7 @@ router.post('/run-scheduled', async (req, res, next) => {
 });
 
 // POST /api/v1/backup/history - Record a backup in history
-router.post('/history', async (req, res, next) => {
+router.post('/history', requireRole('admin'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
     const {
@@ -408,7 +409,7 @@ router.post('/history', async (req, res, next) => {
 });
 
 // GET /api/v1/backup/history - Get backup history
-router.get('/history', async (req, res, next) => {
+router.get('/history', requirePermission('settings.manage_features'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
     const { limit = 50, offset = 0, type, status } = req.query;
@@ -436,7 +437,7 @@ router.get('/history', async (req, res, next) => {
 });
 
 // POST /api/v1/backup/history/cleanup - Delete old backup history records
-router.post('/history/cleanup', async (req, res, next) => {
+router.post('/history/cleanup', requireRole('admin'), async (req, res, next) => {
   try {
     const organizationId = req.organizationId;
     const { keepLast = 100 } = req.body;

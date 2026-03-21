@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/cash-sessions
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('reports.view_financial', 'pos.access'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { branch_id, user_id, status } = req.query;
@@ -38,7 +39,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/cash-sessions/current - Get current open session for user
-router.get('/current', async (req, res, next) => {
+router.get('/current', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const session = await db('cash_sessions')
       .where('user_id', req.user.id)
@@ -56,7 +57,7 @@ router.get('/current', async (req, res, next) => {
 });
 
 // GET /api/v1/cash-sessions/calculate-expected - Calculate expected cash for session
-router.get('/calculate-expected', async (req, res, next) => {
+router.get('/calculate-expected', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const { opened_at, branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -130,7 +131,7 @@ router.get('/calculate-expected', async (req, res, next) => {
 });
 
 // GET /api/v1/cash-sessions/stats - Get reconciliation statistics
-router.get('/stats', async (req, res, next) => {
+router.get('/stats', requirePermission('reports.view_financial'), async (req, res, next) => {
   try {
     const { branch_id, period = 'month' } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -191,7 +192,7 @@ router.get('/stats', async (req, res, next) => {
 });
 
 // GET /api/v1/cash-sessions/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('reports.view_financial', 'pos.access'), async (req, res, next) => {
   try {
     const session = await db('cash_sessions as cs')
       .join('users as u', 'cs.user_id', 'u.id')
@@ -210,7 +211,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/cash-sessions/open - Open a new cash session
-router.post('/open', async (req, res, next) => {
+router.post('/open', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const { opening_balance, opening_notes, branch_id } = req.body;
 
@@ -270,7 +271,7 @@ router.post('/open', async (req, res, next) => {
 });
 
 // POST /api/v1/cash-sessions/:id/close - Close a cash session
-router.post('/:id/close', async (req, res, next) => {
+router.post('/:id/close', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { closing_balance, closing_notes } = req.body;

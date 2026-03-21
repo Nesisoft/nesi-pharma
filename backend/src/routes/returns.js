@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/returns
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('sales.process_refund', 'sales.view'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { branch_id, sale_id, date_from, date_to } = req.query;
@@ -40,7 +41,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/returns/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('sales.process_refund', 'sales.view'), async (req, res, next) => {
   try {
     const returnRecord = await db('returns as r')
       .join('sales as s', 'r.sale_id', 's.id')
@@ -66,7 +67,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/returns
-router.post('/', requireRole('admin', 'pharmacist', 'cashier'), async (req, res, next) => {
+router.post('/', requirePermission('sales.process_refund'), async (req, res, next) => {
   try {
     const { sale_id, refund_reason, refund_method, notes, items } = req.body;
 

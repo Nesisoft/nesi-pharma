@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, errorResponse } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -12,7 +13,7 @@ router.use(tenantIsolation);
 // ==================== EXPIRY ALERTS ====================
 
 // GET /api/v1/alerts/expiry - Get expiring and expired items
-router.get('/expiry', async (req, res, next) => {
+router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
     const { range = 'all', include_zero_stock = 'false', branch_id, search } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -132,7 +133,7 @@ router.get('/expiry', async (req, res, next) => {
 });
 
 // GET /api/v1/alerts/expiry/summary - Get expiry summary stats
-router.get('/expiry/summary', async (req, res, next) => {
+router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -235,7 +236,7 @@ router.get('/expiry/summary', async (req, res, next) => {
 // ==================== STOCK ALERTS ====================
 
 // GET /api/v1/alerts/stock - Get low stock items
-router.get('/stock', async (req, res, next) => {
+router.get('/stock', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
     const { status = 'all', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -305,7 +306,7 @@ router.get('/stock', async (req, res, next) => {
 });
 
 // GET /api/v1/alerts/stock/summary - Get stock alert summary
-router.get('/stock/summary', async (req, res, next) => {
+router.get('/stock/summary', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -355,7 +356,7 @@ router.get('/stock/summary', async (req, res, next) => {
 });
 
 // GET /api/v1/alerts/stock/reorder-list - Get items that need to be reordered
-router.get('/stock/reorder-list', async (req, res, next) => {
+router.get('/stock/reorder-list', requirePermission('inventory.view'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -398,7 +399,7 @@ router.get('/stock/reorder-list', async (req, res, next) => {
 // ==================== CASH SESSION ALERTS ====================
 
 // GET /api/v1/alerts/cash-session - Get long-running cash session alerts
-router.get('/cash-session', async (req, res, next) => {
+router.get('/cash-session', requirePermission('reports.view_financial'), async (req, res, next) => {
   try {
     const {
       long_session_hours = 8,
