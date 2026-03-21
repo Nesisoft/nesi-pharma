@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("products");
 
 /**
  * Get all products for an organization
@@ -24,7 +27,7 @@ export const getProducts = async (organizationId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting products:", error);
+		log.error("Error getting products:", error);
 		throw error;
 	}
 };
@@ -40,7 +43,7 @@ export const getProduct = async (productId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting product:", error);
+		log.error("Error getting product:", error);
 		throw error;
 	}
 };
@@ -59,7 +62,7 @@ export const createProduct = async (
 		const response = await api.products.create(productData);
 		return response.data;
 	} catch (error) {
-		console.error("Error creating product:", error);
+		log.error("Error creating product:", error);
 		throw error;
 	}
 };
@@ -77,7 +80,7 @@ export const updateProduct = async (
 		const response = await api.products.update(productId, productData);
 		return response.data;
 	} catch (error) {
-		console.error("Error updating product:", error);
+		log.error("Error updating product:", error);
 		throw error;
 	}
 };
@@ -94,7 +97,7 @@ export const deleteProduct = async (
 		await api.products.delete(productId);
 		return true;
 	} catch (error) {
-		console.error("Error deleting product:", error);
+		log.error("Error deleting product:", error);
 		throw error;
 	}
 };
@@ -127,7 +130,7 @@ export const bulkImportProducts = async (
 			}
 		);
 	} catch (error) {
-		console.error("Bulk import error:", error);
+		log.error("Bulk import error:", error);
 		throw error;
 	}
 };
@@ -144,7 +147,7 @@ export const exportProductsToCSV = async (
 		const response = await api.get("/products/export");
 		return response.data || [];
 	} catch (error) {
-		console.error("Export error:", error);
+		log.error("Export error:", error);
 		throw error;
 	}
 };

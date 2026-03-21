@@ -1,6 +1,9 @@
 import api from "../api/client";
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("receipt");
 
 /**
  * Receipt Service
@@ -16,7 +19,7 @@ export const getReceiptSettings = async () => {
 		}
 		return response.data || getDefaultReceiptSettings();
 	} catch (error) {
-		console.error("Error loading receipt settings:", error);
+		log.error("Error loading receipt settings:", error);
 		return getDefaultReceiptSettings();
 	}
 };
@@ -79,7 +82,7 @@ export const getSaleDetails = async (saleId) => {
 			activeItems: itemsWithProducts.filter((item) => item.net_quantity > 0),
 		};
 	} catch (error) {
-		console.error("Error loading sale details:", error);
+		log.error("Error loading sale details:", error);
 		return null;
 	}
 };
@@ -126,13 +129,13 @@ export const formatReceiptDate = (dateString) => {
 export const printReceipt = (receiptElementId = "receipt-content") => {
 	const receiptContent = document.getElementById(receiptElementId);
 	if (!receiptContent) {
-		console.error("Receipt element not found");
+		log.error("Receipt element not found");
 		return false;
 	}
 
 	const printWindow = window.open("", "_blank", "width=400,height=600");
 	if (!printWindow) {
-		console.error("Could not open print window");
+		log.error("Could not open print window");
 		return false;
 	}
 
@@ -826,7 +829,7 @@ export const downloadReceiptPDF = async (
 
 		return true;
 	} catch (error) {
-		console.error("Error generating PDF:", error);
+		log.error("Error generating PDF:", error);
 		throw error;
 	}
 };
@@ -838,7 +841,7 @@ export const downloadReceiptPDF = async (
 export const printToThermalPrinter = async (receiptData, printerName) => {
 	// Check if running in Electron
 	if (!window.electronAPI?.printSilent) {
-		console.warn("Thermal printing requires Electron desktop app");
+		log.warn("Thermal printing requires Electron desktop app");
 		return { success: false, error: "Thermal printing requires desktop app" };
 	}
 
@@ -991,7 +994,7 @@ export const printToThermalPrinter = async (receiptData, printerName) => {
 
 		return result;
 	} catch (error) {
-		console.error("Thermal printing failed:", error);
+		log.error("Thermal printing failed:", error);
 		return { success: false, error: error.message };
 	}
 };
@@ -1054,7 +1057,7 @@ export const saveReceiptPDF = async (receiptElementId, saleNumber) => {
 
 		return result.success;
 	} catch (error) {
-		console.error("Error saving PDF:", error);
+		log.error("Error saving PDF:", error);
 		throw error;
 	}
 };

@@ -1,5 +1,8 @@
 import db, { generateId, now } from "./db";
 import bcrypt from "bcryptjs";
+import { createLogger } from "../../utils/logger";
+
+const log = createLogger("seeds");
 
 const ORG_ID = "default-org-id";
 const BRANCH_ID = "default-branch-id";
@@ -9,11 +12,11 @@ export async function seedDatabase() {
 	// Check if already seeded
 	const existing = await db.organizations.get(ORG_ID);
 	if (existing) {
-		console.log("Database already seeded");
+		log.info("Database already seeded");
 		return;
 	}
 
-	console.log("Seeding database...");
+	log.info("Seeding database...");
 
 	// Seed organization
 	await db.organizations.add({
@@ -105,5 +108,5 @@ export async function seedDatabase() {
 		});
 	}
 
-	console.log("Database seeded successfully!");
+	log.info("Database seeded successfully!");
 }

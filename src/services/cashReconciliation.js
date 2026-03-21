@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("cashReconciliation");
 
 // Session status
 export const SESSION_STATUS = {
@@ -40,7 +43,7 @@ export const openCashSession = async (sessionData) => {
 
 		return response.data;
 	} catch (error) {
-		console.error("Error opening cash session:", error);
+		log.error("Error opening cash session:", error);
 		throw error;
 	}
 };
@@ -51,7 +54,7 @@ export const openCashSession = async (sessionData) => {
 export const getCurrentSession = async (branchId, userId) => {
 	try {
 		if (!branchId || !userId) {
-			console.warn("getCurrentSession: branchId and userId are required");
+			log.warn("getCurrentSession: branchId and userId are required");
 			return null;
 		}
 
@@ -61,7 +64,7 @@ export const getCurrentSession = async (branchId, userId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting current session:", error);
+		log.error("Error getting current session:", error);
 		throw error;
 	}
 };
@@ -95,7 +98,7 @@ export const calculateExpectedCash = async (branchId, sessionOpenedAt) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error calculating expected cash:", error);
+		log.error("Error calculating expected cash:", error);
 		throw error;
 	}
 };
@@ -129,7 +132,7 @@ export const closeCashSession = async (sessionId, closingData) => {
 			varianceStatus: getVarianceStatus(Math.abs(result.variance)),
 		};
 	} catch (error) {
-		console.error("Error closing cash session:", error);
+		log.error("Error closing cash session:", error);
 		throw error;
 	}
 };
@@ -168,7 +171,7 @@ export const getSessionHistory = async (branchId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting session history:", error);
+		log.error("Error getting session history:", error);
 		throw error;
 	}
 };
@@ -205,7 +208,7 @@ export const getReconciliationStats = async (branchId, period = "month") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting reconciliation stats:", error);
+		log.error("Error getting reconciliation stats:", error);
 		throw error;
 	}
 };

@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("heldCarts");
 
 // Maximum number of held carts per branch
 const MAX_HELD_CARTS = 20;
@@ -136,7 +139,7 @@ export const cleanupExpiredCarts = async (branchId) => {
 		const response = await api.post("/held-carts/cleanup");
 		return response.data?.deleted || 0;
 	} catch (error) {
-		console.error("Error cleaning up expired carts:", error);
+		log.error("Error cleaning up expired carts:", error);
 		return 0;
 	}
 };

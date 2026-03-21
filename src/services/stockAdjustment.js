@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("stockAdjustment");
 
 // Adjustment reason codes
 export const ADJUSTMENT_REASONS = {
@@ -58,7 +61,7 @@ export const getInventoryBatch = async (inventoryId) => {
 		if (error.status === 404) {
 			throw new Error("Inventory batch not found");
 		}
-		console.error("Error getting inventory batch:", error);
+		log.error("Error getting inventory batch:", error);
 		throw error;
 	}
 };
@@ -96,7 +99,7 @@ export const processAdjustment = async (adjustmentData) => {
 
 		return response.data;
 	} catch (error) {
-		console.error("Error processing adjustment:", error);
+		log.error("Error processing adjustment:", error);
 		throw error;
 	}
 };
@@ -118,7 +121,7 @@ export const getAdjustmentHistory = async (branchId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting adjustment history:", error);
+		log.error("Error getting adjustment history:", error);
 		throw error;
 	}
 };
@@ -143,7 +146,7 @@ export const getAdjustmentStats = async (branchId, period = "month") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting adjustment stats:", error);
+		log.error("Error getting adjustment stats:", error);
 		throw error;
 	}
 };

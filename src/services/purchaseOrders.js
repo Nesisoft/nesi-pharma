@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("purchaseOrders");
 
 // PO Status constants
 export const PO_STATUS = {
@@ -52,7 +55,7 @@ export const generatePONumber = async (organizationId) => {
 		const response = await api.get("/purchase-orders/next-number");
 		return response.data?.po_number || `PO-${Date.now()}`;
 	} catch (error) {
-		console.error("Error generating PO number:", error);
+		log.error("Error generating PO number:", error);
 		return `PO-${Date.now()}`;
 	}
 };
@@ -82,7 +85,7 @@ export const createPurchaseOrder = async (poData, items, userId, branchId) => {
 		const po = response.data;
 		return { id: po.id, po_number: po.po_number };
 	} catch (error) {
-		console.error("Error creating purchase order:", error);
+		log.error("Error creating purchase order:", error);
 		throw error;
 	}
 };
@@ -114,7 +117,7 @@ export const getPurchaseOrders = async (organizationId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting purchase orders:", error);
+		log.error("Error getting purchase orders:", error);
 		throw error;
 	}
 };
@@ -130,7 +133,7 @@ export const getPurchaseOrder = async (poId) => {
 		if (error.status === 404) {
 			throw new Error("Purchase order not found");
 		}
-		console.error("Error getting purchase order:", error);
+		log.error("Error getting purchase order:", error);
 		throw error;
 	}
 };
@@ -161,7 +164,7 @@ export const updatePurchaseOrder = async (
 
 		return response.data;
 	} catch (error) {
-		console.error("Error updating purchase order:", error);
+		log.error("Error updating purchase order:", error);
 		throw error;
 	}
 };
@@ -174,7 +177,7 @@ export const approvePurchaseOrder = async (poId, userId, branchId) => {
 		const response = await api.put(`/purchase-orders/${poId}/approve`);
 		return response.data;
 	} catch (error) {
-		console.error("Error approving purchase order:", error);
+		log.error("Error approving purchase order:", error);
 		throw error;
 	}
 };
@@ -187,7 +190,7 @@ export const markPOAsSent = async (poId, userId, branchId) => {
 		const response = await api.put(`/purchase-orders/${poId}/send`);
 		return response.data;
 	} catch (error) {
-		console.error("Error marking PO as sent:", error);
+		log.error("Error marking PO as sent:", error);
 		throw error;
 	}
 };
@@ -202,7 +205,7 @@ export const cancelPurchaseOrder = async (poId, reason, userId, branchId) => {
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error cancelling purchase order:", error);
+		log.error("Error cancelling purchase order:", error);
 		throw error;
 	}
 };
@@ -215,7 +218,7 @@ export const getPendingPOsForReceiving = async (organizationId, branchId) => {
 		const response = await api.get("/purchase-orders/pending-receiving");
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting pending POs for receiving:", error);
+		log.error("Error getting pending POs for receiving:", error);
 		throw error;
 	}
 };
@@ -230,7 +233,7 @@ export const getPOItemsForReceiving = async (poId) => {
 		);
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting PO items for receiving:", error);
+		log.error("Error getting PO items for receiving:", error);
 		throw error;
 	}
 };
@@ -251,7 +254,7 @@ export const updatePOItemReceivedQuantity = async (
 		);
 		return response.data;
 	} catch (error) {
-		console.error("Error updating PO item received quantity:", error);
+		log.error("Error updating PO item received quantity:", error);
 		throw error;
 	}
 };
@@ -264,7 +267,7 @@ export const updatePOStatusFromItems = async (poId) => {
 		const response = await api.put(`/purchase-orders/${poId}/update-status`);
 		return response.data?.status;
 	} catch (error) {
-		console.error("Error updating PO status from items:", error);
+		log.error("Error updating PO status from items:", error);
 		throw error;
 	}
 };
@@ -277,7 +280,7 @@ export const closePurchaseOrder = async (poId, userId, branchId) => {
 		const response = await api.put(`/purchase-orders/${poId}/close`);
 		return response.data;
 	} catch (error) {
-		console.error("Error closing purchase order:", error);
+		log.error("Error closing purchase order:", error);
 		throw error;
 	}
 };
@@ -303,7 +306,7 @@ export const getPOStatistics = async (
 			}
 		);
 	} catch (error) {
-		console.error("Error getting PO statistics:", error);
+		log.error("Error getting PO statistics:", error);
 		throw error;
 	}
 };

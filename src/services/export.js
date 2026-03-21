@@ -3,6 +3,10 @@
  * Handles exporting data to CSV and Excel formats
  */
 
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("export");
+
 /**
  * Convert data array to CSV string
  */
@@ -367,7 +371,7 @@ export const saveCSVNative = async (data, columns, filename = "export") => {
 
 			return { success: true, filePath: result.filePath };
 		} catch (error) {
-			console.error("Native CSV save failed:", error);
+			log.error("Native CSV save failed:", error);
 			// Fall back to browser download
 		}
 	}
@@ -402,7 +406,7 @@ export const saveExcelNative = async (data, columns, filename = "export", sheetN
 
 			return { success: true, filePath: result.filePath };
 		} catch (error) {
-			console.error("Native Excel save failed:", error);
+			log.error("Native Excel save failed:", error);
 			// Fall back to browser download
 		}
 	}

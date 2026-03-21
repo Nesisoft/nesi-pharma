@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("reports");
 
 /**
  * Get date range helpers
@@ -60,7 +63,7 @@ export const getSalesSummary = async (branchId, period = "month") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting sales summary:", error);
+		log.error("Error getting sales summary:", error);
 		throw error;
 	}
 };
@@ -77,7 +80,7 @@ export const getTopSellingProducts = async (
 		const response = await api.get("/reports/top-products", { period, limit });
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting top selling products:", error);
+		log.error("Error getting top selling products:", error);
 		throw error;
 	}
 };
@@ -90,7 +93,7 @@ export const getLowStockReport = async (branchId, threshold = 10) => {
 		const response = await api.get("/reports/low-stock", { threshold });
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting low stock report:", error);
+		log.error("Error getting low stock report:", error);
 		throw error;
 	}
 };
@@ -108,7 +111,7 @@ export const getExpiringProductsReport = async (
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting expiring products report:", error);
+		log.error("Error getting expiring products report:", error);
 		throw error;
 	}
 };
@@ -121,7 +124,7 @@ export const getOutOfStockReport = async (branchId) => {
 		const response = await api.get("/reports/out-of-stock");
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting out of stock report:", error);
+		log.error("Error getting out of stock report:", error);
 		throw error;
 	}
 };
@@ -144,7 +147,7 @@ export const getInventoryValueReport = async (branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting inventory value report:", error);
+		log.error("Error getting inventory value report:", error);
 		throw error;
 	}
 };
@@ -167,7 +170,7 @@ export const getSalesByHourReport = async (branchId, period = "week") => {
 				}))
 		);
 	} catch (error) {
-		console.error("Error getting sales by hour report:", error);
+		log.error("Error getting sales by hour report:", error);
 		throw error;
 	}
 };
@@ -187,7 +190,7 @@ export const getProfitMarginReport = async (branchId, period = "month") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting profit margin report:", error);
+		log.error("Error getting profit margin report:", error);
 		throw error;
 	}
 };
@@ -207,7 +210,7 @@ export const getSalesByCategoryReport = async (branchId, period = "month") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting sales by category report:", error);
+		log.error("Error getting sales by category report:", error);
 		throw error;
 	}
 };
@@ -220,7 +223,7 @@ export const getBatchWiseStockReport = async (branchId) => {
 		const response = await api.get("/reports/batch-stock");
 		return response.data || { batches: [], summary: {} };
 	} catch (error) {
-		console.error("Error getting batch-wise stock report:", error);
+		log.error("Error getting batch-wise stock report:", error);
 		throw error;
 	}
 };
@@ -236,7 +239,7 @@ export const getPeriodComparisonReport = async (branchId, period1, period2) => {
 		});
 		return response.data || { period1: {}, period2: {}, changes: {} };
 	} catch (error) {
-		console.error("Error getting period comparison report:", error);
+		log.error("Error getting period comparison report:", error);
 		throw error;
 	}
 };
@@ -251,7 +254,7 @@ export const getDeadStockReport = async (branchId, daysThreshold = 90) => {
 		});
 		return response.data || { products: [], summary: {} };
 	} catch (error) {
-		console.error("Error getting dead stock report:", error);
+		log.error("Error getting dead stock report:", error);
 		throw error;
 	}
 };
@@ -264,7 +267,7 @@ export const getFEFORecommendations = async (branchId) => {
 		const response = await api.get("/reports/fefo-recommendations");
 		return response.data || { products: [], summary: {} };
 	} catch (error) {
-		console.error("Error getting FEFO recommendations:", error);
+		log.error("Error getting FEFO recommendations:", error);
 		throw error;
 	}
 };
@@ -277,7 +280,7 @@ export const getDailySalesTrend = async (branchId, days = 7) => {
 		const response = await api.get("/reports/daily-trend", { days });
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting daily sales trend:", error);
+		log.error("Error getting daily sales trend:", error);
 		throw error;
 	}
 };
@@ -303,7 +306,7 @@ export const getProfitAnalysis = async (branchId, period = "month") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting profit analysis:", error);
+		log.error("Error getting profit analysis:", error);
 		throw error;
 	}
 };
@@ -316,7 +319,7 @@ export const getCategoryBreakdown = async (branchId, period = "month") => {
 		const response = await api.get("/reports/category-breakdown", { period });
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting category breakdown:", error);
+		log.error("Error getting category breakdown:", error);
 		throw error;
 	}
 };
@@ -340,7 +343,7 @@ export const getProductPerformanceMetrics = async (
 			}
 		);
 	} catch (error) {
-		console.error("Error getting product performance metrics:", error);
+		log.error("Error getting product performance metrics:", error);
 		throw error;
 	}
 };

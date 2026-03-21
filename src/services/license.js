@@ -1,6 +1,9 @@
 import { TIER_FEATURES, updateFeatureConfig } from "@/config/features";
 import * as licenseApi from "./licenseApi";
 import api from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("license");
 
 /**
  * License Service
@@ -165,7 +168,7 @@ export const getCurrentLicense = async () => {
 						: license.features;
 				features = storedFeatures;
 			} catch (e) {
-				console.warn("Could not parse stored features, using tier defaults");
+				log.warn("Could not parse stored features, using tier defaults");
 			}
 		}
 
@@ -179,7 +182,7 @@ export const getCurrentLicense = async () => {
 						: license.limits;
 				limits = storedLimits;
 			} catch (e) {
-				console.warn("Could not parse stored limits, using tier defaults");
+				log.warn("Could not parse stored limits, using tier defaults");
 			}
 		}
 
@@ -199,7 +202,7 @@ export const getCurrentLicense = async () => {
 			activationId: license.activation_id,
 		};
 	} catch (error) {
-		console.error("Error getting current license:", error);
+		log.error("Error getting current license:", error);
 		return {
 			active: false,
 			tier: "basic",
@@ -270,7 +273,7 @@ export const verifyLicenseKey = async (licenseKey) => {
 	} catch (error) {
 		// Check for CORS errors
 		if (error.message.includes("CORS")) {
-			console.warn(
+			log.warn(
 				"CORS error when verifying license, falling back to offline validation:",
 				error.message
 			);
@@ -284,7 +287,7 @@ export const verifyLicenseKey = async (licenseKey) => {
 		}
 
 		// If API is unreachable for other reasons, fall back to offline validation
-		console.warn(
+		log.warn(
 			"License API unreachable, falling back to offline validation:",
 			error.message
 		);
@@ -398,7 +401,7 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 			limits: JSON.stringify(limits),
 		});
 	} catch (storeError) {
-		console.warn("Could not store license locally:", storeError.message);
+		log.warn("Could not store license locally:", storeError.message);
 		// Continue anyway - remote activation succeeded
 	}
 
@@ -449,7 +452,7 @@ export const deactivateLicense = async () => {
 		await licenseApi.deactivateLicense(fullLicenseKey, activationId);
 	} catch (remoteError) {
 		// If remote deactivation fails, still try to clean up locally
-		console.error("Remote deactivation failed:", remoteError.message);
+		log.error("Remote deactivation failed:", remoteError.message);
 		// Re-throw if it's not a network error - the license might still be active on server
 		if (!remoteError.message.includes("CORS") && !remoteError.message.includes("fetch")) {
 			throw remoteError;
@@ -460,7 +463,7 @@ export const deactivateLicense = async () => {
 	try {
 		await api.post("/licenses/clear");
 	} catch (clearError) {
-		console.warn("Could not clear license from backend:", clearError.message);
+		log.warn("Could not clear license from backend:", clearError.message);
 	}
 
 	// Clear stored license key
@@ -505,7 +508,7 @@ export const getAllTiers = async () => {
 			}));
 		}
 	} catch (error) {
-		console.warn(
+		log.warn(
 			"Could not fetch tiers from API, using local defaults:",
 			error.message
 		);

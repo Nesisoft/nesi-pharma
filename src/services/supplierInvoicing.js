@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("supplierInvoicing");
 
 // Invoice Status constants
 export const INVOICE_STATUS = {
@@ -102,7 +105,7 @@ export const createSupplierInvoice = async (
 			invoice_number: response.data.invoice_number,
 		};
 	} catch (error) {
-		console.error("Error creating supplier invoice:", error);
+		log.error("Error creating supplier invoice:", error);
 		throw error;
 	}
 };
@@ -123,7 +126,7 @@ export const createInvoiceFromGRN = async (
 			invoice_number: response.data.invoice_number,
 		};
 	} catch (error) {
-		console.error("Error creating invoice from GRN:", error);
+		log.error("Error creating invoice from GRN:", error);
 		throw error;
 	}
 };
@@ -133,7 +136,7 @@ export const postSupplierInvoice = async (invoiceId, userId, branchId) => {
 		const response = await api.post(`/supplier-invoices/${invoiceId}/post`);
 		return response.data;
 	} catch (error) {
-		console.error("Error posting supplier invoice:", error);
+		log.error("Error posting supplier invoice:", error);
 		throw error;
 	}
 };
@@ -150,7 +153,7 @@ export const recordPayment = async (paymentData, userId, branchId) => {
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error recording payment:", error);
+		log.error("Error recording payment:", error);
 		throw error;
 	}
 };
@@ -168,7 +171,7 @@ export const getSupplierInvoices = async (organizationId, options = {}) => {
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting supplier invoices:", error);
+		log.error("Error getting supplier invoices:", error);
 		throw error;
 	}
 };
@@ -178,7 +181,7 @@ export const getSupplierInvoice = async (invoiceId) => {
 		const response = await api.supplierInvoices.get(invoiceId);
 		return response.data;
 	} catch (error) {
-		console.error("Error getting supplier invoice:", error);
+		log.error("Error getting supplier invoice:", error);
 		throw error;
 	}
 };
@@ -205,7 +208,7 @@ export const updateSupplierInvoice = async (
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error updating supplier invoice:", error);
+		log.error("Error updating supplier invoice:", error);
 		throw error;
 	}
 };
@@ -222,7 +225,7 @@ export const cancelSupplierInvoice = async (
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error cancelling supplier invoice:", error);
+		log.error("Error cancelling supplier invoice:", error);
 		throw error;
 	}
 };
@@ -239,7 +242,7 @@ export const voidSupplierInvoice = async (
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error voiding supplier invoice:", error);
+		log.error("Error voiding supplier invoice:", error);
 		throw error;
 	}
 };
@@ -249,7 +252,7 @@ export const getSupplierAccount = async (organizationId, supplierId) => {
 		const response = await api.get(`/suppliers/${supplierId}/account`);
 		return response.data;
 	} catch (error) {
-		console.error("Error getting supplier account:", error);
+		log.error("Error getting supplier account:", error);
 		throw error;
 	}
 };
@@ -262,7 +265,7 @@ export const getAccountsPayable = async (organizationId, options = {}) => {
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting accounts payable:", error);
+		log.error("Error getting accounts payable:", error);
 		throw error;
 	}
 };
@@ -278,7 +281,7 @@ export const getSupplierPayments = async (organizationId, options = {}) => {
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting supplier payments:", error);
+		log.error("Error getting supplier payments:", error);
 		throw error;
 	}
 };
@@ -305,7 +308,7 @@ export const getInvoicingStatistics = async (
 			}
 		);
 	} catch (error) {
-		console.error("Error getting invoicing statistics:", error);
+		log.error("Error getting invoicing statistics:", error);
 		throw error;
 	}
 };

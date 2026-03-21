@@ -1,4 +1,7 @@
 import api from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("backup");
 
 /**
  * Backup Service
@@ -517,12 +520,12 @@ export const startBackupScheduler = (organizationId, checkIntervalMinutes = 5) =
 			await checkScheduledBackups();
 			lastSchedulerCheck = new Date().toISOString();
 		} catch (error) {
-			console.error("Scheduler check failed:", error);
+			log.error("Scheduler check failed:", error);
 		}
 	}, interval * 60 * 1000);
 
 	// Also run immediately
-	checkScheduledBackups().catch(console.error);
+	checkScheduledBackups().catch(log.error);
 
 	return true;
 };
