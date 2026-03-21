@@ -2,6 +2,7 @@ import express from "express";
 import db from "../config/database.js";
 import { authenticate } from "../middleware/auth.js";
 import { tenantIsolation } from "../middleware/tenant.js";
+import { requirePermission, loadPermissions } from "../middleware/permissions.js";
 import {
 	generateId,
 	now,
@@ -19,7 +20,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/sales
-router.get("/", async (req, res, next) => {
+router.get("/", requirePermission("sales.view", "sales.view_all"), async (req, res, next) => {
 	try {
 		const { page, limit, offset } = parsePagination(req.query);
 		const { branch_id, status, customer_id, date_from, date_to, created_by } =
@@ -275,7 +276,7 @@ router.get("/:id", async (req, res, next) => {
 });
 
 // POST /api/v1/sales
-router.post("/", async (req, res, next) => {
+router.post("/", requirePermission("pos.process_sale"), async (req, res, next) => {
 	try {
 		const {
 			branch_id,

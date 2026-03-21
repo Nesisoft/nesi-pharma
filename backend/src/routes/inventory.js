@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -125,7 +126,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/inventory/adjust - Stock adjustment
-router.post('/adjust', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/adjust', requirePermission('inventory.adjust_stock'), async (req, res, next) => {
   try {
     const { branch_id, product_id, batch_number, adjustment_quantity, reason } = req.body;
 
@@ -204,7 +205,7 @@ router.post('/adjust', requireRole('admin', 'pharmacist'), async (req, res, next
 });
 
 // POST /api/v1/inventory - Create new inventory record (Add Stock)
-router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/', requirePermission('inventory.add_stock'), async (req, res, next) => {
   try {
     const {
       branch_id,
@@ -425,7 +426,7 @@ router.patch('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) 
 });
 
 // POST /api/v1/inventory/:id/dispose - Dispose of expired/damaged inventory
-router.post('/:id/dispose', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/:id/dispose', requirePermission('inventory.adjust_stock'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -492,7 +493,7 @@ router.post('/:id/dispose', requireRole('admin', 'pharmacist'), async (req, res,
 });
 
 // POST /api/v1/inventory/:id/return - Mark inventory for return to supplier
-router.post('/:id/return', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/:id/return', requirePermission('inventory.adjust_stock'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason, quantity } = req.body;

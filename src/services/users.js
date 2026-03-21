@@ -112,13 +112,20 @@ export const createUser = async (
 			throw new Error("Username and password are required");
 		}
 
-		const response = await api.users.create({
+		const payload = {
 			username: userData.username.toLowerCase().trim(),
 			email: userData.email?.toLowerCase().trim() || null,
 			password: userData.password,
 			full_name: userData.full_name?.trim() || null,
 			role: userData.role || USER_ROLES.CASHIER,
-		});
+		};
+
+		// Include custom permissions if provided
+		if (userData.permissions && Array.isArray(userData.permissions)) {
+			payload.permissions = userData.permissions;
+		}
+
+		const response = await api.users.create(payload);
 
 		return response.data;
 	} catch (error) {

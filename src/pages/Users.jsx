@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Input, Button, Modal, Badge, Table, Select } from '@/components/common';
+import { PermissionsEditor } from '@/components/features';
 import {
   Search,
   Plus,
@@ -16,6 +17,7 @@ import {
   ShoppingBag,
   DollarSign,
   RefreshCw,
+  Settings,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { resetUserPassword as adminResetPassword } from '@/services/auth';
@@ -30,6 +32,11 @@ import {
   ROLE_LABELS,
   ROLE_DESCRIPTIONS,
 } from '@/services/users';
+import {
+  ROLE_DEFAULT_PERMISSIONS,
+  getUserPermissions,
+  setUserPermissions,
+} from '@/services/permissions';
 import { formatCurrency } from '@/services/receipt';
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { CommonSchemas, ValidationRules } from '@/utils/validation';
@@ -50,8 +57,14 @@ export const Users = () => {
   const [showResetPasswordModal, setShowResetPasswordModal] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
   const [userStats, setUserStats] = useState(null);
+  const [userPermissions, setUserPermissionsState] = useState([]);
 
   const [saving, setSaving] = useState(false);
+
+  // Permissions state for Add/Edit modals
+  const [addUserPermissions, setAddUserPermissions] = useState([]);
+  const [editUserPermissions, setEditUserPermissions] = useState([]);
+  const [showPermissionsSection, setShowPermissionsSection] = useState(false);
 
   // Form validation - Add User
   const addUserValidation = useFormValidation(
@@ -77,10 +90,13 @@ export const Users = () => {
           full_name: formValues.full_name,
           role: formValues.role,
           password: formValues.password,
+          permissions: addUserPermissions.length > 0 ? addUserPermissions : undefined,
         }, userId);
         toast.success('User created successfully');
         setShowAddModal(false);
         addUserValidation.resetForm();
+        setAddUserPermissions([]);
+        setShowPermissionsSection(false);
         loadUsers();
       } catch (error) {
         console.error('Error creating user:', error);
@@ -103,15 +119,23 @@ export const Users = () => {
     async (formValues) => {
       setSaving(true);
       try {
+        // Update user details
         await updateUser(selectedUser.id, {
           username: formValues.username,
           email: formValues.email,
           full_name: formValues.full_name,
           role: formValues.role,
         }, userId);
+
+        // Update permissions if changed
+        if (editUserPermissions.length > 0) {
+          await setUserPermissions(selectedUser.id, editUserPermissions);
+        }
+
         toast.success('User updated successfully');
         setShowEditModal(false);
         editUserValidation.resetForm();
+        setEditUserPermissions([]);
         loadUsers();
       } catch (error) {
         console.error('Error updating user:', error);
@@ -213,7 +237,7 @@ export const Users = () => {
     }
   };
 
-  const openEditModal = (user) => {
+  const openEditModal = async (user) => {
     setSelectedUser(user);
     editUserValidation.setValues({
       username: user.username || '',
@@ -221,6 +245,17 @@ export const Users = () => {
       full_name: user.full_name || '',
       role: user.role || USER_ROLES.CASHIER,
     });
+
+    // Load user's current permissions
+    try {
+      const permissions = await getUserPermissions(user.id);
+      setEditUserPermissions(permissions);
+    } catch (error) {
+      console.error('Error loading user permissions:', error);
+      // Fall back to role defaults
+      setEditUserPermissions(ROLE_DEFAULT_PERMISSIONS[user.role] || []);
+    }
+
     setShowEditModal(true);
   };
 
@@ -229,10 +264,16 @@ export const Users = () => {
     setShowViewModal(true);
 
     try {
-      const stats = await getUserStats(user.id, branchId);
+      const [stats, permissions] = await Promise.all([
+        getUserStats(user.id, branchId),
+        getUserPermissions(user.id),
+      ]);
       setUserStats(stats);
+      setUserPermissionsState(permissions);
     } catch (error) {
-      console.error('Error loading user stats:', error);
+      console.error('Error loading user details:', error);
+      // Fall back to role defaults for permissions
+      setUserPermissionsState(ROLE_DEFAULT_PERMISSIONS[user.role] || []);
     }
   };
 
@@ -526,9 +567,11 @@ export const Users = () => {
         onClose={() => {
           setShowAddModal(false);
           addUserValidation.resetForm();
+          setAddUserPermissions([]);
+          setShowPermissionsSection(false);
         }}
         title="Add New User"
-        size="lg"
+        size="xl"
       >
         <form onSubmit={addUserValidation.handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
@@ -558,7 +601,11 @@ export const Users = () => {
               label="Role"
               name="role"
               value={addUserValidation.values.role}
-              onChange={addUserValidation.handleChange}
+              onChange={(e) => {
+                addUserValidation.handleChange(e);
+                // Reset permissions to new role's defaults when role changes
+                setAddUserPermissions(ROLE_DEFAULT_PERMISSIONS[e.target.value] || []);
+              }}
               options={[
                 { value: '', label: 'Select Role' },
                 ...roleOptions,
@@ -573,6 +620,40 @@ export const Users = () => {
               {ROLE_DESCRIPTIONS[addUserValidation.values.role]}
             </p>
           </div>
+
+          {/* Permissions Section */}
+          <div className="border dark:border-slate-700 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setShowPermissionsSection(!showPermissionsSection)}
+              className="w-full flex items-center justify-between p-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+            >
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-slate-500" />
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  Customize Permissions
+                </span>
+                <Badge variant="default" className="text-xs">
+                  {addUserPermissions.length > 0 ? addUserPermissions.length : ROLE_DEFAULT_PERMISSIONS[addUserValidation.values.role]?.length || 0} permissions
+                </Badge>
+              </div>
+              <span className="text-sm text-blue-600 dark:text-blue-400">
+                {showPermissionsSection ? 'Hide' : 'Show'}
+              </span>
+            </button>
+            {showPermissionsSection && (
+              <div className="p-3 border-t dark:border-slate-700">
+                <PermissionsEditor
+                  role={addUserValidation.values.role}
+                  selectedPermissions={addUserPermissions.length > 0 ? addUserPermissions : ROLE_DEFAULT_PERMISSIONS[addUserValidation.values.role] || []}
+                  onChange={setAddUserPermissions}
+                  showDiff={true}
+                  compact={true}
+                />
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <Input
               label="Password"
@@ -620,9 +701,10 @@ export const Users = () => {
         onClose={() => {
           setShowEditModal(false);
           editUserValidation.resetForm();
+          setEditUserPermissions([]);
         }}
         title="Edit User"
-        size="lg"
+        size="xl"
       >
         <form onSubmit={editUserValidation.handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
@@ -652,7 +734,11 @@ export const Users = () => {
               label="Role"
               name="role"
               value={editUserValidation.values.role}
-              onChange={editUserValidation.handleChange}
+              onChange={(e) => {
+                editUserValidation.handleChange(e);
+                // Reset permissions to new role's defaults when role changes
+                setEditUserPermissions(ROLE_DEFAULT_PERMISSIONS[e.target.value] || []);
+              }}
               options={[
                 { value: '', label: 'Select Role' },
                 ...roleOptions,
@@ -673,6 +759,27 @@ export const Users = () => {
               {ROLE_DESCRIPTIONS[editUserValidation.values.role]}
             </p>
           </div>
+
+          {/* Permissions Section */}
+          <div className="border dark:border-slate-700 rounded-lg p-3">
+            <div className="flex items-center gap-2 mb-3">
+              <Settings className="w-4 h-4 text-slate-500" />
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                User Permissions
+              </span>
+              <Badge variant="primary" className="text-xs">
+                {editUserPermissions.length} permissions
+              </Badge>
+            </div>
+            <PermissionsEditor
+              role={editUserValidation.values.role}
+              selectedPermissions={editUserPermissions}
+              onChange={setEditUserPermissions}
+              showDiff={true}
+              compact={true}
+            />
+          </div>
+
           <div className="flex justify-end gap-3 pt-4 border-t dark:border-slate-700">
             <Button
               variant="ghost"
@@ -680,6 +787,7 @@ export const Users = () => {
               onClick={() => {
                 setShowEditModal(false);
                 editUserValidation.resetForm();
+                setEditUserPermissions([]);
               }}
             >
               Cancel
@@ -702,9 +810,10 @@ export const Users = () => {
           setShowViewModal(false);
           setSelectedUser(null);
           setUserStats(null);
+          setUserPermissionsState([]);
         }}
         title="User Details"
-        size="lg"
+        size="xl"
       >
         {selectedUser && (
           <div className="space-y-6">
@@ -757,17 +866,28 @@ export const Users = () => {
               </div>
             </div>
 
-            {/* Role Description */}
-            <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-              <div className="flex items-center gap-2 mb-2">
+            {/* Permissions Section */}
+            <div className="border dark:border-slate-700 rounded-lg p-4">
+              <div className="flex items-center gap-2 mb-3">
                 <Shield className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                <span className="font-medium text-blue-900 dark:text-blue-100">
+                <span className="font-medium text-slate-900 dark:text-white">
                   {ROLE_LABELS[selectedUser.role]} Permissions
                 </span>
+                <Badge variant="primary" className="text-xs">
+                  {userPermissions.length} permissions
+                </Badge>
               </div>
-              <p className="text-sm text-blue-700 dark:text-blue-300">
+              <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">
                 {ROLE_DESCRIPTIONS[selectedUser.role]}
               </p>
+              <PermissionsEditor
+                role={selectedUser.role}
+                selectedPermissions={userPermissions}
+                onChange={() => {}}
+                readOnly={true}
+                showDiff={true}
+                compact={true}
+              />
             </div>
 
             {/* Stats */}
@@ -809,6 +929,7 @@ export const Users = () => {
                   setShowViewModal(false);
                   setSelectedUser(null);
                   setUserStats(null);
+                  setUserPermissionsState([]);
                 }}
               >
                 Close

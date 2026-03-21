@@ -7,3 +7,4 @@ export { ProductImport } from './ProductImport';
 export { OpenCashSessionModal } from './OpenCashSessionModal';
 export { CategoryManager } from './CategoryManager';
 export { BatchSelectionModal } from './BatchSelectionModal';
+export { PermissionsEditor } from './PermissionsEditor';
