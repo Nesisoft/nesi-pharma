@@ -44,7 +44,7 @@ import feedbackRoutes from "./routes/feedback.js";
 import backupRoutes from "./routes/backup.js";
 
 const app = express();
-const PORT = process.env.PORT || 3002;
+const PORT = process.env.PORT || 3001;
 
 // CORS Configuration
 const allowedOrigins = [
