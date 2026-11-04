@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { Card, Button, Input, Modal, Table, Badge, Select, ExportButton } from '@/components/common';
 import { Search, FileText, User, Clock, Filter, Eye, Activity, Lock } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
@@ -259,12 +260,12 @@ export const AuditTrail = () => {
             <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
               Audit Trail is available in Professional and Enterprise plans. Get complete visibility into who did what and when.
             </p>
-            <a
-              href="/settings"
+            <Link
+              to="/settings"
               className="inline-flex items-center px-6 py-3 bg-indigo-600 text-white font-medium rounded-lg hover:bg-indigo-700 transition-colors"
             >
               Upgrade to Professional or Higher
-            </a>
+            </Link>
           </div>
         </Card>
       </div>

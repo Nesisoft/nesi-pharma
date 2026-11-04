@@ -56,7 +56,9 @@ export class ErrorBoundary extends React.Component {
   };
 
   handleGoHome = () => {
-    window.location.href = '/';
+    // HashRouter: '/' would leave the app when it is loaded over file://
+    window.location.hash = '#/';
+    this.handleReset();
   };
 
   render() {

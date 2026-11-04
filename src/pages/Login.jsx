@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Input, Button, Alert } from '@/components/common';
 import { Lock, User } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { CommonSchemas } from '@/utils/validation';
 import appIcon from '/icon.png';
@@ -116,13 +116,13 @@ export const Login = () => {
     <div className="text-center mt-6 text-sm text-slate-600 dark:text-slate-300">
       <p>© 2024 Adurofie PMS. All rights reserved.</p>
       <div className="mt-2 space-x-4">
-        <a href="/terms-of-service" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">
+        <Link to="/terms-of-service" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">
           Terms of Service
-        </a>
+        </Link>
         <span className="text-slate-400">•</span>
-        <a href="/privacy-policy" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">
+        <Link to="/privacy-policy" className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">
           Privacy Policy
-        </a>
+        </Link>
       </div>
     </div>
   </div>

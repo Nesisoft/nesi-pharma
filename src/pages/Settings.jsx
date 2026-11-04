@@ -2,7 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
 import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, Cloud, Download, Upload, Trash2, RefreshCw, CheckCircle, AlertCircle, Loader2, LogOut, Key, Crown, Zap, Star, Check, X, Clock, Play, Pause, History, Lock, ChevronDown, ChevronRight, Package, Users, FileText, Barcode, ClipboardList, ShoppingCart, DollarSign, TrendingUp, PieChart, BarChart3, Calendar, Truck, Receipt, Layers, Printer } from 'lucide-react';
 import { isElectron } from '@/hooks/useElectron';
-import { getAvailablePrinters } from '@/services/receipt';
+import {
+  getAvailablePrinters,
+  getReceiptPrinterSettings,
+  escapeHtml,
+  RECEIPT_PRINTER_KEY,
+  RECEIPT_PAPER_WIDTH_KEY,
+  RECEIPT_PAPER_WIDTHS,
+} from '@/services/receipt';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
@@ -126,8 +133,9 @@ export const Settings = () => {
   const [printers, setPrinters] = useState([]);
   const [loadingPrinters, setLoadingPrinters] = useState(false);
   const [selectedPrinter, setSelectedPrinter] = useState(
-    localStorage.getItem('defaultReceiptPrinter') || ''
+    () => getReceiptPrinterSettings().printerName
   );
+  const [paperWidth, setPaperWidth] = useState(() => getReceiptPrinterSettings().paperWidth);
   const [printerTestStatus, setPrinterTestStatus] = useState(null);
   const isDesktopApp = isElectron();
 
@@ -259,7 +267,8 @@ export const Settings = () => {
 
   const savePrinterSettings = () => {
     if (selectedPrinter) {
-      localStorage.setItem('defaultReceiptPrinter', selectedPrinter);
+      localStorage.setItem(RECEIPT_PRINTER_KEY, selectedPrinter);
+      localStorage.setItem(RECEIPT_PAPER_WIDTH_KEY, String(paperWidth));
       toast.success('Default printer saved');
     }
   };
@@ -277,7 +286,7 @@ export const Settings = () => {
         <html>
         <head>
           <style>
-            body { font-family: monospace; font-size: 12px; padding: 5mm; width: 80mm; }
+            body { font-family: monospace; font-size: 12px; padding: 5mm; width: ${paperWidth}mm; }
             .center { text-align: center; }
             .divider { border-top: 1px dashed #000; margin: 3mm 0; }
           </style>
@@ -285,7 +294,8 @@ export const Settings = () => {
         <body>
           <div class="center"><strong>TEST PRINT</strong></div>
           <div class="divider"></div>
-          <p>Printer: ${selectedPrinter}</p>
+          <p>Printer: ${escapeHtml(selectedPrinter)}</p>
+          <p>Paper: ${paperWidth} mm</p>
           <p>Date: ${new Date().toLocaleString()}</p>
           <div class="divider"></div>
           <p class="center">If you can read this,</p>
@@ -299,7 +309,7 @@ export const Settings = () => {
       const result = await window.electronAPI.printSilent({
         printerName: selectedPrinter,
         html: testHtml,
-        pageSize: { width: 80000, height: 100000 },
+        pageSize: { width: paperWidth * 1000, height: 100000 },
       });
 
       if (result.success) {
@@ -1564,13 +1574,13 @@ export const Settings = () => {
                     <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
                       Protect your data with comprehensive backup and restore capabilities available in Standard, Professional, and Enterprise plans.
                     </p>
-                    <a
-                      href="#license"
+                    <button
+                      type="button"
                       onClick={() => setActiveTab('license')}
                       className="inline-flex items-center px-6 py-3 bg-teal-600 text-white font-medium rounded-lg hover:bg-teal-700 transition-colors"
                     >
                       Upgrade Your Plan
-                    </a>
+                    </button>
                   </div>
                 </Card>
               ) : (
@@ -2285,6 +2295,15 @@ export const Settings = () => {
                   )}
                 </div>
 
+                <div className="max-w-xs">
+                  <Select
+                    label="Receipt Paper Width"
+                    value={paperWidth}
+                    onChange={(e) => setPaperWidth(Number(e.target.value))}
+                    options={RECEIPT_PAPER_WIDTHS.map((width) => ({ value: width, label: `${width} mm` }))}
+                  />
+                </div>
+
                 {/* Test Print & Save */}
                 <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-700">
                   <Button
@@ -2327,7 +2346,7 @@ export const Settings = () => {
 
                 <Alert
                   type="info"
-                  message="For best results, use a thermal receipt printer with 80mm paper width. The printer will be used for silent printing of receipts without showing the print dialog."
+                  message="Receipts print silently to this printer at the chosen paper width (80 mm or 58 mm thermal rolls). Without a saved printer, Print Receipt opens the print dialog."
                 />
               </div>
             </Card>

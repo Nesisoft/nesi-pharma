@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   StatCard,
   Card,
@@ -392,12 +393,12 @@ export const Dashboard = () => {
               <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
                 Unlock powerful analytics and reporting features to gain deeper insights into your pharmacy's performance.
               </p>
-              <a
-                href="/settings"
+              <Link
+                to="/settings"
                 className="inline-flex items-center px-6 py-3 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors"
               >
                 Upgrade to Standard or Higher
-              </a>
+              </Link>
             </div>
           </Card>
         </div>
