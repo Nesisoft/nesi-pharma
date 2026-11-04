@@ -3,7 +3,7 @@
     "productName": "Adurofie PMS",
     "description": "Adurofie PMS - Pharmacy Management System",
     "private": true,
-    "version": "1.0.0",
+    "version": "1.1.0",
     "type": "module",
     "main": "electron/main.js",
     "author": {
@@ -27,7 +27,8 @@
         "backend:install": "cd backend && npm install",
         "electron:rebuild": "npx @electron/rebuild -f -w better-sqlite3",
         "download:node": "node scripts/download-node.js",
-        "electron:prepare": "npm run backend:install && npm run download:node",
+        "verify:package": "node scripts/verify-package.js",
+        "electron:prepare": "npm run download:node && cd backend && npm ci",
         "electron:dist": "npm run electron:prepare && npm run electron:build",
         "electron:dist:win": "npm run electron:prepare && npm run electron:build:win",
         "electron:dist:mac": "npm run electron:prepare && npm run electron:build:mac",
@@ -58,7 +59,7 @@
         "zustand": "^5.0.9"
     },
     "devDependencies": {
-        "@electron/rebuild": "^0.0.0",
+        "@electron/rebuild": "^4.2.1",
         "@eslint/js": "^9.39.1",
         "@tailwindcss/cli": "^4.1.18",
         "@tailwindcss/vite": "^4.1.18",
@@ -108,6 +109,13 @@
                 ]
             },
             {
+                "from": "backend/node_modules",
+                "to": "backend/node_modules",
+                "filter": [
+                    "**/*"
+                ]
+            },
+            {
                 "from": "resources/node",
                 "to": "node",
                 "filter": [
@@ -115,6 +123,7 @@
                 ]
             }
         ],
+        "afterPack": "./scripts/verify-package.js",
         "asar": true,
         "asarUnpack": [
             "**/node_modules/better-sqlite3/**/*"

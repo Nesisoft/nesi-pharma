@@ -12,7 +12,7 @@ npm run test:run                         # Vitest (frontend services, mocked API
 cd backend && npm test                   # API tests: node:test, real migrations, in-memory SQLite (Node 22+)
 npm run lint                             # ESLint (Node globals for electron/, backend/, scripts/)
 npm run build                            # Vite build -> dist/
-npm run electron:dist:win                # installer -> release/
+npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 ```
 
@@ -79,10 +79,17 @@ suite and `npm run build` on every pull request and push to `main`. Lint is not 
 
 - The backend is always started with `NODE_ENV=development`: knexfile selects the SQLite
   profile by NODE_ENV (the `staging`/`production` profiles are unused MySQL configs).
-- Native module ABI: `backend/node_modules/better-sqlite3` is compiled by whatever Node
-  runs `npm run backend:install`, but runs under the bundled Node (`NODE_VERSION` in
-  `scripts/download-node.js`, currently 20.18.1 = EOL). Build machine Node major must
-  match, or the installed app's backend dies with `NODE_MODULE_VERSION` errors.
+- Native module ABI: `backend/node_modules/better-sqlite3` is compiled by the Node that
+  runs `npm run electron:prepare` (clean `npm ci` in `backend/`), but runs under the
+  bundled Node (`NODE_VERSION` in `scripts/download-node.js`, Node 22 LTS). Build with the
+  same Node major: `download-node.js` refuses to run otherwise (and checks the download
+  against nodejs.org SHASUMS256). `scripts/verify-package.js` runs as electron-builder's
+  `afterPack` hook - it loads better-sqlite3 and starts the packaged backend with the
+  bundled Node, so an ABI mismatch fails the build instead of every customer PC
+  (`npm run verify:package` re-checks `release/win-unpacked`). To move to a newer Node,
+  change `NODE_VERSION` and build with that major.
+- electron-builder never copies the top-level `node_modules` of an `extraResources`
+  folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
 - `VITE_LICENSE_API_URL` is baked in at build time (defaults to `http://localhost:3300`).
 - Multi-step writes run in one `db.transaction(async (trx) => ...)` (sales, returns, goods
   receipts, supplier invoices/payments, stock changes). Use `trx` for every query and

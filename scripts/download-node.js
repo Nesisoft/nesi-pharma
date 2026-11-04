@@ -3,78 +3,86 @@
  * This script downloads a portable Node.js binary for the target platform
  */
 
-import https from 'https';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createGunzip } from 'zlib';
-import { pipeline } from 'stream/promises';
 import { execSync } from 'child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Node.js version to bundle (LTS)
-const NODE_VERSION = '20.18.1';
+// Node.js version to bundle (LTS). It runs the backend on customer PCs, and
+// backend/node_modules/better-sqlite3 is compiled by the Node.js that runs
+// `npm run electron:prepare` - so the build machine must use the same major
+// version (checked in main() before anything is downloaded).
+const NODE_VERSION = '22.23.4';
 
-// Platform-specific download URLs
-const DOWNLOAD_URLS = {
+const DIST_URL = `https://nodejs.org/dist/v${NODE_VERSION}`;
+
+// Platform-specific archive names (as listed in SHASUMS256.txt)
+const ARCHIVES = {
   win32: {
-    x64: `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-win-x64.zip`,
+    x64: `node-v${NODE_VERSION}-win-x64.zip`,
   },
   darwin: {
-    x64: `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-darwin-x64.tar.gz`,
-    arm64: `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-darwin-arm64.tar.gz`,
+    x64: `node-v${NODE_VERSION}-darwin-x64.tar.gz`,
+    arm64: `node-v${NODE_VERSION}-darwin-arm64.tar.gz`,
   },
   linux: {
-    x64: `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz`,
+    x64: `node-v${NODE_VERSION}-linux-x64.tar.gz`,
   },
 };
 
 const platform = process.platform;
 const arch = process.arch;
 
-async function downloadFile(url, destPath) {
-  return new Promise((resolve, reject) => {
-    console.log(`Downloading from: ${url}`);
+/**
+ * Stop before building an app whose backend can't load its native modules
+ */
+function checkBuildNodeVersion() {
+  const bundledMajor = NODE_VERSION.split('.')[0];
+  const buildMajor = process.versions.node.split('.')[0];
+  if (buildMajor === bundledMajor) {
+    return;
+  }
 
-    const file = fs.createWriteStream(destPath);
+  console.error(
+    `\nThis build bundles Node.js ${NODE_VERSION}, but it is running on Node.js ${process.versions.node}.\n` +
+    'backend/node_modules/better-sqlite3 is compiled for the Node.js that installs it, so the\n' +
+    "installed app's backend would fail to start (NODE_MODULE_VERSION mismatch).\n" +
+    `Build with Node.js ${bundledMajor}.x, or change NODE_VERSION in scripts/download-node.js.\n`
+  );
+  process.exit(1);
+}
 
-    https.get(url, (response) => {
-      if (response.statusCode === 302 || response.statusCode === 301) {
-        // Follow redirect
-        file.close();
-        fs.unlinkSync(destPath);
-        downloadFile(response.headers.location, destPath).then(resolve).catch(reject);
-        return;
-      }
+async function download(url) {
+  console.log(`Downloading from: ${url}`);
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
+  }
+  return Buffer.from(await response.arrayBuffer());
+}
 
-      if (response.statusCode !== 200) {
-        reject(new Error(`Failed to download: ${response.statusCode}`));
-        return;
-      }
+/**
+ * Compare the archive with the checksum nodejs.org publishes for the release
+ */
+async function verifyChecksum(archive, fileName) {
+  const shasums = (await download(`${DIST_URL}/SHASUMS256.txt`)).toString('utf8');
+  const expected = shasums
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .find(([, name]) => name === fileName)?.[0];
+  if (!expected) {
+    throw new Error(`${fileName} is not listed in ${DIST_URL}/SHASUMS256.txt`);
+  }
 
-      const totalSize = parseInt(response.headers['content-length'], 10);
-      let downloadedSize = 0;
-
-      response.on('data', (chunk) => {
-        downloadedSize += chunk.length;
-        const percent = ((downloadedSize / totalSize) * 100).toFixed(1);
-        process.stdout.write(`\rDownloading: ${percent}%`);
-      });
-
-      response.pipe(file);
-
-      file.on('finish', () => {
-        file.close();
-        console.log('\nDownload complete');
-        resolve();
-      });
-    }).on('error', (err) => {
-      fs.unlink(destPath, () => {});
-      reject(err);
-    });
-  });
+  const actual = crypto.createHash('sha256').update(archive).digest('hex');
+  if (actual !== expected) {
+    throw new Error(`Checksum mismatch for ${fileName}: expected ${expected}, got ${actual}`);
+  }
+  console.log(`Checksum OK (sha256 ${actual})`);
 }
 
 async function extractZip(zipPath, destDir) {
@@ -97,15 +105,16 @@ async function extractTarGz(tarPath, destDir) {
 
 async function main() {
   console.log(`Platform: ${platform}, Arch: ${arch}`);
+  checkBuildNodeVersion();
 
-  const platformUrls = DOWNLOAD_URLS[platform];
-  if (!platformUrls) {
+  const platformArchives = ARCHIVES[platform];
+  if (!platformArchives) {
     console.error(`Unsupported platform: ${platform}`);
     process.exit(1);
   }
 
-  const url = platformUrls[arch];
-  if (!url) {
+  const fileName = platformArchives[arch];
+  if (!fileName) {
     console.error(`Unsupported architecture: ${arch} for platform ${platform}`);
     process.exit(1);
   }
@@ -124,11 +133,13 @@ async function main() {
   }
   fs.mkdirSync(nodeDir, { recursive: true });
 
-  // Download Node.js
-  const isZip = url.endsWith('.zip');
-  const downloadPath = path.join(resourcesDir, isZip ? 'node.zip' : 'node.tar.gz');
+  // Download and verify Node.js
+  const archive = await download(`${DIST_URL}/${fileName}`);
+  await verifyChecksum(archive, fileName);
 
-  await downloadFile(url, downloadPath);
+  const isZip = fileName.endsWith('.zip');
+  const downloadPath = path.join(resourcesDir, isZip ? 'node.zip' : 'node.tar.gz');
+  fs.writeFileSync(downloadPath, archive);
 
   // Extract
   const extractDir = path.join(resourcesDir, 'temp-extract');

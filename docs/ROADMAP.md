@@ -41,15 +41,11 @@ These produce wrong numbers or lost data today. Do them before new features.
 
 ## 2. Counter (POS) UX
 
-Now: barcode scans use a stale cart (second scan replaces the cart) - use functional
-state updates; batch modal keeps only the last selected batch; receipt printing fails in
-the packaged app (`window.open` is denied) - route through `printSilent` with the saved
-printer and 58/80 mm settings; paging: Products, Inventory, Sales and pickers silently
-stop at 50/100 rows - server-side search and paging everywhere; disable Complete Sale
-while submitting and pass one `idempotencyKey` per checkout to `createSale` (the backend
-and `src/services/sales.js` already handle it); hide the discount input without
-`pos.apply_discount` (the backend now refuses the sale) and show the backend's
-`PRICE_CHANGED` / `PAYMENT_MISMATCH` messages.
+Now: paging: Products, Inventory, Sales and pickers silently stop at 50/100 rows -
+server-side search and paging everywhere; hide the discount input without
+`pos.apply_discount` (`POST /sales` refuses the sale with 403); show the backend's error
+message (`PRICE_CHANGED`, `PAYMENT_MISMATCH`, `BATCH_EXPIRED`, `INSUFFICIENT_STOCK`)
+instead of "Failed to process payment".
 
 Next: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
 Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone with
@@ -68,7 +64,7 @@ receipts, customer-facing display.
 
 Now: searchable product combobox for PO/GRN/invoices; GRN row validation (no silent
 skipping); settings that do nothing (receipt header, TIN, tax rate, alert thresholds) -
-wire or hide; plain `href="/..."` links replaced with router links.
+wire or hide.
 
 Next: Accounts Payable page (balances, aging 30/60/90, statements, bulk payments);
 report layout with date-range picker, Export (CSV/real XLSX/PDF) and Print on every
@@ -101,11 +97,10 @@ supplier returns with credit notes, reorder-to-PO.
 
 ## 5. Native desktop polish (Electron)
 
-- **Bundled runtime**: Node 20.18.1 is end-of-life and `better-sqlite3` is compiled by the
-  build machine's Node (ABI mismatch = backend dies on every customer PC). Best fix: run
-  the backend with Electron's `utilityProcess` and rebuild it for Electron (drops the
-  70 MB `node.exe`); otherwise pin Node 22/24 in one place and smoke-test the packaged
-  backend in the build.
+- **Bundled runtime** (later): run the backend with Electron's `utilityProcess` and
+  rebuild `better-sqlite3` for Electron, dropping the ~85 MB bundled `node.exe` and the
+  "build machine Node major must match" rule. Today Node 22 LTS is pinned in
+  `scripts/download-node.js` and the packaged backend is smoke-tested in the build.
 - Code-sign the installer (SmartScreen "unknown publisher"; updater can't verify).
 - Move auto-update off the source repo's GitHub releases to a generic provider (admin
   server or object storage) with a version bump per release; update prompts must never

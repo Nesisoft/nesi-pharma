@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 
 /**
  * Custom hook for barcode scanner integration
@@ -8,13 +8,17 @@ import { useState, useEffect, useCallback, useRef } from 'react';
  * This hook detects that rapid-typing pattern to distinguish scanner input
  * from manual keyboard typing.
  *
+ * Each scan is delivered once: the Enter that ends a scan is handled in the capture
+ * phase and stopped, so it doesn't also reach the focused input's own Enter handler
+ * or submit a form. An Enter after ordinary typing is left alone.
+ *
  * @param {Object} options
- * @param {Function} options.onScan - Callback when a barcode is scanned
+ * @param {Function} options.onScan - Callback when a barcode is scanned (the latest one is always used)
  * @param {number} options.minLength - Minimum barcode length (default: 3)
  * @param {number} options.maxDelay - Max delay between characters in ms (default: 100)
- * @param {boolean} options.enabled - Whether scanning is enabled (default: true)
+ * @param {boolean} options.enabled - Whether scanning is allowed; the scanner listens while this is true and the user hasn't switched it off (default: true)
  * @param {Array} options.excludeInputs - Input types to exclude (default: ['password'])
- * @param {boolean} options.preventDefault - Prevent default on scanned input (default: true)
+ * @param {boolean} options.preventDefault - Stop the Enter that ends a scan (default: true)
  */
 export const useBarcodeScanner = ({
   onScan,
@@ -25,159 +29,145 @@ export const useBarcodeScanner = ({
   preventDefault = true,
 } = {}) => {
   const [isScanning, setIsScanning] = useState(false);
-  const [scannerEnabled, setScannerEnabled] = useState(enabled);
+  // The user's on/off switch; the scanner only listens while `enabled` is also true
+  const [scannerOn, setScannerOn] = useState(true);
   const [lastScannedCode, setLastScannedCode] = useState(null);
   const bufferRef = useRef('');
   const lastKeyTimeRef = useRef(0);
   const timeoutRef = useRef(null);
   const scanStartTimeRef = useRef(0);
 
+  // Latest callback and options. The key listener reads them from here, so it never
+  // calls an onScan that closed over old state (e.g. an old copy of the POS cart).
+  const latestRef = useRef({ onScan, minLength, maxDelay, excludeInputs, preventDefault });
+  useLayoutEffect(() => {
+    latestRef.current = { onScan, minLength, maxDelay, excludeInputs, preventDefault };
+  });
+
+  const scannerEnabled = enabled && scannerOn;
+
   // Clear the buffer
   const clearBuffer = useCallback(() => {
     bufferRef.current = '';
-    setIsScanning(false);
     scanStartTimeRef.current = 0;
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    setIsScanning(false);
   }, []);
 
-  // Check if the scan timing indicates a scanner (fast input)
-  const isScannerSpeed = useCallback((totalTime, charCount) => {
-    if (charCount < 2) return true; // Single char, can't determine
-    const avgTime = totalTime / charCount;
-    return avgTime <= maxDelay;
-  }, [maxDelay]);
-
-  // Process the scanned barcode
-  const processBarcode = useCallback((verifySpeed = true) => {
+  // Empty the buffer and return its code if it was typed at scanner speed, else null
+  const takeScannedCode = useCallback(() => {
+    const { minLength: min, maxDelay: delay } = latestRef.current;
     const barcode = bufferRef.current.trim();
-
-    if (barcode.length >= minLength) {
-      // Optionally verify this was scanner speed (not manual typing)
-      if (verifySpeed && scanStartTimeRef.current > 0) {
-        const totalTime = Date.now() - scanStartTimeRef.current;
-        if (!isScannerSpeed(totalTime, barcode.length)) {
-          clearBuffer();
-          return;
-        }
-      }
-
-      setLastScannedCode(barcode);
-      if (onScan) {
-        onScan(barcode);
-      }
-    }
-
+    const totalTime = Date.now() - scanStartTimeRef.current;
     clearBuffer();
-  }, [minLength, onScan, clearBuffer, isScannerSpeed]);
+    if (barcode.length < min) return null;
+    return totalTime / barcode.length <= delay ? barcode : null;
+  }, [clearBuffer]);
 
-  // Handle keyboard events
-  const handleKeyDown = useCallback((event) => {
-    if (!scannerEnabled) return;
+  const emitScan = useCallback((barcode) => {
+    setLastScannedCode(barcode);
+    latestRef.current.onScan?.(barcode);
+  }, []);
 
-    // Check if focus is on an excluded input type
-    const activeElement = document.activeElement;
-    const tagName = activeElement?.tagName?.toLowerCase();
-    const inputType = activeElement?.type?.toLowerCase();
+  // Set up the key listener while the scanner is on
+  useEffect(() => {
+    if (!scannerEnabled) return undefined;
 
-    if (tagName === 'input' && excludeInputs.includes(inputType)) {
-      return;
-    }
+    const handleKeyDown = (event) => {
+      const { maxDelay: delay, excludeInputs: excluded, preventDefault: stopEnter } = latestRef.current;
 
-    const currentTime = Date.now();
-    const timeDiff = currentTime - lastKeyTimeRef.current;
+      // Check if focus is on an excluded input type
+      const activeElement = document.activeElement;
+      const tagName = activeElement?.tagName?.toLowerCase();
+      const inputType = activeElement?.type?.toLowerCase();
+      if (tagName === 'input' && excluded.includes(inputType)) {
+        return;
+      }
 
-    // If Enter key, process the buffer
-    if (event.key === 'Enter') {
-      if (bufferRef.current.length >= minLength) {
-        if (preventDefault) {
+      // Enter ends a scan; after ordinary typing it belongs to the focused control
+      if (event.key === 'Enter') {
+        const barcode = takeScannedCode();
+        if (!barcode) return;
+        if (stopEnter) {
           event.preventDefault();
           event.stopPropagation();
         }
-        processBarcode(true);
+        emitScan(barcode);
+        return;
       }
-      return;
-    }
 
-    // If Tab or Escape key, clear buffer and don't process
-    if (event.key === 'Tab' || event.key === 'Escape') {
-      clearBuffer();
-      return;
-    }
+      // If Tab or Escape key, clear buffer and don't process
+      if (event.key === 'Tab' || event.key === 'Escape') {
+        clearBuffer();
+        return;
+      }
 
-    // Only accept printable characters (single character keys)
-    if (event.key.length !== 1) {
-      return;
-    }
+      // Only printable characters typed without modifiers (Ctrl+V is not scanner input)
+      if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
 
-    // Check timing - if too slow, it's manual typing, start fresh
-    if (timeDiff > maxDelay && bufferRef.current.length > 0) {
-      clearBuffer();
-    }
-
-    // Track scan start time from first character
-    if (bufferRef.current.length === 0) {
-      scanStartTimeRef.current = currentTime;
-    }
-
-    // Add character to buffer
-    bufferRef.current += event.key;
-    lastKeyTimeRef.current = currentTime;
-    setIsScanning(true);
-
-    // Clear any existing timeout
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-    }
-
-    // Set timeout to process or clear buffer
-    // Some scanners don't send Enter at the end, so we process after a pause
-    timeoutRef.current = setTimeout(() => {
-      if (bufferRef.current.length >= minLength) {
-        processBarcode(true);
-      } else {
+      // Check timing - if too slow, it's manual typing, start fresh
+      const currentTime = Date.now();
+      if (bufferRef.current.length > 0 && currentTime - lastKeyTimeRef.current > delay) {
         clearBuffer();
       }
-    }, maxDelay * 4); // Wait 4x maxDelay for scanner pause before Enter
 
-  }, [scannerEnabled, excludeInputs, maxDelay, minLength, processBarcode, clearBuffer, preventDefault]);
+      // Track scan start time from first character
+      if (bufferRef.current.length === 0) {
+        scanStartTimeRef.current = currentTime;
+      }
 
-  // Set up event listeners
-  useEffect(() => {
-    if (scannerEnabled) {
-      window.addEventListener('keydown', handleKeyDown);
-    }
+      bufferRef.current += event.key;
+      lastKeyTimeRef.current = currentTime;
+      setIsScanning(true);
 
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
+      // Some scanners don't send Enter at the end, so we process after a pause
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
       }
+      timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
+        const barcode = takeScannedCode();
+        if (barcode) emitScan(barcode);
+      }, delay * 4);
     };
-  }, [scannerEnabled, handleKeyDown]);
+
+    // Capture phase, so a scan's Enter is seen (and stopped) before React handlers run
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      clearBuffer();
+    };
+  }, [scannerEnabled, takeScannedCode, emitScan, clearBuffer]);
 
   // Toggle scanner
   const toggleScanner = useCallback(() => {
-    setScannerEnabled(prev => !prev);
+    setScannerOn(prev => !prev);
     clearBuffer();
   }, [clearBuffer]);
 
   // Enable scanner
   const enableScanner = useCallback(() => {
-    setScannerEnabled(true);
+    setScannerOn(true);
     clearBuffer();
   }, [clearBuffer]);
 
   // Disable scanner
   const disableScanner = useCallback(() => {
-    setScannerEnabled(false);
+    setScannerOn(false);
     clearBuffer();
   }, [clearBuffer]);
 
   // Manual scan input (for testing or manual barcode entry)
   const manualScan = useCallback((barcode) => {
-    if (barcode && barcode.length >= minLength && onScan) {
-      onScan(barcode);
+    if (barcode && barcode.length >= latestRef.current.minLength) {
+      emitScan(barcode);
     }
-  }, [minLength, onScan]);
+  }, [emitScan]);
 
   return {
     isScanning,

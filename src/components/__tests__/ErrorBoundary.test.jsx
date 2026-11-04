@@ -109,6 +109,30 @@ describe('ErrorBoundary Component', () => {
 
       expect(screen.getByText('Recovered')).toBeInTheDocument();
     });
+
+    it('goes to the dashboard route inside the app when Go to Dashboard is clicked', () => {
+      let shouldThrow = true;
+      const TestComponent = () => {
+        if (shouldThrow) {
+          throw new Error('Test error');
+        }
+        return <div>Dashboard</div>;
+      };
+      window.location.hash = '#/pos';
+
+      render(
+        <ErrorBoundary>
+          <TestComponent />
+        </ErrorBoundary>
+      );
+      shouldThrow = false;
+      fireEvent.click(screen.getByText('Go to Dashboard'));
+
+      // HashRouter route, not a page load of '/' (which leaves the app under file://)
+      expect(window.location.hash).toBe('#/');
+      expect(window.location.pathname).toBe('/');
+      expect(screen.getByText('Dashboard')).toBeInTheDocument();
+    });
   });
 
   describe('Custom Fallback', () => {

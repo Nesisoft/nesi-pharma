@@ -1,6 +1,7 @@
 import React from 'react';
 import { Trash2, Plus, Minus, Pause, ShoppingCart } from 'lucide-react';
 import { Button, Badge } from '@/components/common';
+import { getCartTotals } from '@/utils/cart';
 
 export const POSCart = ({
   items,
@@ -11,7 +12,7 @@ export const POSCart = ({
   onViewHeldCarts,
   heldCartsCount = 0,
 }) => {
-  const subtotal = items.reduce((sum, item) => sum + (item.quantity * item.price), 0);
+  const { subtotal } = getCartTotals(items);
   const tax = 0; // Ghana typically no VAT on medicines
   const total = subtotal + tax;
 

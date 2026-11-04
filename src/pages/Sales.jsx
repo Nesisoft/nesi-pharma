@@ -113,19 +113,25 @@ export const Sales = () => {
             const receipt = await generateReceiptData(saleId, organizationId);
             setReceiptData(receipt);
             setShowReceiptModal(true);
+            return receipt;
         } catch (error) {
             console.error('Error loading receipt:', error);
             toast.error('Failed to load receipt');
+            return null;
         }
     };
 
-    const handlePrintReceipt = () => {
+    // Print to the saved receipt printer, else through the print dialog
+    const handlePrintReceipt = async (receipt) => {
+        if (!receipt) return;
         setIsPrinting(true);
         try {
-            const success = printReceipt('receipt-content');
-            if (success) {
-                toast.success('Receipt sent to printer');
-            } else {
+            const result = await printReceipt(receipt);
+            if (result.method === 'silent') {
+                toast.success(`Receipt sent to ${result.printerName}`);
+            } else if (result.silentError) {
+                toast.error(`Could not print to ${result.printerName}: ${result.silentError}. Choose a printer in the dialog.`);
+            } else if (!result.success) {
                 toast.error('Failed to print receipt');
             }
         } catch (error) {
@@ -335,8 +341,8 @@ export const Sales = () => {
                         variant="ghost"
                         icon={Printer}
                         onClick={async () => {
-                            await viewReceipt(row.id);
-                            setTimeout(() => handlePrintReceipt(), 500);
+                            const receipt = await viewReceipt(row.id);
+                            await handlePrintReceipt(receipt);
                         }}
                         title="Print Receipt"
                     />
@@ -538,7 +544,7 @@ export const Sales = () => {
                         <Button
                             variant="primary"
                             icon={Printer}
-                            onClick={handlePrintReceipt}
+                            onClick={() => handlePrintReceipt(receiptData)}
                             disabled={isPrinting}
                         >
                             {isPrinting ? 'Printing...' : 'Print Receipt'}
