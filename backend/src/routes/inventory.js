@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -128,79 +128,85 @@ router.get('/:id', async (req, res, next) => {
 // POST /api/v1/inventory/adjust - Stock adjustment
 router.post('/adjust', requirePermission('inventory.adjust_stock'), async (req, res, next) => {
   try {
-    const { branch_id, product_id, batch_number, adjustment_quantity, reason } = req.body;
+    const { branch_id, product_id, batch_number, reason } = req.body;
+    const adjustment = parseNumber(req.body.adjustment_quantity);
 
-    if (!product_id || !batch_number || adjustment_quantity === undefined) {
+    if (!product_id || !batch_number || req.body.adjustment_quantity === undefined) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Product, batch number, and adjustment quantity are required'));
+    }
+    if (adjustment === null || adjustment === 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Adjustment quantity must be a number other than zero'));
     }
 
     const targetBranch = branch_id || req.branchId;
 
-    // Find existing inventory record
-    const inventory = await db('inventory')
-      .where('branch_id', targetBranch)
-      .where('product_id', product_id)
-      .where('batch_number', batch_number)
-      .first();
+    const updated = await db.transaction(async trx => {
+      // Find existing inventory record
+      const inventory = await trx('inventory as i')
+        .join('products as p', 'i.product_id', 'p.id')
+        .where('i.branch_id', targetBranch)
+        .where('i.product_id', product_id)
+        .where('i.batch_number', batch_number)
+        .where('p.organization_id', req.organizationId)
+        .select('i.*', 'p.name as product_name')
+        .first();
 
-    if (!inventory) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
-    }
+      if (!inventory) {
+        throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
+      }
 
-    const previousQuantity = inventory.quantity_in_stock;
-    const newQuantity = previousQuantity + adjustment_quantity;
+      // Guarded update: refuses to take stock below zero
+      const changed = await trx('inventory')
+        .where('id', inventory.id)
+        .where('quantity_in_stock', '>=', -adjustment)
+        .update({
+          quantity_in_stock: trx.raw('quantity_in_stock + ?', [adjustment]),
+          updated_at: now()
+        });
 
-    if (newQuantity < 0) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Adjustment would result in negative stock'));
-    }
+      if (changed === 0) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Adjustment would result in negative stock');
+      }
 
-    // Update inventory
-    await db('inventory')
-      .where('id', inventory.id)
-      .update({
-        quantity_in_stock: newQuantity,
-        updated_at: now()
+      const { quantity_in_stock: newQuantity } = await trx('inventory').where('id', inventory.id).first('quantity_in_stock');
+      const previousQuantity = parseFloat(newQuantity) - adjustment;
+
+      // Record stock movement
+      await trx('stock_movements').insert({
+        id: generateId(),
+        branch_id: targetBranch,
+        product_id,
+        batch_number,
+        movement_type: 'adjustment',
+        quantity: Math.abs(adjustment),
+        previous_quantity: previousQuantity,
+        new_quantity: newQuantity,
+        reference_type: 'adjustment',
+        reason: reason || 'Manual stock adjustment',
+        created_by: req.user.id,
+        created_at: now()
       });
 
-    // Record stock movement
-    await db('stock_movements').insert({
-      id: generateId(),
-      branch_id: targetBranch,
-      product_id,
-      batch_number,
-      movement_type: 'adjustment',
-      quantity: Math.abs(adjustment_quantity),
-      previous_quantity: previousQuantity,
-      new_quantity: newQuantity,
-      reference_type: 'adjustment',
-      reason: reason || 'Manual stock adjustment',
-      created_by: req.user.id,
-      created_at: now()
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: targetBranch,
+        entityType: 'inventory',
+        entityId: inventory.id,
+        action: 'adjustment',
+        description: `Stock adjustment for ${inventory.product_name} (${batch_number}): ${adjustment > 0 ? '+' : ''}${adjustment}`,
+        oldValues: { quantity: previousQuantity },
+        newValues: { quantity: newQuantity, reason },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return trx('inventory').where('id', inventory.id).first();
     });
-
-    // Get product name for audit log
-    const product = await db('products').where('id', product_id).first();
-
-    // Audit log for stock adjustment
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: targetBranch,
-      entityType: 'inventory',
-      entityId: inventory.id,
-      action: 'adjustment',
-      description: `Stock adjustment for ${product?.name || 'product'} (${batch_number}): ${adjustment_quantity > 0 ? '+' : ''}${adjustment_quantity}`,
-      oldValues: { quantity: previousQuantity },
-      newValues: { quantity: newQuantity, reason },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
-    });
-
-    const updated = await db('inventory').where('id', inventory.id).first();
 
     res.json(successResponse(updated));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -212,58 +218,82 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
       product_id,
       batch_number,
       expiry_date,
-      quantity,
       cost_price,
       selling_price,
       supplier_id,
       date_received,
       invoice_number
     } = req.body;
+    const quantity = parseNumber(req.body.quantity);
 
-    if (!product_id || !batch_number || !quantity) {
+    if (!product_id || !batch_number || !req.body.quantity) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Product, batch number, and quantity are required'));
+    }
+    if (quantity === null || quantity <= 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Quantity must be a number above zero'));
     }
 
     const targetBranch = branch_id || req.branchId;
 
-    // Verify product belongs to organization
-    const product = await db('products')
-      .where('id', product_id)
-      .where('organization_id', req.organizationId)
-      .first();
+    const { status, inventory } = await db.transaction(async trx => {
+      // Verify product belongs to organization
+      const product = await trx('products')
+        .where('id', product_id)
+        .where('organization_id', req.organizationId)
+        .first();
 
-    if (!product) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Product not found'));
-    }
+      if (!product) {
+        throw new ApiError(404, 'NOT_FOUND', 'Product not found');
+      }
 
-    // Check if batch already exists
-    const existing = await db('inventory')
-      .where('branch_id', targetBranch)
-      .where('product_id', product_id)
-      .where('batch_number', batch_number)
-      .first();
+      // Check if batch already exists
+      const existing = await trx('inventory')
+        .where('branch_id', targetBranch)
+        .where('product_id', product_id)
+        .where('batch_number', batch_number)
+        .first();
 
-    if (existing) {
-      // Update existing batch
-      const newQuantity = existing.quantity_in_stock + parseInt(quantity);
-      await db('inventory')
-        .where('id', existing.id)
-        .update({
-          quantity_in_stock: newQuantity,
-          cost_price: cost_price || existing.cost_price,
-          selling_price: selling_price || existing.selling_price,
+      let inventoryId;
+      if (existing) {
+        inventoryId = existing.id;
+        await trx('inventory')
+          .where('id', inventoryId)
+          .update({
+            quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
+            cost_price: cost_price || existing.cost_price,
+            selling_price: selling_price || existing.selling_price,
+            updated_at: now()
+          });
+      } else {
+        inventoryId = generateId();
+        await trx('inventory').insert({
+          id: inventoryId,
+          branch_id: targetBranch,
+          product_id,
+          batch_number,
+          expiry_date: expiry_date || null,
+          quantity_in_stock: quantity,
+          cost_price: roundMoney(parseFloat(cost_price) || 0),
+          selling_price: roundMoney(parseFloat(selling_price) || 0),
+          supplier_id: supplier_id || null,
+          date_received: date_received || now().split('T')[0],
+          invoice_number: invoice_number || null,
+          is_active: 1,
+          created_at: now(),
           updated_at: now()
         });
+      }
+      const { quantity_in_stock: newQuantity } = await trx('inventory').where('id', inventoryId).first('quantity_in_stock');
 
       // Log stock movement
-      await db('stock_movements').insert({
+      await trx('stock_movements').insert({
         id: generateId(),
         branch_id: targetBranch,
         product_id,
         batch_number,
         movement_type: 'in',
-        quantity: parseInt(quantity),
-        previous_quantity: existing.quantity_in_stock,
+        quantity,
+        previous_quantity: parseFloat(newQuantity) - quantity,
         new_quantity: newQuantity,
         reference_type: 'purchase',
         reason: 'Stock received',
@@ -271,75 +301,32 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
         created_at: now()
       });
 
-      const updated = await db('inventory as i')
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: targetBranch,
+        entityType: 'inventory',
+        entityId: inventoryId,
+        action: 'receive',
+        description: `Received stock for ${product.name} (${batch_number}): ${quantity} units`,
+        newValues: { batch_number, quantity, cost_price, selling_price },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      // Return with product details
+      const inventory = await trx('inventory as i')
         .join('products as p', 'i.product_id', 'p.id')
-        .where('i.id', existing.id)
+        .where('i.id', inventoryId)
         .select('i.*', 'p.name as product_name', 'p.generic_name', 'p.reorder_level')
         .first();
 
-      return res.json(successResponse(updated, 'Stock updated for existing batch'));
-    }
-
-    // Create new inventory record
-    const inventory = {
-      id: generateId(),
-      branch_id: targetBranch,
-      product_id,
-      batch_number,
-      expiry_date: expiry_date || null,
-      quantity_in_stock: parseInt(quantity),
-      cost_price: parseFloat(cost_price) || 0,
-      selling_price: parseFloat(selling_price) || 0,
-      supplier_id: supplier_id || null,
-      date_received: date_received || now().split('T')[0],
-      invoice_number: invoice_number || null,
-      is_active: 1,
-      created_at: now(),
-      updated_at: now()
-    };
-
-    await db('inventory').insert(inventory);
-
-    // Log stock movement
-    await db('stock_movements').insert({
-      id: generateId(),
-      branch_id: targetBranch,
-      product_id,
-      batch_number,
-      movement_type: 'in',
-      quantity: parseInt(quantity),
-      previous_quantity: 0,
-      new_quantity: parseInt(quantity),
-      reference_type: 'purchase',
-      reason: 'Stock received',
-      created_by: req.user.id,
-      created_at: now()
+      return { status: existing ? 200 : 201, inventory };
     });
 
-    // Return with product details
-    const result = await db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('i.id', inventory.id)
-      .select('i.*', 'p.name as product_name', 'p.generic_name', 'p.reorder_level')
-      .first();
-
-    // Audit log for stock received
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: targetBranch,
-      entityType: 'inventory',
-      entityId: inventory.id,
-      action: 'receive',
-      description: `Received stock for ${product.name} (${batch_number}): ${quantity} units`,
-      newValues: { batch_number, quantity, cost_price, selling_price },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
-    });
-
-    res.status(201).json(successResponse(result));
+    res.status(status).json(successResponse(inventory));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -431,55 +418,59 @@ router.post('/:id/dispose', requirePermission('inventory.adjust_stock'), async (
     const { id } = req.params;
     const { reason } = req.body;
 
-    // Find inventory and verify ownership
-    const inventory = await db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('i.id', id)
-      .where('p.organization_id', req.organizationId)
-      .select('i.*', 'p.name as product_name')
-      .first();
+    const previousQuantity = await db.transaction(async trx => {
+      // Find inventory and verify ownership
+      const inventory = await trx('inventory as i')
+        .join('products as p', 'i.product_id', 'p.id')
+        .where('i.id', id)
+        .where('p.organization_id', req.organizationId)
+        .select('i.*', 'p.name as product_name')
+        .first();
 
-    if (!inventory) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
-    }
+      if (!inventory) {
+        throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
+      }
 
-    const previousQuantity = inventory.quantity_in_stock;
+      const previousQuantity = inventory.quantity_in_stock;
 
-    // Set quantity to zero
-    await db('inventory').where('id', id).update({
-      quantity_in_stock: 0,
-      updated_at: now()
-    });
+      // Set quantity to zero
+      await trx('inventory').where('id', id).update({
+        quantity_in_stock: 0,
+        updated_at: now()
+      });
 
-    // Record stock movement
-    await db('stock_movements').insert({
-      id: generateId(),
-      branch_id: inventory.branch_id,
-      product_id: inventory.product_id,
-      batch_number: inventory.batch_number,
-      movement_type: 'out',
-      quantity: previousQuantity,
-      previous_quantity: previousQuantity,
-      new_quantity: 0,
-      reference_type: 'disposal',
-      reason: reason || 'Disposed - expired/damaged',
-      created_by: req.user.id,
-      created_at: now()
-    });
+      // Record stock movement
+      await trx('stock_movements').insert({
+        id: generateId(),
+        branch_id: inventory.branch_id,
+        product_id: inventory.product_id,
+        batch_number: inventory.batch_number,
+        movement_type: 'out',
+        quantity: previousQuantity,
+        previous_quantity: previousQuantity,
+        new_quantity: 0,
+        reference_type: 'disposal',
+        reason: reason || 'Disposed - expired/damaged',
+        created_by: req.user.id,
+        created_at: now()
+      });
 
-    // Audit log for disposal
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: inventory.branch_id,
-      entityType: 'inventory',
-      entityId: id,
-      action: 'disposal',
-      description: `Disposed ${previousQuantity} units of ${inventory.product_name} (${inventory.batch_number})`,
-      oldValues: { quantity: previousQuantity },
-      newValues: { quantity: 0, reason },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      // Audit log for disposal
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: inventory.branch_id,
+        entityType: 'inventory',
+        entityId: id,
+        action: 'disposal',
+        description: `Disposed ${previousQuantity} units of ${inventory.product_name} (${inventory.batch_number})`,
+        oldValues: { quantity: previousQuantity },
+        newValues: { quantity: 0, reason },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return previousQuantity;
     });
 
     res.json(successResponse({
@@ -488,7 +479,7 @@ router.post('/:id/dispose', requirePermission('inventory.adjust_stock'), async (
       message: `${previousQuantity} units disposed successfully`
     }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -498,72 +489,87 @@ router.post('/:id/return', requirePermission('inventory.adjust_stock'), async (r
     const { id } = req.params;
     const { reason, quantity } = req.body;
 
-    // Find inventory and verify ownership
-    const inventory = await db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('i.id', id)
-      .where('p.organization_id', req.organizationId)
-      .select('i.*', 'p.name as product_name')
-      .first();
-
-    if (!inventory) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
+    const requestedQuantity = quantity === undefined || quantity === null || quantity === '' ? null : parseNumber(quantity);
+    if (requestedQuantity !== null && requestedQuantity <= 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Return quantity must be above zero'));
+    }
+    if (requestedQuantity === null && quantity !== undefined && quantity !== null && quantity !== '') {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Return quantity must be a number'));
     }
 
-    const returnQuantity = quantity || inventory.quantity_in_stock;
+    const result = await db.transaction(async trx => {
+      // Find inventory and verify ownership
+      const inventory = await trx('inventory as i')
+        .join('products as p', 'i.product_id', 'p.id')
+        .where('i.id', id)
+        .where('p.organization_id', req.organizationId)
+        .select('i.*', 'p.name as product_name')
+        .first();
 
-    if (returnQuantity > inventory.quantity_in_stock) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Return quantity exceeds available stock'));
-    }
+      if (!inventory) {
+        throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
+      }
 
-    const previousQuantity = inventory.quantity_in_stock;
-    const newQuantity = previousQuantity - returnQuantity;
+      const returnQuantity = requestedQuantity ?? parseFloat(inventory.quantity_in_stock);
 
-    // Update inventory
-    await db('inventory').where('id', id).update({
-      quantity_in_stock: newQuantity,
-      updated_at: now()
-    });
+      // Guarded update: refuses to return more than is in stock
+      const changed = await trx('inventory')
+        .where('id', id)
+        .where('quantity_in_stock', '>=', returnQuantity)
+        .update({
+          quantity_in_stock: trx.raw('quantity_in_stock - ?', [returnQuantity]),
+          updated_at: now()
+        });
 
-    // Record stock movement
-    await db('stock_movements').insert({
-      id: generateId(),
-      branch_id: inventory.branch_id,
-      product_id: inventory.product_id,
-      batch_number: inventory.batch_number,
-      movement_type: 'out',
-      quantity: returnQuantity,
-      previous_quantity: previousQuantity,
-      new_quantity: newQuantity,
-      reference_type: 'return',
-      reason: reason || 'Return to supplier',
-      created_by: req.user.id,
-      created_at: now()
-    });
+      if (changed === 0) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Return quantity exceeds available stock');
+      }
 
-    // Audit log for return
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: inventory.branch_id,
-      entityType: 'inventory',
-      entityId: id,
-      action: 'return',
-      description: `Marked ${returnQuantity} units of ${inventory.product_name} (${inventory.batch_number}) for return to supplier`,
-      oldValues: { quantity: previousQuantity },
-      newValues: { quantity: newQuantity, reason },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      const { quantity_in_stock: newQuantity } = await trx('inventory').where('id', id).first('quantity_in_stock');
+      const previousQuantity = parseFloat(newQuantity) + returnQuantity;
+
+      // Record stock movement
+      await trx('stock_movements').insert({
+        id: generateId(),
+        branch_id: inventory.branch_id,
+        product_id: inventory.product_id,
+        batch_number: inventory.batch_number,
+        movement_type: 'out',
+        quantity: returnQuantity,
+        previous_quantity: previousQuantity,
+        new_quantity: newQuantity,
+        reference_type: 'return',
+        reason: reason || 'Return to supplier',
+        created_by: req.user.id,
+        created_at: now()
+      });
+
+      // Audit log for return
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: inventory.branch_id,
+        entityType: 'inventory',
+        entityId: id,
+        action: 'return',
+        description: `Marked ${returnQuantity} units of ${inventory.product_name} (${inventory.batch_number}) for return to supplier`,
+        oldValues: { quantity: previousQuantity },
+        newValues: { quantity: newQuantity, reason },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return { returnQuantity, newQuantity };
     });
 
     res.json(successResponse({
       success: true,
-      returnedQuantity: returnQuantity,
-      remainingStock: newQuantity,
-      message: `${returnQuantity} units marked for return to supplier`
+      returnedQuantity: result.returnQuantity,
+      remainingStock: result.newQuantity,
+      message: `${result.returnQuantity} units marked for return to supplier`
     }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

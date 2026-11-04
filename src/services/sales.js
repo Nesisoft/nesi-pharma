@@ -48,52 +48,86 @@ export const getSale = async (saleId) => {
 	}
 };
 
+const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+
+const newIdempotencyKey = () =>
+	globalThis.crypto?.randomUUID?.() ??
+	`${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+
+// Checkouts still waiting for the backend, by request body: a second click on
+// Complete Sale while the first request runs gets the first request's result
+const pendingSales = new Map();
+
 /**
  * Create a new sale
+ *
+ * The backend prices the items from their batches and checks the total and
+ * the tenders (`payments`: one { method, amount, reference } per tender) add
+ * up. Pass `idempotencyKey` (one per checkout) to make retries safe; without
+ * it a key is generated for this request.
  */
 export const createSale = async (saleData) => {
-	try {
-		const {
-			saleNumber,
-			customerId,
-			subtotal,
-			discountAmount,
-			totalAmount,
-			paymentMethod,
-			isMixedPayment,
-			amountTendered,
-			changeAmount,
-			items,
-			paymentSplits = [],
-		} = saleData;
+	const {
+		saleNumber,
+		customerId,
+		subtotal,
+		discountAmount,
+		totalAmount,
+		paymentMethod,
+		isMixedPayment,
+		amountTendered,
+		items,
+		paymentSplits = [],
+		idempotencyKey,
+	} = saleData;
 
-		const response = await api.sales.create({
-			sale_number: saleNumber,
-			customer_id: customerId || null,
-			subtotal,
-			discount_amount: discountAmount,
-			total_amount: totalAmount,
-			payment_method: paymentMethod,
-			is_mixed_payment: isMixedPayment,
-			amount_tendered: amountTendered || totalAmount,
-			change_amount: changeAmount || 0,
-			items: items.map((item) => ({
-				product_id: item.id || item.product_id,
-				batch_number: item.batch_number,
-				expiry_date: item.expiry_date,
-				quantity: item.quantity,
-				unit_price: item.price || item.unit_price,
-				discount_amount: item.discount_amount || 0,
-			})),
-			payment_splits: isMixedPayment ? paymentSplits : [],
-		});
+	const payments = isMixedPayment
+		? paymentSplits.map((split) => ({
+				method: split.method,
+				amount: roundMoney(parseFloat(split.amount) || 0),
+				reference: split.reference || null,
+			}))
+		: [{ method: paymentMethod, amount: roundMoney(totalAmount) }];
 
-		const sale = response.data;
-		return { id: sale.id, saleNumber: sale.sale_number || saleNumber };
-	} catch (error) {
-		log.error("Error creating sale:", error);
-		throw error;
+	const body = {
+		sale_number: saleNumber,
+		customer_id: customerId || null,
+		subtotal,
+		discount_amount: discountAmount,
+		total_amount: totalAmount,
+		payment_method: paymentMethod,
+		is_mixed_payment: isMixedPayment,
+		amount_tendered: amountTendered || totalAmount,
+		items: items.map((item) => ({
+			product_id: item.id || item.product_id,
+			batch_number: item.batch_number,
+			expiry_date: item.expiry_date,
+			quantity: item.quantity,
+			unit_price: item.price || item.unit_price,
+			discount_amount: item.discount_amount || 0,
+		})),
+		payments,
+	};
+
+	const fingerprint = JSON.stringify([idempotencyKey ?? null, body]);
+	if (pendingSales.has(fingerprint)) {
+		return pendingSales.get(fingerprint);
 	}
+
+	const request = api.sales
+		.create({ ...body, idempotency_key: idempotencyKey || newIdempotencyKey() })
+		.then((response) => {
+			const sale = response.data;
+			return { id: sale.id, saleNumber: sale.sale_number || saleNumber };
+		})
+		.catch((error) => {
+			log.error("Error creating sale:", error);
+			throw error;
+		})
+		.finally(() => pendingSales.delete(fingerprint));
+
+	pendingSales.set(fingerprint, request);
+	return request;
 };
 
 /**

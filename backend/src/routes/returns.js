@@ -1,9 +1,9 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -67,162 +67,180 @@ router.get('/:id', requirePermission('sales.process_refund', 'sales.view'), asyn
 });
 
 // POST /api/v1/returns
+// The return, its items, restored stock and the sale's refund totals are
+// written in one transaction.
 router.post('/', requirePermission('sales.process_refund'), async (req, res, next) => {
   try {
-    const { sale_id, refund_reason, refund_method, notes, items } = req.body;
+    const { sale_id, refund_method, notes, items } = req.body;
+    // The frontend service sends return_reason
+    const refundReason = req.body.refund_reason || req.body.return_reason || 'Customer request';
 
-    if (!sale_id || !items || items.length === 0) {
+    if (!sale_id || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Sale ID and at least one item are required'));
     }
 
-    // Get original sale
-    const sale = await db('sales').where('id', sale_id).first();
-    if (!sale) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Sale not found'));
-    }
-
-    if (sale.status === 'refunded') {
-      return res.status(400).json(errorResponse('INVALID_STATUS', 'Sale has already been fully refunded'));
-    }
-
-    const returnNumber = await generateReferenceNumber(db, 'returns', 'return_number', 'RET', sale.branch_id, 'branch_id');
-
-    // Pre-fetch all sale items to get prices and product info
-    const saleItemIds = items.map(item => item.sale_item_id);
-    const saleItems = await db('sale_items').whereIn('id', saleItemIds);
-    const saleItemMap = {};
-    saleItems.forEach(si => {
-      saleItemMap[si.id] = si;
+    const lines = items.map(item => {
+      const quantity = parseNumber(item?.quantity_returned);
+      if (!item?.sale_item_id || quantity === null || quantity <= 0) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Each returned item needs a sale item and a quantity above zero');
+      }
+      return { saleItemId: item.sale_item_id, quantity, restoreInventory: item.restore_inventory !== false };
     });
 
-    // Calculate total refund using sale item prices
-    let totalRefund = 0;
-    for (const item of items) {
-      const saleItem = saleItemMap[item.sale_item_id];
-      if (saleItem) {
-        const unitPrice = parseFloat(saleItem.unit_price) || 0;
-        const quantity = parseFloat(item.quantity_returned) || 0;
-        totalRefund += quantity * unitPrice;
+    const result = await db.transaction(async trx => {
+      const sale = await trx('sales as s')
+        .join('branches as b', 's.branch_id', 'b.id')
+        .where('s.id', sale_id)
+        .where('b.organization_id', req.organizationId)
+        .select('s.*')
+        .first();
+      if (!sale) {
+        throw new ApiError(404, 'NOT_FOUND', 'Sale not found');
       }
-    }
 
-    const returnRecord = {
-      id: generateId(),
-      branch_id: sale.branch_id,
-      sale_id,
-      sale_number: sale.sale_number,
-      return_number: returnNumber,
-      return_date: now(),
-      total_refund_amount: totalRefund,
-      refund_reason: refund_reason || 'Customer request',
-      refund_method: refund_method || 'cash',
-      notes: notes || null,
-      processed_by: req.user.id,
-      created_at: now()
-    };
+      if (sale.status === 'refunded') {
+        throw new ApiError(400, 'INVALID_STATUS', 'Sale has already been fully refunded');
+      }
 
-    await db('returns').insert(returnRecord);
-
-    // Process return items
-    for (const item of items) {
-      const saleItem = saleItemMap[item.sale_item_id];
-      if (!saleItem) continue;
-
-      const unitPrice = parseFloat(saleItem.unit_price) || 0;
-      const quantityReturned = parseFloat(item.quantity_returned) || 0;
-
-      // Insert return item
-      await db('return_items').insert({
-        id: generateId(),
-        return_id: returnRecord.id,
-        sale_id,
-        sale_item_id: item.sale_item_id,
-        product_id: saleItem.product_id,
-        batch_number: item.batch_number || saleItem.batch_number,
-        quantity_returned: quantityReturned,
-        unit_price: unitPrice,
-        refund_amount: quantityReturned * unitPrice,
-        restore_inventory: item.restore_inventory !== false,
-        created_at: now()
+      const saleItems = await trx('sale_items').where('sale_id', sale.id);
+      const saleItemMap = {};
+      saleItems.forEach(si => {
+        saleItemMap[si.id] = { ...si, remaining: parseFloat(si.quantity) - parseFloat(si.quantity_refunded || 0) };
       });
 
-      // Update sale item
-      const newRefundedQty = parseFloat(saleItem.quantity_refunded || 0) + quantityReturned;
-      const newRefundedAmt = parseFloat(saleItem.refunded_amount || 0) + (quantityReturned * unitPrice);
-      await db('sale_items').where('id', item.sale_item_id).update({
-        quantity_refunded: newRefundedQty,
-        refunded_amount: newRefundedAmt,
+      // Refunds give back what was paid: a cart discount is spread over the
+      // lines in proportion to their value
+      const linesTotal = saleItems.reduce((sum, si) => sum + parseFloat(si.subtotal), 0);
+      const paidRatio = linesTotal > 0 ? parseFloat(sale.total_amount) / linesTotal : 0;
+
+      const returnLines = lines.map(line => {
+        const saleItem = saleItemMap[line.saleItemId];
+        if (!saleItem) {
+          throw new ApiError(400, 'VALIDATION_ERROR', 'A returned item is not part of this sale');
+        }
+        if (line.quantity > saleItem.remaining + 1e-9) {
+          throw new ApiError(400, 'VALIDATION_ERROR', `Cannot return more than was sold (${saleItem.remaining} left to return for batch ${saleItem.batch_number})`);
+        }
+        saleItem.remaining -= line.quantity;
+        const paidPerUnit = (parseFloat(saleItem.subtotal) / parseFloat(saleItem.quantity)) * paidRatio;
+        return { ...line, saleItem, refundAmount: roundMoney(line.quantity * paidPerUnit) };
+      });
+
+      const previousRefunds = parseFloat(sale.refund_total || 0);
+      const fullyReturned = Object.values(saleItemMap).every(si => si.remaining <= 1e-9);
+      let totalRefund = roundMoney(returnLines.reduce((sum, line) => sum + line.refundAmount, 0));
+      if (fullyReturned) {
+        // Whatever rounding left over goes with the last return
+        totalRefund = roundMoney(parseFloat(sale.total_amount) - previousRefunds);
+      }
+
+      const returnNumber = await generateReferenceNumber(trx, 'returns', 'return_number', 'RET', sale.branch_id, 'branch_id');
+
+      const returnRecord = {
+        id: generateId(),
+        branch_id: sale.branch_id,
+        sale_id: sale.id,
+        sale_number: sale.sale_number,
+        return_number: returnNumber,
+        return_date: now(),
+        total_refund_amount: totalRefund,
+        refund_reason: refundReason,
+        refund_method: refund_method || 'cash',
+        notes: notes || null,
+        processed_by: req.user.id,
+        created_at: now()
+      };
+
+      await trx('returns').insert(returnRecord);
+
+      const returnItems = [];
+      for (const line of returnLines) {
+        const { saleItem, quantity } = line;
+
+        const returnItem = {
+          id: generateId(),
+          return_id: returnRecord.id,
+          sale_id: sale.id,
+          sale_item_id: saleItem.id,
+          product_id: saleItem.product_id,
+          batch_number: saleItem.batch_number,
+          quantity_returned: quantity,
+          unit_price: saleItem.unit_price,
+          refund_amount: line.refundAmount,
+          restore_inventory: line.restoreInventory,
+          created_at: now()
+        };
+        await trx('return_items').insert(returnItem);
+        returnItems.push(returnItem);
+
+        await trx('sale_items').where('id', saleItem.id).update({
+          quantity_refunded: trx.raw('COALESCE(quantity_refunded, 0) + ?', [quantity]),
+          refunded_amount: trx.raw('COALESCE(refunded_amount, 0) + ?', [line.refundAmount]),
+          updated_at: now()
+        });
+
+        // Restore inventory if requested
+        if (line.restoreInventory) {
+          const inventory = await trx('inventory')
+            .where('branch_id', sale.branch_id)
+            .where('product_id', saleItem.product_id)
+            .where('batch_number', saleItem.batch_number)
+            .first();
+
+          if (inventory) {
+            await trx('inventory').where('id', inventory.id).update({
+              quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
+              updated_at: now()
+            });
+            const { quantity_in_stock: newQuantity } = await trx('inventory').where('id', inventory.id).first('quantity_in_stock');
+
+            await trx('stock_movements').insert({
+              id: generateId(),
+              branch_id: sale.branch_id,
+              product_id: saleItem.product_id,
+              batch_number: saleItem.batch_number,
+              movement_type: 'return',
+              quantity,
+              previous_quantity: parseFloat(newQuantity) - quantity,
+              new_quantity: newQuantity,
+              reference_type: 'return',
+              reference_id: returnRecord.id,
+              reference_number: returnNumber,
+              reason: refundReason,
+              created_by: req.user.id,
+              created_at: now()
+            });
+          }
+        }
+      }
+
+      const newRefundTotal = roundMoney(previousRefunds + totalRefund);
+      await trx('sales').where('id', sale.id).update({
+        status: fullyReturned ? 'refunded' : 'partially_refunded',
+        refund_total: newRefundTotal,
+        net_amount: roundMoney(parseFloat(sale.total_amount) - newRefundTotal),
         updated_at: now()
       });
 
-      // Restore inventory if requested
-      if (item.restore_inventory !== false) {
-        const inventory = await db('inventory')
-          .where('branch_id', sale.branch_id)
-          .where('product_id', saleItem.product_id)
-          .where('batch_number', saleItem.batch_number)
-          .first();
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: sale.branch_id,
+        entityType: 'return',
+        entityId: returnRecord.id,
+        action: 'create',
+        description: `Processed return ${returnRecord.return_number} for sale ${sale.sale_number} - refund ${totalRefund.toFixed(2)}`,
+        newValues: { return_number: returnRecord.return_number, sale_number: sale.sale_number, total_refund: totalRefund, items_count: returnLines.length },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
 
-        if (inventory) {
-          const newQuantity = parseFloat(inventory.quantity_in_stock) + quantityReturned;
-          await db('inventory').where('id', inventory.id).update({
-            quantity_in_stock: newQuantity,
-            updated_at: now()
-          });
-
-          // Record stock movement
-          await db('stock_movements').insert({
-            id: generateId(),
-            branch_id: sale.branch_id,
-            product_id: saleItem.product_id,
-            batch_number: saleItem.batch_number,
-            movement_type: 'return',
-            quantity: quantityReturned,
-            previous_quantity: inventory.quantity_in_stock,
-            new_quantity: newQuantity,
-            reference_type: 'return',
-            reference_id: returnRecord.id,
-            reference_number: returnNumber,
-            reason: refund_reason,
-            created_by: req.user.id,
-            created_at: now()
-          });
-        }
-      }
-    }
-
-    // Update sale status
-    const newRefundTotal = parseFloat(sale.refund_total || 0) + totalRefund;
-    const newNetAmount = parseFloat(sale.total_amount) - newRefundTotal;
-    let newStatus = 'partially_refunded';
-    if (newNetAmount <= 0) {
-      newStatus = 'refunded';
-    }
-
-    await db('sales').where('id', sale_id).update({
-      status: newStatus,
-      refund_total: newRefundTotal,
-      net_amount: newNetAmount,
-      updated_at: now()
+      return { ...returnRecord, items: returnItems, is_full_refund: fullyReturned };
     });
 
-    // Audit log for return/refund
-    await createAuditLog(db, {
-      organizationId: sale.organization_id,
-      userId: req.user.id,
-      branchId: sale.branch_id,
-      entityType: 'return',
-      entityId: returnRecord.id,
-      action: 'create',
-      description: `Processed return ${returnRecord.return_number} for sale ${sale.sale_number} - refund ${totalRefund.toFixed(2)}`,
-      newValues: { return_number: returnRecord.return_number, sale_number: sale.sale_number, total_refund: totalRefund, items_count: items.length },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
-    });
-
-    res.status(201).json(successResponse(returnRecord));
+    res.status(201).json(successResponse(result));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

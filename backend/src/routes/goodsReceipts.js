@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -252,213 +252,244 @@ router.get('/:id', requirePermission('goods_receipts.view'), async (req, res, ne
   }
 });
 
+// Read the received lines of a goods receipt
+function parseReceiptItems(items) {
+  return items.map(item => {
+    const quantity = parseNumber(item?.received_quantity);
+    const unitCost = parseNumber(item?.unit_cost);
+    const sellingPrice = parseNumber(item?.selling_price);
+    if (!item?.product_id || !item?.batch_number) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Each item needs a product and a batch number');
+    }
+    if (quantity === null || quantity <= 0) {
+      throw new ApiError(400, 'VALIDATION_ERROR', `Received quantity for batch ${item.batch_number} must be above zero`);
+    }
+    if (unitCost === null || unitCost < 0 || sellingPrice === null || sellingPrice < 0) {
+      throw new ApiError(400, 'VALIDATION_ERROR', `Unit cost and selling price for batch ${item.batch_number} must be zero or more`);
+    }
+    return { ...item, received_quantity: quantity, unit_cost: roundMoney(unitCost), selling_price: roundMoney(sellingPrice) };
+  });
+}
+
 // POST /api/v1/goods-receipts
 router.post('/', requirePermission('goods_receipts.manage'), async (req, res, next) => {
   try {
     const { supplier_id, branch_id, po_id, received_date, invoice_number, notes, items } = req.body;
 
-    if (!supplier_id || !items || items.length === 0) {
+    if (!supplier_id || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Supplier and at least one item are required'));
     }
 
-    const grnNumber = await generateReferenceNumber(db, 'goods_receipts', 'grn_number', 'GRN', req.organizationId);
+    const receiptItems = parseReceiptItems(items);
+    const totalCost = roundMoney(receiptItems.reduce((sum, item) => sum + item.received_quantity * item.unit_cost, 0));
 
-    let totalCost = 0;
-    items.forEach(item => {
-      totalCost += item.received_quantity * item.unit_cost;
-    });
+    const receipt = await db.transaction(async trx => {
+      const grnNumber = await generateReferenceNumber(trx, 'goods_receipts', 'grn_number', 'GRN', req.organizationId);
 
-    const receipt = {
-      id: generateId(),
-      organization_id: req.organizationId,
-      branch_id: branch_id || req.branchId,
-      grn_number: grnNumber,
-      po_id: po_id || null,
-      supplier_id,
-      status: 'draft',
-      received_date: received_date || new Date().toISOString().split('T')[0],
-      invoice_number: invoice_number || null,
-      notes: notes || null,
-      total_received_cost: totalCost,
-      received_by: req.user.id,
-      created_at: now(),
-      updated_at: now()
-    };
-
-    await db('goods_receipts').insert(receipt);
-
-    // Insert items
-    for (const item of items) {
-      await db('goods_receipt_items').insert({
+      const receipt = {
         id: generateId(),
-        grn_id: receipt.id,
-        product_id: item.product_id,
-        po_item_id: item.po_item_id || null,
-        batch_number: item.batch_number,
-        expiry_date: item.expiry_date || null,
-        received_quantity: item.received_quantity,
-        unit_cost: item.unit_cost,
-        selling_price: item.selling_price,
-        created_at: now()
-      });
-    }
+        organization_id: req.organizationId,
+        branch_id: branch_id || req.branchId,
+        grn_number: grnNumber,
+        po_id: po_id || null,
+        supplier_id,
+        status: 'draft',
+        received_date: received_date || new Date().toISOString().split('T')[0],
+        invoice_number: invoice_number || null,
+        notes: notes || null,
+        total_received_cost: totalCost,
+        received_by: req.user.id,
+        created_at: now(),
+        updated_at: now()
+      };
 
-    // Audit log for GRN creation
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: receipt.branch_id,
-      entityType: 'goods_receipt',
-      entityId: receipt.id,
-      action: 'create',
-      description: `Created goods receipt ${receipt.grn_number} for ${totalCost.toFixed(2)}`,
-      newValues: { grn_number: receipt.grn_number, supplier_id, total_received_cost: totalCost, items_count: items.length },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      await trx('goods_receipts').insert(receipt);
+
+      for (const item of receiptItems) {
+        await trx('goods_receipt_items').insert({
+          id: generateId(),
+          grn_id: receipt.id,
+          product_id: item.product_id,
+          po_item_id: item.po_item_id || null,
+          batch_number: item.batch_number,
+          expiry_date: item.expiry_date || null,
+          received_quantity: item.received_quantity,
+          unit_cost: item.unit_cost,
+          selling_price: item.selling_price,
+          created_at: now()
+        });
+      }
+
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: receipt.branch_id,
+        entityType: 'goods_receipt',
+        entityId: receipt.id,
+        action: 'create',
+        description: `Created goods receipt ${receipt.grn_number} for ${totalCost.toFixed(2)}`,
+        newValues: { grn_number: receipt.grn_number, supplier_id, total_received_cost: totalCost, items_count: receiptItems.length },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return receipt;
     });
 
     res.status(201).json(successResponse(receipt));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
 // PUT /api/v1/goods-receipts/:id/post - Post GRN and update inventory
+// One transaction. The receipt is flipped draft -> posted first, so a second
+// request (double click) finds no draft and adds nothing.
 router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    const receipt = await db('goods_receipts')
-      .where('id', id)
-      .where('organization_id', req.organizationId)
-      .first();
-
-    if (!receipt) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Goods receipt not found'));
-    }
-
-    if (receipt.status !== 'draft') {
-      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only post draft receipts'));
-    }
-
-    // Get items
-    const items = await db('goods_receipt_items').where('grn_id', id);
-
-    // Update inventory for each item
-    for (const item of items) {
-      // Check if inventory record exists
-      const existingInventory = await db('inventory')
-        .where('branch_id', receipt.branch_id)
-        .where('product_id', item.product_id)
-        .where('batch_number', item.batch_number)
+    const updated = await db.transaction(async trx => {
+      const receipt = await trx('goods_receipts')
+        .where('id', id)
+        .where('organization_id', req.organizationId)
         .first();
 
-      if (existingInventory) {
-        // Update existing inventory
-        const newQuantity = parseFloat(existingInventory.quantity_in_stock) + parseFloat(item.received_quantity);
-        await db('inventory')
-          .where('id', existingInventory.id)
-          .update({
-            quantity_in_stock: newQuantity,
+      if (!receipt) {
+        throw new ApiError(404, 'NOT_FOUND', 'Goods receipt not found');
+      }
+
+      const flipped = await trx('goods_receipts')
+        .where('id', id)
+        .where('status', 'draft')
+        .update({
+          status: 'posted',
+          posted_at: now(),
+          posted_by: req.user.id,
+          updated_at: now()
+        });
+
+      if (flipped === 0) {
+        throw new ApiError(400, 'INVALID_STATUS', 'Can only post draft receipts');
+      }
+
+      const items = await trx('goods_receipt_items').where('grn_id', id);
+      if (items.length === 0) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Goods receipt has no items');
+      }
+
+      for (const item of items) {
+        const quantity = parseNumber(item.received_quantity);
+        if (quantity === null || quantity <= 0) {
+          throw new ApiError(400, 'VALIDATION_ERROR', `Received quantity for batch ${item.batch_number} must be above zero`);
+        }
+
+        const existingInventory = await trx('inventory')
+          .where('branch_id', receipt.branch_id)
+          .where('product_id', item.product_id)
+          .where('batch_number', item.batch_number)
+          .first();
+
+        let inventoryId;
+        if (existingInventory) {
+          inventoryId = existingInventory.id;
+          await trx('inventory')
+            .where('id', inventoryId)
+            .update({
+              quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
+              cost_price: item.unit_cost,
+              selling_price: item.selling_price,
+              updated_at: now()
+            });
+        } else {
+          inventoryId = generateId();
+          await trx('inventory').insert({
+            id: inventoryId,
+            branch_id: receipt.branch_id,
+            product_id: item.product_id,
+            batch_number: item.batch_number,
+            expiry_date: item.expiry_date,
+            quantity_in_stock: quantity,
             cost_price: item.unit_cost,
             selling_price: item.selling_price,
+            supplier_id: receipt.supplier_id,
+            date_received: receipt.received_date,
+            invoice_number: receipt.invoice_number,
+            grn_id: receipt.id,
+            is_active: 1,
+            created_at: now(),
             updated_at: now()
           });
-      } else {
-        // Create new inventory record
-        await db('inventory').insert({
+        }
+        const { quantity_in_stock: newQuantity } = await trx('inventory').where('id', inventoryId).first('quantity_in_stock');
+
+        await trx('stock_movements').insert({
           id: generateId(),
           branch_id: receipt.branch_id,
           product_id: item.product_id,
           batch_number: item.batch_number,
-          expiry_date: item.expiry_date,
-          quantity_in_stock: item.received_quantity,
-          cost_price: item.unit_cost,
-          selling_price: item.selling_price,
-          supplier_id: receipt.supplier_id,
-          date_received: receipt.received_date,
-          invoice_number: receipt.invoice_number,
-          grn_id: receipt.id,
-          is_active: 1,
-          created_at: now(),
-          updated_at: now()
+          movement_type: 'in',
+          quantity,
+          previous_quantity: parseFloat(newQuantity) - quantity,
+          new_quantity: newQuantity,
+          reference_type: 'goods_receipt',
+          reference_id: receipt.id,
+          reference_number: receipt.grn_number,
+          reason: 'Goods receipt posted',
+          created_by: req.user.id,
+          created_at: now()
         });
-      }
 
-      // Record stock movement
-      await db('stock_movements').insert({
-        id: generateId(),
-        branch_id: receipt.branch_id,
-        product_id: item.product_id,
-        batch_number: item.batch_number,
-        movement_type: 'in',
-        quantity: item.received_quantity,
-        reference_type: 'goods_receipt',
-        reference_id: receipt.id,
-        reference_number: receipt.grn_number,
-        reason: 'Goods receipt posted',
-        created_by: req.user.id,
-        created_at: now()
-      });
-
-      // Update PO item if linked
-      if (item.po_item_id) {
-        const poItem = await db('purchase_order_items').where('id', item.po_item_id).first();
-        if (poItem) {
-          const newReceived = parseFloat(poItem.received_quantity) + parseFloat(item.received_quantity);
-          const newStatus = newReceived >= poItem.expected_quantity ? 'received' : 'partial';
-          await db('purchase_order_items')
-            .where('id', item.po_item_id)
-            .update({
-              received_quantity: newReceived,
-              status: newStatus
-            });
+        // Update PO item if linked
+        if (item.po_item_id) {
+          const poItem = await trx('purchase_order_items').where('id', item.po_item_id).first();
+          if (poItem) {
+            const newReceived = parseFloat(poItem.received_quantity || 0) + quantity;
+            await trx('purchase_order_items')
+              .where('id', item.po_item_id)
+              .update({
+                received_quantity: newReceived,
+                status: newReceived >= parseFloat(poItem.expected_quantity) ? 'received' : 'partial'
+              });
+          }
         }
       }
-    }
 
-    // Update PO status if linked
-    if (receipt.po_id) {
-      const poItems = await db('purchase_order_items').where('po_id', receipt.po_id);
-      const allReceived = poItems.every(item => item.status === 'received');
-      const someReceived = poItems.some(item => item.status !== 'pending');
+      // Update PO status if linked
+      if (receipt.po_id) {
+        const poItems = await trx('purchase_order_items').where('po_id', receipt.po_id);
+        const allReceived = poItems.every(item => item.status === 'received');
+        const someReceived = poItems.some(item => item.status !== 'pending');
 
-      let newStatus = 'approved';
-      if (allReceived) newStatus = 'received';
-      else if (someReceived) newStatus = 'partial';
+        let newStatus = 'approved';
+        if (allReceived) newStatus = 'received';
+        else if (someReceived) newStatus = 'partial';
 
-      await db('purchase_orders')
-        .where('id', receipt.po_id)
-        .update({ status: newStatus, updated_at: now() });
-    }
+        await trx('purchase_orders')
+          .where('id', receipt.po_id)
+          .update({ status: newStatus, updated_at: now() });
+      }
 
-    // Update GRN status
-    await db('goods_receipts').where('id', id).update({
-      status: 'posted',
-      posted_at: now(),
-      posted_by: req.user.id,
-      updated_at: now()
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: receipt.branch_id,
+        entityType: 'goods_receipt',
+        entityId: id,
+        action: 'post',
+        description: `Posted goods receipt ${receipt.grn_number} - inventory updated`,
+        oldValues: { status: 'draft' },
+        newValues: { status: 'posted', items_count: items.length },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return trx('goods_receipts').where('id', id).first();
     });
 
-    // Audit log for GRN posting
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: receipt.branch_id,
-      entityType: 'goods_receipt',
-      entityId: id,
-      action: 'post',
-      description: `Posted goods receipt ${receipt.grn_number} - inventory updated`,
-      oldValues: { status: 'draft' },
-      newValues: { status: 'posted', items_count: items.length },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
-    });
-
-    const updated = await db('goods_receipts').where('id', id).first();
     res.json(successResponse(updated));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -468,122 +499,121 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
     const { id } = req.params;
     const { supplier_invoice_number, invoice_date, due_date, notes } = req.body;
 
-    // Get the GRN
-    const receipt = await db('goods_receipts')
-      .where('id', id)
-      .where('organization_id', req.organizationId)
-      .first();
+    const result = await db.transaction(async trx => {
+      // Get the GRN
+      const receipt = await trx('goods_receipts')
+        .where('id', id)
+        .where('organization_id', req.organizationId)
+        .first();
 
-    if (!receipt) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Goods receipt not found'));
-    }
+      if (!receipt) {
+        throw new ApiError(404, 'NOT_FOUND', 'Goods receipt not found');
+      }
 
-    if (receipt.status !== 'posted') {
-      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only create invoice from posted goods receipts'));
-    }
+      if (receipt.status !== 'posted') {
+        throw new ApiError(400, 'INVALID_STATUS', 'Can only create invoice from posted goods receipts');
+      }
 
-    // Check if invoice already exists for this GRN
-    const existingInvoice = await db('supplier_invoices')
-      .where('grn_id', id)
-      .where('organization_id', req.organizationId)
-      .whereNot('status', 'cancelled')
-      .first();
+      // Check if invoice already exists for this GRN
+      const existingInvoice = await trx('supplier_invoices')
+        .where('grn_id', id)
+        .where('organization_id', req.organizationId)
+        .whereNot('status', 'cancelled')
+        .first();
 
-    if (existingInvoice) {
-      return res.status(400).json(errorResponse('DUPLICATE', 'Invoice already exists for this goods receipt', {
-        existing_invoice: existingInvoice.invoice_number
-      }));
-    }
+      if (existingInvoice) {
+        throw new ApiError(400, 'DUPLICATE', `Invoice ${existingInvoice.invoice_number} already exists for this goods receipt`);
+      }
 
-    // Get GRN items
-    const grnItems = await db('goods_receipt_items as gri')
-      .join('products as p', 'gri.product_id', 'p.id')
-      .where('gri.grn_id', id)
-      .select('gri.*', 'p.name as product_name');
+      // Get GRN items
+      const grnItems = await trx('goods_receipt_items as gri')
+        .join('products as p', 'gri.product_id', 'p.id')
+        .where('gri.grn_id', id)
+        .select('gri.*', 'p.name as product_name');
 
-    if (grnItems.length === 0) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'No items found in goods receipt'));
-    }
+      if (grnItems.length === 0) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'No items found in goods receipt');
+      }
 
-    // Calculate totals
-    const subtotal = grnItems.reduce((sum, item) => {
-      return sum + (parseFloat(item.received_quantity) * parseFloat(item.unit_cost));
-    }, 0);
+      // Calculate totals
+      const lineTotals = grnItems.map(item => roundMoney(parseFloat(item.received_quantity) * parseFloat(item.unit_cost)));
+      const subtotal = roundMoney(lineTotals.reduce((sum, lineTotal) => sum + lineTotal, 0));
 
-    // Generate invoice number
-    const invoiceNumber = await generateReferenceNumber(db, 'supplier_invoices', 'invoice_number', 'SI', req.organizationId);
+      // Generate invoice number
+      const invoiceNumber = await generateReferenceNumber(trx, 'supplier_invoices', 'invoice_number', 'SI', req.organizationId);
 
-    // Create the invoice
-    const invoice = {
-      id: generateId(),
-      organization_id: req.organizationId,
-      branch_id: receipt.branch_id,
-      invoice_number: invoiceNumber,
-      supplier_invoice_number: supplier_invoice_number || receipt.invoice_number || null,
-      supplier_id: receipt.supplier_id,
-      grn_id: id,
-      status: 'draft',
-      invoice_date: invoice_date || new Date().toISOString().split('T')[0],
-      due_date: due_date || null,
-      subtotal: subtotal,
-      tax_amount: 0,
-      discount_amount: 0,
-      total_amount: subtotal,
-      amount_paid: 0,
-      balance_due: subtotal,
-      notes: notes || `Created from GRN ${receipt.grn_number}`,
-      created_by: req.user.id,
-      created_at: now(),
-      updated_at: now()
-    };
-
-    await db('supplier_invoices').insert(invoice);
-
-    // Insert invoice items from GRN items
-    for (const item of grnItems) {
-      const lineTotal = parseFloat(item.received_quantity) * parseFloat(item.unit_cost);
-      await db('supplier_invoice_items').insert({
+      // Create the invoice
+      const invoice = {
         id: generateId(),
-        invoice_id: invoice.id,
-        product_id: item.product_id,
-        grn_item_id: item.id,
-        description: `${item.product_name} (Batch: ${item.batch_number || 'N/A'})`,
-        quantity: item.received_quantity,
-        unit_cost: item.unit_cost,
-        line_total: lineTotal,
-        created_at: now()
-      });
-    }
+        organization_id: req.organizationId,
+        branch_id: receipt.branch_id,
+        invoice_number: invoiceNumber,
+        supplier_invoice_number: supplier_invoice_number || receipt.invoice_number || null,
+        supplier_id: receipt.supplier_id,
+        grn_id: id,
+        status: 'draft',
+        invoice_date: invoice_date || new Date().toISOString().split('T')[0],
+        due_date: due_date || null,
+        subtotal: subtotal,
+        tax_amount: 0,
+        discount_amount: 0,
+        total_amount: subtotal,
+        amount_paid: 0,
+        balance_due: subtotal,
+        notes: notes || `Created from GRN ${receipt.grn_number}`,
+        created_by: req.user.id,
+        created_at: now(),
+        updated_at: now()
+      };
 
-    // Audit log for invoice creation from GRN
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: receipt.branch_id,
-      entityType: 'supplier_invoice',
-      entityId: invoice.id,
-      action: 'create',
-      description: `Created supplier invoice ${invoice.invoice_number} from GRN ${receipt.grn_number}`,
-      newValues: { invoice_number: invoice.invoice_number, grn_id: id, grn_number: receipt.grn_number, total_amount: subtotal },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      await trx('supplier_invoices').insert(invoice);
+
+      // Insert invoice items from GRN items
+      for (const [index, item] of grnItems.entries()) {
+        await trx('supplier_invoice_items').insert({
+          id: generateId(),
+          invoice_id: invoice.id,
+          product_id: item.product_id,
+          grn_item_id: item.id,
+          description: `${item.product_name} (Batch: ${item.batch_number || 'N/A'})`,
+          quantity: item.received_quantity,
+          unit_cost: item.unit_cost,
+          line_total: lineTotals[index],
+          created_at: now()
+        });
+      }
+
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: receipt.branch_id,
+        entityType: 'supplier_invoice',
+        entityId: invoice.id,
+        action: 'create',
+        description: `Created supplier invoice ${invoice.invoice_number} from GRN ${receipt.grn_number}`,
+        newValues: { invoice_number: invoice.invoice_number, grn_id: id, grn_number: receipt.grn_number, total_amount: subtotal },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      // Return the created invoice with items
+      const createdInvoice = await trx('supplier_invoices as si')
+        .join('suppliers as s', 'si.supplier_id', 's.id')
+        .where('si.id', invoice.id)
+        .select('si.*', 's.name as supplier_name')
+        .first();
+
+      const invoiceItems = await trx('supplier_invoice_items as sii')
+        .join('products as p', 'sii.product_id', 'p.id')
+        .where('sii.invoice_id', invoice.id)
+        .select('sii.*', 'p.name as product_name');
+
+      return { ...createdInvoice, items: invoiceItems };
     });
 
-    // Return the created invoice with items
-    const createdInvoice = await db('supplier_invoices as si')
-      .join('suppliers as s', 'si.supplier_id', 's.id')
-      .where('si.id', invoice.id)
-      .select('si.*', 's.name as supplier_name')
-      .first();
-
-    const invoiceItems = await db('supplier_invoice_items as sii')
-      .join('products as p', 'sii.product_id', 'p.id')
-      .where('sii.invoice_id', invoice.id)
-      .select('sii.*', 'p.name as product_name');
-
-    res.status(201).json(successResponse({ ...createdInvoice, items: invoiceItems }));
+    res.status(201).json(successResponse(result));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -602,17 +632,19 @@ router.put('/:id/cancel', requirePermission('goods_receipts.manage'), async (req
       return res.status(404).json(errorResponse('NOT_FOUND', 'Goods receipt not found'));
     }
 
-    if (receipt.status !== 'draft') {
-      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only cancel draft receipts'));
-    }
-
-    await db('goods_receipts').where('id', id).update({
+    // Only a draft can be cancelled; checked in the update itself so a
+    // receipt being posted at the same moment is never also cancelled
+    const cancelled = await db('goods_receipts').where('id', id).where('status', 'draft').update({
       status: 'cancelled',
       cancellation_reason: reason || null,
       cancelled_at: now(),
       cancelled_by: req.user.id,
       updated_at: now()
     });
+
+    if (cancelled === 0) {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only cancel draft receipts'));
+    }
 
     // Audit log for GRN cancellation
     await createAuditLog(db, {

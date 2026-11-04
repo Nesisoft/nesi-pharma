@@ -12,6 +12,7 @@ Delete items as they ship; this file replaces the old planning docs.
 | desktop | `fix/desktop-backend-port-conflict` | Dynamic loopback port, runtime API URL + client token, single instance, crash restart, clean shutdown, backend.log, navigation guard |
 | desktop | `feat/role-based-access-accountant-role` | Accountant + Inventory Manager roles, permission-aware menu and route guard, /sync lockdown, staff branch fix |
 | desktop | `chore/cleanup-docs-and-claude-md` | Dead code/assets removed, README, CLAUDE.md, this roadmap, ESLint Node globals |
+| desktop | `fix/backend-transactions-and-sale-integrity` | Transactions and guarded stock updates for sales, returns, GRN, supplier invoices/payments and stock changes; server-side sale pricing; split tenders saved; supplier payments/manual invoice totals fixed; expired batches blocked; sale idempotency key; backend API tests |
 | admin | `chore/consolidate-deployment-fixes` | Deployment fixes from `claude/admin-dashboard-pharmacy-xsfOY` |
 | admin | `fix/admin-default-secrets-and-feature-roles` | No placeholder JWT secrets in production; feature edits super-admin only |
 | admin | `chore/cleanup-docs-and-claude-md` | README rewrite, CLAUDE.md, Vite cache untracked |
@@ -20,37 +21,23 @@ Delete items as they ship; this file replaces the old planning docs.
 
 These produce wrong numbers or lost data today. Do them before new features.
 
-1. **Transactions.** Only `setup.js` and `backup.js` use `db.transaction`. `POST /sales`
-   deletes just the sale row when line N fails, leaving earlier lines' stock deducted
-   (`backend/src/routes/sales.js` ~339-444). Same pattern in returns, goods-receipt
-   posting, supplier payments, stock adjustments. Wrap each command in one transaction
-   and decrement stock with a guarded update (`where quantity >= n`).
-2. **Server-side pricing.** `POST /sales` trusts client prices, totals and quantities.
-   Recompute on the server; discount needs `pos.apply_discount`.
-3. **Split payments are never saved** (frontend sends `payment_splits`, backend reads
-   `payments`), so cash-up is wrong. Write one `sale_payments` row per tender.
-4. **Supplier payments always fail** (`supplier_id` never sent) and **manual supplier
-   invoices total 0** (subtotal never sent). Derive both on the server.
-5. **Expired stock sells first**: FEFO includes expired batches (`sales.js` ~113-141).
-   Exclude them and reject them in `POST /sales`.
-6. **Double submit**: Complete Sale and GRN posting can run twice. Disable while
-   submitting + idempotency key; GRN post must flip `draft -> posted` atomically.
-7. **Money as floats** (`toFixed` on sums, exact cash rejected for prices like 1.10 x 3).
-   Store pesewas (integers) or use one rounding helper everywhere.
-8. **Backups**: scheduled backups record "success" but write nothing; restore has no
+1. **Money as floats** (`toFixed` on sums, exact cash rejected for prices like 1.10 x 3).
+   Store pesewas (integers). Until then the backend rounds with `roundMoney()`; the
+   frontend still sums floats.
+2. **Backups**: scheduled backups record "success" but write nothing; restore has no
    confirmation and half-restores; a backup can't be restored on a new PC (setup makes
    a new organization id). Use better-sqlite3 `db.backup()` from the backend/main
    process to a chosen folder with rotation, verify each copy, take a safety copy before
    migrations and restores, and offer "Restore from backup" in the first-run wizard.
-9. **Reports**: revenue excludes partially refunded sales, refunds always 0, low-stock is
+3. **Reports**: revenue excludes partially refunded sales, refunds always 0, low-stock is
    per batch instead of per product, cash expected-balance preview and close disagree.
-10. **Document numbers** repeat after 9999 per year and can collide; add a counter table
-    and UNIQUE constraints. Turn on SQLite `foreign_keys`, `journal_mode=WAL`,
-    `busy_timeout`.
-11. **CSV product import** posts to `/products/bulk`, which doesn't exist.
-12. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
-    DB. Have the admin server return a signed licence (Ed25519/JWS) and verify it with an
-    embedded public key.
+4. **Document numbers** repeat after 9999 per year and can collide; add a counter table
+   and UNIQUE constraints. Turn on SQLite `foreign_keys`, `journal_mode=WAL`,
+   `busy_timeout`.
+5. **CSV product import** posts to `/products/bulk`, which doesn't exist.
+6. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
+   DB. Have the admin server return a signed licence (Ed25519/JWS) and verify it with an
+   embedded public key.
 
 ## 2. Counter (POS) UX
 
@@ -58,7 +45,11 @@ Now: barcode scans use a stale cart (second scan replaces the cart) - use functi
 state updates; batch modal keeps only the last selected batch; receipt printing fails in
 the packaged app (`window.open` is denied) - route through `printSilent` with the saved
 printer and 58/80 mm settings; paging: Products, Inventory, Sales and pickers silently
-stop at 50/100 rows - server-side search and paging everywhere.
+stop at 50/100 rows - server-side search and paging everywhere; disable Complete Sale
+while submitting and pass one `idempotencyKey` per checkout to `createSale` (the backend
+and `src/services/sales.js` already handle it); hide the discount input without
+`pos.apply_discount` (the backend now refuses the sale) and show the backend's
+`PRICE_CHANGED` / `PAYMENT_MISMATCH` messages.
 
 Next: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
 Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone with
@@ -101,8 +92,9 @@ supplier returns with credit notes, reorder-to-PO.
   page. Use `allSettled` and request only permitted sections.
 - Implement the missing endpoints the Users page calls: reset password, activate/
   deactivate, user stats. Make the forced first-login password change work.
-- Enforce `users.*` keys (with "only admins grant admin"), `pos.apply_discount`,
-  `prescriptions.dispense` (endpoint missing), refund/export buttons by permission.
+- Enforce `users.*` keys (with "only admins grant admin"), `prescriptions.dispense`
+  (endpoint missing), refund/export buttons by permission (`pos.apply_discount` is
+  enforced by `POST /sales`).
 - Login throttling/lockout; generate a per-install JWT secret instead of the default.
 - Make roles data-driven (roles + role_permissions tables) so owners can clone roles;
   add Branch Manager when multi-branch ships.
@@ -132,8 +124,9 @@ supplier returns with credit notes, reorder-to-PO.
   and `dataService`/`useDataAccess` caching; one layer: `api/client` -> `services/*` -> pages.
 - Select the database with `DB_CLIENT`/`DATABASE_URL`, not `NODE_ENV`; delete the unused
   MySQL knex profiles until a server edition exists.
-- Backend tests for money and stock (sales, returns, GRN, payments, cash sessions) - the
-  existing Vitest suite only tests frontend wrappers around a mocked API.
+- Backend API tests (`backend/test`, `cd backend && npm test`) cover sales, returns, GRN,
+  supplier invoices/payments and stock changes; add cash sessions and reports, and run
+  both suites in CI.
 - One shared request/response schema (zod) for frontend and backend + contract tests;
   many query parameters are silently ignored today.
 - 272 real lint problems remain (mostly unused variables); split Settings.jsx (2,476
@@ -142,7 +135,7 @@ supplier returns with credit notes, reorder-to-PO.
 ## 7. Admin platform and licensing
 
 - Commit Prisma migrations (currently gitignored; production uses `db push`).
-- Signed licence tokens (see 1.12), device fingerprint stronger than localStorage +
+- Signed licence tokens (see 1.6), device fingerprint stronger than localStorage +
   user agent, offline grace period, renewals and expiry reminders.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
@@ -173,7 +166,7 @@ and unlocked by the licence tier - not three separate products. Growth then mean
   Build a `pms-migrate` tool that runs migrations on the target, streams tables in
   foreign-key order normalising types, verifies row counts and money/stock checksums, and
   writes a manifest. The same format replaces the JSON backup.
-- Prerequisites, in order: section 1 (transactions, pesewas), `DB_CLIENT` config and a
+- Prerequisites, in order: section 1 (pesewas), `DB_CLIENT` config and a
   small SQL dialect helper (today: `strftime`, camelCase aliases, LIKE case-sensitivity,
   numeric strings), CI running the API tests on SQLite and PostgreSQL, then server/client
   modes, then outbox sync and the cloud edition.

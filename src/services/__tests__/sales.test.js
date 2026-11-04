@@ -140,7 +140,6 @@ describe('Sales Service', () => {
         payment_method: 'cash',
         is_mixed_payment: false,
         amount_tendered: 150.0,
-        change_amount: 10.0,
         items: [
           {
             product_id: 1,
@@ -151,10 +150,50 @@ describe('Sales Service', () => {
             discount_amount: 5.0,
           },
         ],
-        payment_splits: [],
+        payments: [{ method: 'cash', amount: 140.0 }],
+        idempotency_key: expect.any(String),
       });
       expect(result.id).toBe(50);
       expect(result.saleNumber).toBe('SL-100');
+    });
+
+    it('should send the caller\'s idempotency key', async () => {
+      api.sales.create.mockResolvedValue({ data: { id: 53, sale_number: 'SL-103' } });
+
+      await createSale({
+        totalAmount: 20,
+        paymentMethod: 'Cash',
+        isMixedPayment: false,
+        items: [{ id: 1, batch_number: 'B1', quantity: 1, price: 20 }],
+        idempotencyKey: 'checkout-1',
+      });
+
+      expect(api.sales.create).toHaveBeenCalledWith(
+        expect.objectContaining({ idempotency_key: 'checkout-1' })
+      );
+    });
+
+    it('should send a double-clicked checkout only once', async () => {
+      let resolveCreate;
+      api.sales.create.mockReturnValue(
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        })
+      );
+      const saleData = {
+        totalAmount: 20,
+        paymentMethod: 'Cash',
+        isMixedPayment: false,
+        items: [{ id: 1, batch_number: 'B1', quantity: 1, price: 20 }],
+      };
+
+      const first = createSale(saleData);
+      const second = createSale(saleData);
+      resolveCreate({ data: { id: 54, sale_number: 'SL-104' } });
+
+      expect(await first).toEqual({ id: 54, saleNumber: 'SL-104' });
+      expect(await second).toEqual({ id: 54, saleNumber: 'SL-104' });
+      expect(api.sales.create).toHaveBeenCalledTimes(1);
     });
 
     it('should handle mixed payment with splits', async () => {
@@ -169,8 +208,8 @@ describe('Sales Service', () => {
         changeAmount: 0,
         items: [{ id: 1, quantity: 1, price: 100.0 }],
         paymentSplits: [
-          { method: 'cash', amount: 50 },
-          { method: 'card', amount: 50 },
+          { id: 'a', method: 'cash', amount: '50' },
+          { id: 'b', method: 'card', amount: 50, reference: 'AUTH-1' },
         ],
       };
 
@@ -183,9 +222,9 @@ describe('Sales Service', () => {
       expect(api.sales.create).toHaveBeenCalledWith(
         expect.objectContaining({
           is_mixed_payment: true,
-          payment_splits: [
-            { method: 'cash', amount: 50 },
-            { method: 'card', amount: 50 },
+          payments: [
+            { method: 'cash', amount: 50, reference: null },
+            { method: 'card', amount: 50, reference: 'AUTH-1' },
           ],
         })
       );
