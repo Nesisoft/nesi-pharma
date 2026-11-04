@@ -109,11 +109,10 @@ supplier returns with credit notes, reorder-to-PO.
 
 ## 5. Native desktop polish (Electron)
 
-- **Bundled runtime**: Node 20.18.1 is end-of-life and `better-sqlite3` is compiled by the
-  build machine's Node (ABI mismatch = backend dies on every customer PC). Best fix: run
-  the backend with Electron's `utilityProcess` and rebuild it for Electron (drops the
-  70 MB `node.exe`); otherwise pin Node 22/24 in one place and smoke-test the packaged
-  backend in the build.
+- **Bundled runtime** (later): run the backend with Electron's `utilityProcess` and
+  rebuild `better-sqlite3` for Electron, dropping the ~85 MB bundled `node.exe` and the
+  "build machine Node major must match" rule. Today Node 22 LTS is pinned in
+  `scripts/download-node.js` and the packaged backend is smoke-tested in the build.
 - Code-sign the installer (SmartScreen "unknown publisher"; updater can't verify).
 - Move auto-update off the source repo's GitHub releases to a generic provider (admin
   server or object storage) with a version bump per release; update prompts must never

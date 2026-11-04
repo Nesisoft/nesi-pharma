@@ -36,8 +36,11 @@ npm run build      # production frontend build into dist/
 npm run electron:dist:win   # output in release/
 ```
 
-`electron:dist:*` installs the backend's dependencies and downloads the Node.js runtime
-that ships inside the installer (`scripts/download-node.js`). Set `VITE_LICENSE_API_URL`
+`electron:dist:*` downloads the Node.js runtime that ships inside the installer
+(`scripts/download-node.js`, checked against the nodejs.org checksums), does a clean
+install of the backend's dependencies, and after packaging starts the packaged backend
+with that runtime (`scripts/verify-package.js`). Build with Node.js 22, the same major
+version as the bundled runtime, or the build stops. Set `VITE_LICENSE_API_URL`
 to the production licence server before building. Publishing a release for auto-update:
 bump `version` in `package.json`, then build with `GH_TOKEN` set and `--publish always`.
 
