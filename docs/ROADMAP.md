@@ -43,10 +43,7 @@ These produce wrong numbers or lost data today. Do them before new features.
 ## 2. Counter (POS) UX
 
 Now: paging: Products, Inventory, Sales and pickers silently stop at 50/100 rows -
-server-side search and paging everywhere; hide the discount input without
-`pos.apply_discount` (`POST /sales` refuses the sale with 403); show the backend's error
-message (`PRICE_CHANGED`, `PAYMENT_MISMATCH`, `BATCH_EXPIRED`, `INSUFFICIENT_STOCK`)
-instead of "Failed to process payment".
+server-side search and paging everywhere.
 
 Next: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
 Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone with
