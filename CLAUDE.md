@@ -75,6 +75,20 @@ suite and `npm run build` on every pull request and push to `main`. Lint is not 
 - Branch names describe the change: `feat/...`, `fix/...`, `chore/...`, `docs/...`,
   `refactor/...`, `test/...` (not `claude/...`).
 
+## Working agreements (the owner's rules - follow them on every machine)
+
+- Every change goes through a pull request from a descriptive branch; never commit to
+  `main` directly.
+- **Ask the owner before merging any PR and before deleting any branch or worktree.**
+  Merge with merge commits (`gh pr merge --merge`) only after CI passes.
+- Stacked PRs: merge them all first, re-pointing each to `main`, and delete branches last.
+  Deleting a base branch makes GitHub close the PRs stacked on it. Only delete branches
+  already merged into `main`.
+- Commits are authored as `Anlimah <y.m.ratty7@gmail.com>`; set it with
+  `git config user.name` / `user.email` on a new PC.
+- Keep this file and `docs/ROADMAP.md` current: remove roadmap items when they ship and
+  record new gotchas here, so work can continue from any PC.
+
 ## Gotchas
 
 - The backend is always started with `NODE_ENV=development`: knexfile selects the SQLite

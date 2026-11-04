@@ -8,10 +8,43 @@ roles, audit trail and backups.
 The desktop app is an Electron shell around a React frontend and a local Express +
 SQLite backend. Licences are issued by the separate admin platform (`nesi-pharma-admin`).
 
-## Requirements
+## Setting up a development PC (Windows 10/11 x64)
 
-- Node.js 22 LTS (Vite 7 needs 20.19+ or 22.12+)
-- Windows 10/11 x64 is the main target
+1. Install the tools. Use **Node.js 22** (latest 22.x MSI from
+   <https://nodejs.org/download/release/latest-v22.x/>), not a newer major: installer builds
+   bundle Node 22 and stop if the build machine's major differs.
+
+   ```powershell
+   winget install --id Git.Git -e
+   winget install --id GitHub.cli -e
+   ```
+
+2. Sign in to GitHub and set the commit identity (open a new terminal first):
+
+   ```powershell
+   gh auth login
+   git config --global user.name "Anlimah"
+   git config --global user.email "y.m.ratty7@gmail.com"
+   ```
+
+3. Clone both repos side by side, under a short path (long Windows paths break npm):
+
+   ```powershell
+   mkdir C:\dev\nesisoft; cd C:\dev\nesisoft
+   gh repo clone Nesisoft/nesi-pharma
+   gh repo clone Nesisoft/nesi-pharma-admin
+   cd nesi-pharma
+   npm ci
+   npm run backend:install
+   npm run test:run; cd backend; npm test; cd ..
+   ```
+
+4. To build installers, turn on **Developer Mode** (Settings > System > For developers):
+   electron-builder's code-signing tools archive contains symlinks, which Windows only lets
+   normal users create in Developer Mode.
+
+The admin platform has its own setup (PostgreSQL and `server/.env`): see
+`../nesi-pharma-admin/README.md`.
 
 ## Development
 
