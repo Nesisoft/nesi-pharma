@@ -53,6 +53,37 @@ export const PERMISSIONS = {
     DELETE: 'suppliers.delete',
   },
 
+  // Purchase orders
+  PURCHASING: {
+    VIEW: 'purchasing.view',
+    MANAGE: 'purchasing.manage',
+    APPROVE: 'purchasing.approve',
+  },
+
+  // Goods receiving (posting a receipt adds stock)
+  GOODS_RECEIPTS: {
+    VIEW: 'goods_receipts.view',
+    MANAGE: 'goods_receipts.manage',
+  },
+
+  // Supplier invoices (accounts payable)
+  SUPPLIER_INVOICES: {
+    VIEW: 'supplier_invoices.view',
+    MANAGE: 'supplier_invoices.manage',
+    VOID: 'supplier_invoices.void',
+  },
+
+  // Supplier payments
+  SUPPLIER_PAYMENTS: {
+    VIEW: 'supplier_payments.view',
+    CREATE: 'supplier_payments.create',
+  },
+
+  // Cash sessions (tills). Anyone with pos.access manages their own session.
+  CASH_SESSIONS: {
+    VIEW_ALL: 'cash_sessions.view_all',
+  },
+
   // Customers
   CUSTOMERS: {
     VIEW: 'customers.view',
@@ -138,6 +169,14 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'inventory.manage_batches',
     // Suppliers
     'suppliers.view',
+    // Procurement (matches what pharmacists could already do by role)
+    'purchasing.view',
+    'purchasing.manage',
+    'goods_receipts.view',
+    'goods_receipts.manage',
+    'supplier_invoices.view',
+    'supplier_invoices.manage',
+    'supplier_payments.view',
     // Customers
     'customers.view',
     'customers.create',
@@ -170,8 +209,82 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'inventory.manage_batches',
     // Suppliers
     'suppliers.view',
+    // Procurement: receive deliveries
+    'purchasing.view',
+    'goods_receipts.view',
+    'goods_receipts.manage',
     // Reports
     'reports.view_basic',
+    // Settings
+    'settings.view',
+  ],
+
+  // Finance: books, cash-up and supplier payables. No selling, stock
+  // changes, prescriptions or user management.
+  accountant: [
+    // Dashboard
+    'dashboard.view',
+    'dashboard.view_analytics',
+    // Sales (read and export only - refunds stay with the counter)
+    'sales.view',
+    'sales.view_all',
+    'sales.export',
+    // Products and stock (read only, with cost for valuation)
+    'products.view',
+    'inventory.view',
+    'inventory.view_cost_prices',
+    // Suppliers and payables
+    'suppliers.view',
+    'purchasing.view',
+    'goods_receipts.view',
+    'supplier_invoices.view',
+    'supplier_invoices.manage',
+    'supplier_payments.view',
+    'supplier_payments.create',
+    // Customers (credit / purchase history)
+    'customers.view',
+    'customers.view_purchase_history',
+    // Cash reconciliation for every till
+    'cash_sessions.view_all',
+    // Reports
+    'reports.view_basic',
+    'reports.view_advanced',
+    'reports.view_financial',
+    'reports.export',
+    // Audit
+    'audit.view_logs',
+    // Settings
+    'settings.view',
+  ],
+
+  // Stock control, purchasing and receiving. No selling or financial reports.
+  inventory_manager: [
+    // Dashboard
+    'dashboard.view',
+    // Products
+    'products.view',
+    'products.create',
+    'products.edit',
+    'products.manage_categories',
+    // Inventory
+    'inventory.view',
+    'inventory.add_stock',
+    'inventory.adjust_stock',
+    'inventory.view_cost_prices',
+    'inventory.manage_batches',
+    // Suppliers and procurement
+    'suppliers.view',
+    'suppliers.create',
+    'suppliers.edit',
+    'purchasing.view',
+    'purchasing.manage',
+    'goods_receipts.view',
+    'goods_receipts.manage',
+    'supplier_invoices.view',
+    // Reports
+    'reports.view_basic',
+    'reports.view_advanced',
+    'reports.export',
     // Settings
     'settings.view',
   ],
@@ -194,6 +307,9 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'customers.create',
   ],
 };
+
+// Roles a user account can have
+export const VALID_ROLES = Object.keys(ROLE_DEFAULT_PERMISSIONS);
 
 /**
  * Get effective permissions for a user based on role and custom permissions
@@ -265,6 +381,7 @@ export default {
   PERMISSIONS,
   ALL_PERMISSIONS,
   ROLE_DEFAULT_PERMISSIONS,
+  VALID_ROLES,
   getEffectivePermissions,
   computePermissionsDiff,
   validatePermissions,

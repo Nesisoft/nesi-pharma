@@ -1,7 +1,8 @@
+import crypto from "crypto";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
-import { initializeDatabase } from "./config/database.js";
+import { initializeDatabase, closeConnections } from "./config/database.js";
 import { requestLogger, createLogger } from "./utils/logger.js";
 
 // Load environment variables
@@ -44,7 +45,64 @@ import feedbackRoutes from "./routes/feedback.js";
 import backupRoutes from "./routes/backup.js";
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+
+// Network binding. The desktop app passes HOST=127.0.0.1 and a free PORT
+// (PORT=0 lets the OS choose), then learns the actual port from the "ready"
+// IPC message sent in start(). Set HOST=0.0.0.0 to accept connections from
+// other computers (multi-user server mode).
+const HOST = process.env.HOST || "127.0.0.1";
+const PORT = parsePort(process.env.PORT, 3001);
+// Random id chosen by the desktop app so it can tell its own backend apart
+// from any other program listening on a port
+const INSTANCE_ID = process.env.BACKEND_INSTANCE_ID || null;
+const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function parsePort(value, fallback) {
+	const port = Number.parseInt(value, 10);
+	return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : fallback;
+}
+
+// When the API is only reachable from this computer, also require a loopback
+// Host header. This stops web pages from reaching it via DNS rebinding.
+if (LOOPBACK_HOSTNAMES.has(HOST)) {
+	app.use((req, res, next) => {
+		if (LOOPBACK_HOSTNAMES.has((req.hostname || "").toLowerCase())) {
+			return next();
+		}
+		res.status(403).json({
+			success: false,
+			error: {
+				code: "FORBIDDEN_HOST",
+				message: "This service only accepts requests from this computer",
+			},
+		});
+	});
+}
+
+// Desktop mode: Electron passes a random per-launch token that its renderer
+// sends on every request. Web pages in a browser on this PC (which could
+// otherwise call the API from a sandboxed "null" origin) don't know it.
+const CLIENT_TOKEN = process.env.BACKEND_CLIENT_TOKEN
+	? Buffer.from(process.env.BACKEND_CLIENT_TOKEN)
+	: null;
+if (CLIENT_TOKEN) {
+	app.use((req, res, next) => {
+		if (req.method === "OPTIONS" || req.path === "/api/v1/health") {
+			return next();
+		}
+		const sent = Buffer.from(String(req.headers["x-client-token"] || ""));
+		if (sent.length === CLIENT_TOKEN.length && crypto.timingSafeEqual(sent, CLIENT_TOKEN)) {
+			return next();
+		}
+		res.status(403).json({
+			success: false,
+			error: {
+				code: "FORBIDDEN_CLIENT",
+				message: "Requests must come from the Adurofie PMS app",
+			},
+		});
+	});
+}
 
 // CORS Configuration
 const allowedOrigins = [
@@ -68,6 +126,10 @@ if (process.env.CORS_ORIGINS) {
 	});
 }
 
+// Any port on this computer, e.g. when the Vite dev server falls back to
+// another port. Arbitrary websites are no longer accepted in development.
+const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
 app.use(
 	cors({
 		origin: function (origin, callback) {
@@ -77,7 +139,7 @@ app.use(
 
 			if (
 				allowedOrigins.includes(origin) ||
-				process.env.NODE_ENV === "development"
+				(process.env.NODE_ENV === "development" && LOOPBACK_ORIGIN.test(origin))
 			) {
 				callback(null, origin);
 			} else {
@@ -95,6 +157,7 @@ app.get("/api/v1/health", (req, res) => {
 	res.json({
 		success: true,
 		message: "Adurofie PMS API is running",
+		instance: INSTANCE_ID,
 		timestamp: new Date().toISOString(),
 	});
 });
@@ -159,20 +222,87 @@ app.use((req, res) => {
 	});
 });
 
+let server = null;
+let shuttingDown = false;
+
+// Message the desktop app (no-op when started standalone)
+function notifyParent(message) {
+	return new Promise((resolve) => {
+		if (!process.send || !process.connected) return resolve();
+		process.send(message, () => resolve());
+	});
+}
+
 // Initialize database and start server
 async function start() {
 	try {
 		await initializeDatabase();
 		log.info("Database initialized successfully");
-
-		app.listen(PORT, () => {
-			log.info({ port: PORT, url: `http://localhost:${PORT}` }, "Server started");
-			log.info({ apiUrl: `http://localhost:${PORT}/api/v1` }, "API available");
-		});
 	} catch (error) {
 		log.fatal({ err: error }, "Failed to start server");
+		await notifyParent({
+			type: "error",
+			code: error.code || "DATABASE_ERROR",
+			message: `Database initialization failed: ${error.message}`,
+		});
 		process.exit(1);
 	}
+
+	server = app.listen(PORT, HOST);
+
+	server.once("listening", () => {
+		const { port } = server.address();
+		log.info({ host: HOST, port, url: `http://${HOST}:${port}` }, "Server started");
+		log.info({ apiUrl: `http://${HOST}:${port}/api/v1` }, "API available");
+		notifyParent({ type: "ready", port });
+	});
+
+	server.once("error", async (error) => {
+		const message =
+			error.code === "EADDRINUSE"
+				? `Port ${PORT} on ${HOST} is already in use by another program`
+				: error.message;
+		log.fatal({ err: error, host: HOST, port: PORT }, message);
+		await notifyParent({ type: "error", code: error.code, message });
+		process.exit(1);
+	});
+}
+
+// Close the HTTP server and the database cleanly, then exit
+async function shutdown(reason) {
+	if (shuttingDown) return;
+	shuttingDown = true;
+	log.info({ reason }, "Shutting down");
+
+	// Never hang on exit, e.g. because of a slow request (and stay well inside
+	// the desktop app's 2s stop timeout)
+	setTimeout(() => process.exit(0), 1500).unref();
+
+	try {
+		if (server) {
+			await new Promise((resolve) => {
+				server.close(() => resolve());
+				server.closeAllConnections?.();
+			});
+		}
+		await closeConnections();
+	} catch (error) {
+		log.error({ err: error }, "Error during shutdown");
+	}
+	process.exit(0);
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
+// Started by the desktop app: stop when asked, and never outlive the app
+// (e.g. after a crash or force-quit) - an orphaned backend would keep the
+// port and the database file locked.
+if (process.send) {
+	process.on("message", (message) => {
+		if (message?.type === "shutdown") shutdown("requested by desktop app");
+	});
+	process.on("disconnect", () => shutdown("desktop app exited"));
 }
 
 start();

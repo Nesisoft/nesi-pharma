@@ -44,6 +44,13 @@ export function AuthProvider({ children }) {
 		}
 	};
 
+	const isAdmin = user?.role === "admin";
+
+	// True if the user has at least one of the given permissions
+	// (admins have all of them)
+	const hasPermission = (...permissions) =>
+		isAdmin || permissions.some((permission) => user?.permissions?.includes(permission));
+
 	const value = {
 		user,
 		loading,
@@ -53,7 +60,8 @@ export function AuthProvider({ children }) {
 		userId: user?.id,
 		organizationId: user?.organization_id,
 		branchId: user?.branch_id,
-		isAdmin: user?.role === "admin",
+		isAdmin,
+		hasPermission,
 	};
 
 	return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

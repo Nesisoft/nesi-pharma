@@ -8,6 +8,8 @@
 import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage, Notification, screen } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import net from 'net';
+import crypto from 'crypto';
 import { spawn, execSync } from 'child_process';
 import fs from 'fs';
 import { createMenu } from './menu.js';
@@ -25,8 +27,55 @@ let tray = null;
 
 // Environment detection
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
-const BACKEND_PORT = process.env.BACKEND_PORT || 3001;
 const FRONTEND_PORT = process.env.FRONTEND_PORT || 5173;
+
+/**
+ * Backend networking
+ *
+ * The backend is a private child process of this app:
+ * - it only listens on the loopback interface, so it is never reachable from
+ *   the network (and never triggers a Windows Firewall prompt);
+ * - the OS picks a free port at every launch (BACKEND_PORT can request a
+ *   specific one; if it is busy, the OS picks one instead);
+ * - the renderer asks for the actual URL at runtime (see preload.js), so no
+ *   port is baked into the frontend build;
+ * - a random instance id proves we are talking to the backend we spawned,
+ *   never to another program or a stale backend from an older install;
+ * - a random client token is required on every API request, so web pages
+ *   open in a browser on this PC cannot use the API.
+ */
+const BACKEND_HOST = '127.0.0.1';
+const PREFERRED_BACKEND_PORT = parsePort(process.env.BACKEND_PORT, 0);
+// Development only: use a backend you started yourself (e.g. `npm run dev`
+// in backend/) instead of spawning one, e.g. BACKEND_URL=http://127.0.0.1:3001
+const EXTERNAL_BACKEND_URL = isDev ? process.env.BACKEND_URL : undefined;
+const BACKEND_INSTANCE_ID = crypto.randomUUID();
+const BACKEND_CLIENT_TOKEN = crypto.randomBytes(32).toString('hex');
+const BACKEND_READY_TIMEOUT_MS = 60000;
+// Short, so the backend is gone before the NSIS updater force-closes the app
+const BACKEND_STOP_TIMEOUT_MS = 2000;
+// Give up (and ask the user) after this many restarts without the backend
+// staying up for BACKEND_STABLE_AFTER_MS
+const MAX_CONSECUTIVE_BACKEND_RESTARTS = 3;
+const BACKEND_STABLE_AFTER_MS = 2 * 60 * 1000;
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+// Failures that mean "this port won't work" - retry on a port the OS picks.
+// EACCES happens on Windows when Hyper-V/WSL/Docker reserve a port range.
+const PORT_ERROR_CODES = new Set(['EADDRINUSE', 'EACCES', 'BACKEND_UNREACHABLE']);
+
+let backendPort = null;
+let backendBaseUrl = null;
+let backendStopping = false;
+let backendReadyAt = 0;
+let backendRestartCount = 0;
+let backendLogStream = null;
+let backendLogFailed = false;
+let isQuitting = false;
+
+function parsePort(value, fallback) {
+  const port = Number.parseInt(value, 10);
+  return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : fallback;
+}
 
 /**
  * Get the path to the backend directory
@@ -55,189 +104,444 @@ function getDataPath() {
 }
 
 /**
- * Check if backend is responding
+ * Backend output goes to <userData>/logs/backend.log - packaged apps have no
+ * console, so this is the only way to diagnose problems on customer PCs.
  */
-async function checkBackendHealth() {
+function getLogsPath() {
+  return path.join(app.getPath('userData'), 'logs');
+}
+
+function getBackendLogFile() {
+  return path.join(getLogsPath(), 'backend.log');
+}
+
+function writeBackendLog(text) {
+  if (isDev) {
+    process.stdout.write(text);
+  }
+
+  if (backendLogFailed) {
+    return;
+  }
   try {
-    const response = await fetch(`http://localhost:${BACKEND_PORT}/api/v1/health`);
-    return response.ok;
+    if (!backendLogStream) {
+      const logFile = getBackendLogFile();
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size > MAX_LOG_BYTES) {
+        fs.renameSync(logFile, path.join(path.dirname(logFile), 'backend.old.log'));
+      }
+      backendLogStream = fs.createWriteStream(logFile, { flags: 'a' });
+      // e.g. disk full or file locked - never let logging crash the app
+      backendLogStream.on('error', (error) => {
+        console.error('Backend log disabled:', error);
+        backendLogFailed = true;
+      });
+    }
+    backendLogStream.write(text);
+  } catch (error) {
+    console.error('Could not write backend log:', error);
+    backendLogFailed = true;
+  }
+}
+
+/**
+ * Get the Node.js executable that runs the backend
+ * (bundled with the installer; system Node.js as a fallback)
+ */
+function getNodeExecutable() {
+  if (isDev) {
+    return 'node';
+  }
+
+  const bundledNode = path.join(
+    process.resourcesPath,
+    'node',
+    process.platform === 'win32' ? 'node.exe' : 'node'
+  );
+  if (fs.existsSync(bundledNode)) {
+    return bundledNode;
+  }
+
+  console.log('Bundled Node.js not found, trying system Node.js');
+  try {
+    const systemNode = execSync(process.platform === 'win32' ? 'where node' : 'which node', { encoding: 'utf8' })
+      .split('\n')[0]
+      .trim();
+    if (systemNode && fs.existsSync(systemNode)) {
+      return systemNode;
+    }
+  } catch {
+    // Not on PATH - handled below
+  }
+
+  throw new Error(
+    'Adurofie PMS requires Node.js to be installed on your system.\n\n' +
+    'Please download and install Node.js from https://nodejs.org/ and restart Adurofie PMS.'
+  );
+}
+
+/**
+ * Check whether a TCP port is free on the backend host
+ */
+function isPortAvailable(port) {
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    tester.once('error', () => resolve(false));
+    tester.once('listening', () => tester.close(() => resolve(true)));
+    tester.listen(port, BACKEND_HOST);
+  });
+}
+
+/**
+ * Check that the backend answering at baseUrl is the one we spawned
+ * (or, for an external development backend, that it answers at all)
+ */
+async function isBackendHealthy(baseUrl, expectedInstanceId) {
+  try {
+    const response = await fetch(`${baseUrl}/api/v1/health`, { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) {
+      return false;
+    }
+    if (!expectedInstanceId) {
+      return true;
+    }
+    const body = await response.json();
+    return body?.instance === expectedInstanceId;
   } catch {
     return false;
   }
 }
 
 /**
- * Wait for backend to be ready
+ * Spawn the backend and resolve with the port it is listening on.
+ *
+ * The backend reports readiness (or a startup error) over the IPC channel,
+ * so there is no polling and no guessing which program owns a port.
  */
-async function waitForBackend(maxAttempts = 30, interval = 1000) {
-  for (let i = 0; i < maxAttempts; i++) {
-    if (await checkBackendHealth()) {
-      return true;
-    }
-    await new Promise(resolve => setTimeout(resolve, interval));
-  }
-  return false;
-}
-
-/**
- * Start the Express backend server
- */
-async function startBackend() {
-  // First check if backend is already running (from previous session or external)
-  const alreadyRunning = await checkBackendHealth();
-  if (alreadyRunning) {
-    console.log('Backend already running on port ' + BACKEND_PORT + ', using existing instance');
-    return Promise.resolve();
-  }
-
+function spawnBackend(nodeExecutable, port) {
   return new Promise((resolve, reject) => {
     const backendPath = getBackendPath();
-    const dataPath = getDataPath();
-
-    console.log(`Starting backend from: ${backendPath}`);
-    console.log(`Data directory: ${dataPath}`);
-
-    // Verify backend path exists
-    if (!fs.existsSync(backendPath)) {
-      const error = new Error(`Backend directory not found: ${backendPath}`);
-      console.error(error.message);
-      dialog.showErrorBox('Backend Error', `Backend directory not found:\n${backendPath}`);
-      reject(error);
-      return;
-    }
-
-    // Check for backend entry file
     const entryFile = path.join(backendPath, 'src', 'index.js');
     if (!fs.existsSync(entryFile)) {
-      const error = new Error(`Backend entry file not found: ${entryFile}`);
-      console.error(error.message);
-      dialog.showErrorBox('Backend Error', `Backend entry file not found:\n${entryFile}`);
-      reject(error);
+      reject(new Error(`Backend entry file not found:\n${entryFile}`));
       return;
     }
 
-    // Set environment variables for the backend
+    const dataPath = getDataPath();
     // Note: Always use 'development' NODE_ENV for desktop app since it uses SQLite
     // The 'production' knex config is for MySQL server deployments
     const env = {
       ...process.env,
       NODE_ENV: 'development',
-      PORT: BACKEND_PORT,
+      HOST: BACKEND_HOST,
+      PORT: String(port),
+      BACKEND_INSTANCE_ID,
+      BACKEND_CLIENT_TOKEN,
       DB_PATH: path.join(dataPath, 'pharmacy.db'),
       DATA_DIR: dataPath,
     };
 
-    // Determine the Node executable to use
-    let nodeExecutable = 'node';
+    writeBackendLog(
+      `\n[${new Date().toISOString()}] Starting backend (${nodeExecutable}) from ${backendPath}, ` +
+      `data: ${dataPath}, requested port: ${port || 'any free port'}\n`
+    );
 
-    if (isDev) {
-      nodeExecutable = 'node';
-    } else {
-      // In production, first try bundled Node.js, then fall back to system Node.js
-      const bundledNode = path.join(
-        process.resourcesPath,
-        'node',
-        process.platform === 'win32' ? 'node.exe' : 'node'
-      );
-
-      if (fs.existsSync(bundledNode)) {
-        nodeExecutable = bundledNode;
-        console.log('Using bundled Node.js');
-      } else {
-        // Fall back to system Node.js
-        console.log('Bundled Node.js not found, trying system Node.js');
-        try {
-          if (process.platform === 'win32') {
-            nodeExecutable = execSync('where node', { encoding: 'utf8' }).split('\n')[0].trim();
-          } else {
-            nodeExecutable = execSync('which node', { encoding: 'utf8' }).trim();
-          }
-
-          if (!nodeExecutable || !fs.existsSync(nodeExecutable)) {
-            throw new Error('Node.js executable not found');
-          }
-        } catch (nodeError) {
-          const error = new Error('Node.js is required to run the backend server');
-          console.error(error.message, nodeError);
-          dialog.showErrorBox(
-            'Node.js Required',
-            'Adurofie PMS requires Node.js to be installed on your system.\n\n' +
-            'Please download and install Node.js from:\nhttps://nodejs.org/\n\n' +
-            'After installing Node.js, restart Adurofie PMS.'
-          );
-          reject(error);
-          return;
-        }
-      }
-    }
-
-    console.log(`Using Node executable: ${nodeExecutable}`);
-
-    const backendEntry = path.join('src', 'index.js');
-
+    let child;
     try {
-      backendProcess = spawn(nodeExecutable, [backendEntry], {
+      child = spawn(nodeExecutable, [path.join('src', 'index.js')], {
         cwd: backendPath,
         env,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        // 'ipc' gives us child.send()/'message' and lets the backend notice
+        // (via 'disconnect') when this app exits, even if it crashes
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        // Don't flash a console window for node.exe on Windows
+        windowsHide: true,
       });
-    } catch (spawnError) {
-      console.error('Failed to spawn backend process:', spawnError);
-      dialog.showErrorBox('Backend Error', `Failed to start backend:\n${spawnError.message}`);
-      reject(spawnError);
+    } catch (error) {
+      reject(error);
       return;
     }
 
-    let startupError = '';
+    backendProcess = child;
+    let settled = false;
+    let ready = false;
+    let recentStderr = '';
 
-    backendProcess.stdout.on('data', (data) => {
-      console.log(`Backend: ${data}`);
-    });
+    const timer = setTimeout(() => {
+      fail(new Error(`The backend did not start within ${BACKEND_READY_TIMEOUT_MS / 1000} seconds.`));
+      child.kill();
+    }, BACKEND_READY_TIMEOUT_MS);
 
-    backendProcess.stderr.on('data', (data) => {
-      const msg = data.toString();
-      console.error(`Backend Error: ${msg}`);
-      startupError += msg;
-    });
+    function succeed(actualPort) {
+      if (settled) return;
+      settled = true;
+      ready = true;
+      clearTimeout(timer);
+      resolve(actualPort);
+    }
 
-    backendProcess.on('error', (error) => {
-      console.error('Failed to start backend:', error);
-      dialog.showErrorBox('Backend Error', `Failed to start backend process:\n${error.message}`);
+    function fail(error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       reject(error);
+    }
+
+    child.stdout.on('data', (data) => writeBackendLog(data.toString()));
+    child.stderr.on('data', (data) => {
+      const text = data.toString();
+      writeBackendLog(text);
+      recentStderr = (recentStderr + text).slice(-2000);
     });
 
-    backendProcess.on('close', (code) => {
-      console.log(`Backend process exited with code ${code}`);
-      if (code !== 0 && code !== null && startupError) {
-        dialog.showErrorBox('Backend Crashed', `Backend exited with code ${code}:\n${startupError.slice(0, 500)}`);
-      }
-      backendProcess = null;
-    });
-
-    // Wait for backend to be ready via health check
-    waitForBackend(30, 1000).then((isReady) => {
-      if (isReady) {
-        console.log('Backend is ready and responding');
-        resolve();
-      } else {
-        console.warn('Backend did not respond in time');
-        if (startupError) {
-          dialog.showErrorBox('Backend Error', `Backend failed to start:\n${startupError.slice(0, 500)}`);
+    child.on('message', async (message) => {
+      if (message?.type === 'ready') {
+        if (await isBackendHealthy(`http://${BACKEND_HOST}:${message.port}`, BACKEND_INSTANCE_ID)) {
+          succeed(message.port);
+        } else {
+          // Something else answers on that port (possible on Windows when
+          // another program holds it on all interfaces)
+          const error = new Error(`The backend started on port ${message.port}, but could not be reached there.`);
+          error.code = 'BACKEND_UNREACHABLE';
+          fail(error);
+          child.kill();
         }
-        resolve(); // Continue anyway to show UI
+      } else if (message?.type === 'error') {
+        const error = new Error(message.message || 'The backend failed to start.');
+        error.code = message.code;
+        fail(error);
+      }
+    });
+
+    child.on('error', (error) => fail(error));
+
+    child.on('exit', (code, signal) => {
+      writeBackendLog(`[${new Date().toISOString()}] Backend exited (code: ${code}, signal: ${signal})\n`);
+      if (backendProcess === child) {
+        backendProcess = null;
+      }
+      if (ready) {
+        handleUnexpectedBackendExit(nodeExecutable, code);
+      } else {
+        fail(new Error(recentStderr.trim() || `The backend exited with code ${code} before it was ready.`));
       }
     });
   });
 }
 
 /**
- * Stop the backend server
+ * Start the Express backend server and remember its URL
+ */
+async function startBackend() {
+  if (EXTERNAL_BACKEND_URL) {
+    const baseUrl = EXTERNAL_BACKEND_URL.replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+    if (!(await isBackendHealthy(baseUrl))) {
+      throw new Error(`No backend is responding at ${baseUrl} (set by BACKEND_URL).`);
+    }
+    backendBaseUrl = baseUrl;
+    console.log(`Using external backend at ${backendBaseUrl}`);
+    return;
+  }
+
+  const nodeExecutable = getNodeExecutable();
+  let port = PREFERRED_BACKEND_PORT;
+  if (port !== 0 && !(await isPortAvailable(port))) {
+    writeBackendLog(`Port ${port} is used by another program - using a free port instead\n`);
+    port = 0;
+  }
+
+  try {
+    backendPort = await spawnBackend(nodeExecutable, port);
+  } catch (error) {
+    if (!PORT_ERROR_CODES.has(error.code) || port === 0) {
+      throw error;
+    }
+    // e.g. another program grabbed the port between our check and the bind
+    writeBackendLog(`Port ${port} did not work (${error.code}) - retrying on a free port\n`);
+    backendPort = await spawnBackend(nodeExecutable, 0);
+  }
+
+  backendBaseUrl = `http://${BACKEND_HOST}:${backendPort}`;
+  backendReadyAt = Date.now();
+  console.log(`Backend ready at ${backendBaseUrl}`);
+}
+
+/**
+ * Restart the backend if it dies while the app is running
+ */
+async function handleUnexpectedBackendExit(nodeExecutable, code) {
+  if (isQuitting || backendStopping) {
+    return;
+  }
+
+  // A backend that ran for a while before dying gets a fresh set of retries
+  if (Date.now() - backendReadyAt > BACKEND_STABLE_AFTER_MS) {
+    backendRestartCount = 0;
+  }
+  sendToRenderer('backend:status', { state: 'restarting' });
+
+  for (;;) {
+    if (backendRestartCount >= MAX_CONSECUTIVE_BACKEND_RESTARTS) {
+      sendToRenderer('backend:status', { state: 'failed' });
+      const choice = await showBackendErrorDialog(
+        new Error(`The backend keeps stopping unexpectedly (last exit code: ${code}).`),
+        mainWindow
+      );
+      if (choice !== 'retry') {
+        app.quit();
+        return;
+      }
+      backendRestartCount = 0;
+      sendToRenderer('backend:status', { state: 'restarting' });
+    }
+
+    // Back off 1s, 2s, 4s... so a crash loop doesn't spin the CPU
+    backendRestartCount += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (backendRestartCount - 1)));
+    if (isQuitting) {
+      return;
+    }
+
+    try {
+      // Reuse the same port so the URL the renderer already has stays valid
+      let port;
+      try {
+        port = await spawnBackend(nodeExecutable, backendPort);
+      } catch (error) {
+        if (!PORT_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
+        port = await spawnBackend(nodeExecutable, 0);
+      }
+
+      const portChanged = port !== backendPort;
+      backendPort = port;
+      backendBaseUrl = `http://${BACKEND_HOST}:${backendPort}`;
+      backendReadyAt = Date.now();
+      sendToRenderer('backend:status', { state: 'ready' });
+      if (portChanged && mainWindow && !mainWindow.isDestroyed()) {
+        // The preload reads the backend URL when the page loads
+        mainWindow.webContents.reload();
+      }
+      return;
+    } catch (error) {
+      writeBackendLog(`Backend restart failed: ${error.message}\n`);
+    }
+  }
+}
+
+/**
+ * Stop the backend server gracefully (it closes the database cleanly),
+ * killing it if it does not exit in time
  */
 function stopBackend() {
-  if (backendProcess) {
-    console.log('Stopping backend server...');
-    backendProcess.kill('SIGTERM');
-    backendProcess = null;
+  const child = backendProcess;
+  if (!child) {
+    return Promise.resolve();
+  }
+
+  console.log('Stopping backend server...');
+  backendStopping = true;
+
+  return new Promise((resolve) => {
+    const forceTimer = setTimeout(() => {
+      console.warn('Backend did not stop in time, killing it');
+      child.kill('SIGKILL');
+      setTimeout(resolve, 1000);
+    }, BACKEND_STOP_TIMEOUT_MS);
+
+    child.once('exit', () => {
+      clearTimeout(forceTimer);
+      resolve();
+    });
+
+    try {
+      if (child.connected) {
+        child.send({ type: 'shutdown' });
+      } else {
+        child.kill();
+      }
+    } catch {
+      child.kill();
+    }
+  }).finally(() => {
+    backendStopping = false;
+  });
+}
+
+/**
+ * Explain a backend failure and let the user retry, open the logs or quit.
+ * Resolves with 'retry' or 'quit'.
+ */
+async function showBackendErrorDialog(error, parentWindow) {
+  const options = {
+    type: 'error',
+    title: 'Adurofie PMS',
+    message: 'Adurofie PMS could not start its data service.',
+    detail: `${error.message}\n\nLog file: ${getBackendLogFile()}`,
+    buttons: ['Retry', 'Open Logs Folder', 'Quit'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  };
+
+  for (;;) {
+    const parent = parentWindow && !parentWindow.isDestroyed() ? parentWindow : null;
+    const { response } = parent
+      ? await dialog.showMessageBox(parent, options)
+      : await dialog.showMessageBox(options);
+
+    if (response === 1) {
+      fs.mkdirSync(getLogsPath(), { recursive: true });
+      await shell.openPath(getLogsPath());
+      continue;
+    }
+    return response === 0 ? 'retry' : 'quit';
+  }
+}
+
+/**
+ * Start the backend, asking the user what to do if it fails.
+ * Resolves with true once the backend is ready, false if the user quits.
+ */
+async function startBackendWithRetry() {
+  for (;;) {
+    try {
+      sendSplashStatus('Starting backend server...');
+      await startBackend();
+      return true;
+    } catch (error) {
+      console.error('Failed to start backend:', error);
+      writeBackendLog(`Backend failed to start: ${error.message}\n`);
+      sendSplashStatus('Backend startup failed');
+      // The splash window is "always on top", so attach the dialog to it
+      if ((await showBackendErrorDialog(error, splashWindow)) !== 'retry') {
+        return false;
+      }
+    }
+  }
+}
+
+/**
+ * Open web/mail links in the user's browser or mail app. Anything else
+ * (file:, custom protocols) is ignored - shell.openExternal would run it.
+ */
+function openExternalSafely(url) {
+  try {
+    if (['https:', 'http:', 'mailto:', 'tel:'].includes(new URL(url).protocol)) {
+      shell.openExternal(url);
+    }
+  } catch {
+    // Not a valid URL
+  }
+}
+
+/**
+ * Send an event to the renderer if the main window is alive
+ */
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
   }
 }
 
@@ -357,8 +661,23 @@ function createWindow() {
 
   // Handle external links
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openExternalSafely(url);
     return { action: 'deny' };
+  });
+
+  // Never let the window leave the app: a plain <a href="/page"> or a file
+  // dropped on the window would otherwise replace it with a blank page.
+  // Web links open in the system browser instead.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const current = mainWindow.webContents.getURL();
+    const target = new URL(url);
+    const isSamePage = target.origin === new URL(current).origin &&
+      target.pathname === new URL(current).pathname;
+    if (isSamePage) {
+      return; // hash-route changes and reloads
+    }
+    event.preventDefault();
+    openExternalSafely(url);
   });
 
   // Handle window close
@@ -371,6 +690,25 @@ function createWindow() {
  * IPC Handlers
  */
 function setupIpcHandlers() {
+  // Backend API URL and client token - read synchronously by the preload
+  // script before the page's own scripts run (the port is only known at runtime)
+  ipcMain.on('backend:getConnection', (event) => {
+    event.returnValue = {
+      apiUrl: backendBaseUrl ? `${backendBaseUrl}/api/v1` : null,
+      clientToken: EXTERNAL_BACKEND_URL ? null : BACKEND_CLIENT_TOKEN,
+    };
+  });
+
+  // Backend connection details (for diagnostics / support screens)
+  ipcMain.handle('backend:info', () => {
+    return {
+      apiUrl: backendBaseUrl ? `${backendBaseUrl}/api/v1` : null,
+      port: backendPort,
+      external: Boolean(EXTERNAL_BACKEND_URL),
+      logFile: getBackendLogFile(),
+    };
+  });
+
   // Get app version
   ipcMain.handle('app:version', () => {
     return app.getVersion();
@@ -634,9 +972,20 @@ function createTray() {
 }
 
 /**
+ * Bring the existing main window to the front
+ */
+function focusMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
+/**
  * App lifecycle events
  */
-app.whenReady().then(async () => {
+async function bootstrap() {
   console.log('Adurofie PMS Desktop starting...');
 
   // Setup IPC handlers
@@ -645,17 +994,13 @@ app.whenReady().then(async () => {
   // Show splash screen while loading
   createSplashWindow();
 
-  try {
-    // Start the backend server
-    sendSplashStatus('Starting backend server...');
-    await startBackend();
-    sendSplashStatus('Backend server ready');
-    console.log('Backend server started');
-  } catch (error) {
-    console.error('Failed to start backend:', error);
-    sendSplashStatus('Backend startup failed, continuing...');
-    // Continue anyway - user might want to configure settings
+  // Start the backend server (asks the user to retry or quit on failure)
+  const backendReady = await startBackendWithRetry();
+  if (!backendReady) {
+    app.quit();
+    return;
   }
+  sendSplashStatus('Backend server ready');
 
   // Create the main window
   sendSplashStatus('Loading application...');
@@ -682,19 +1027,33 @@ app.whenReady().then(async () => {
       createWindow();
     }
   });
-});
+}
+
+// Only one copy of the app may run: a second copy would start a second
+// backend against the same database. Launching again just focuses the window.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', focusMainWindow);
+  app.whenReady().then(bootstrap);
+}
 
 // Quit when all windows are closed (except on macOS)
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
-    stopBackend();
     app.quit();
   }
 });
 
-// Cleanup before quit
-app.on('before-quit', () => {
-  stopBackend();
+// Stop the backend before quitting so the database is closed cleanly and
+// node.exe is not left running (an orphaned backend would also block
+// installing updates). Quitting resumes once it has exited.
+app.on('before-quit', (event) => {
+  isQuitting = true;
+  if (backendProcess) {
+    event.preventDefault();
+    stopBackend().finally(() => app.quit());
+  }
 });
 
 // Handle uncaught exceptions

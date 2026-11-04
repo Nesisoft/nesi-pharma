@@ -24,7 +24,8 @@ const transport = isDevelopment
   ? {
       target: 'pino-pretty',
       options: {
-        colorize: true,
+        // No ANSI colour codes when output is piped (the desktop app writes it to backend.log)
+        colorize: Boolean(process.stdout.isTTY),
         translateTime: 'SYS:standard',
         ignore: 'pid,hostname,service,version',
       },

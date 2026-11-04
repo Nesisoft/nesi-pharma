@@ -16,6 +16,8 @@ export const USER_ROLES = {
 	PHARMACIST: "pharmacist",
 	TECHNICIAN: "technician",
 	CASHIER: "cashier",
+	ACCOUNTANT: "accountant",
+	INVENTORY_MANAGER: "inventory_manager",
 };
 
 export const ROLE_LABELS = {
@@ -23,13 +25,17 @@ export const ROLE_LABELS = {
 	pharmacist: "Pharmacist",
 	technician: "Technician",
 	cashier: "Cashier",
+	accountant: "Accountant",
+	inventory_manager: "Inventory / Store Manager",
 };
 
 export const ROLE_DESCRIPTIONS = {
 	admin: "Full access to all features",
-	pharmacist: "Sales, inventory, reports, prescriptions, customers",
-	technician: "Inventory management only",
-	cashier: "Point of Sale only",
+	pharmacist: "Sales, inventory, purchasing, reports, prescriptions, customers",
+	technician: "Stock management and receiving deliveries",
+	cashier: "Point of Sale and their own sales and till only",
+	accountant: "Financial reports, all sales, cash reconciliation, supplier invoices and payments (no selling or stock changes)",
+	inventory_manager: "Products, stock, suppliers, purchase orders and goods receiving (no selling or financial reports)",
 };
 
 /**

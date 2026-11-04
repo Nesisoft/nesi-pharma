@@ -1,5 +1,5 @@
 import React from 'react';
-import { createHashRouter, Navigate } from 'react-router-dom';
+import { createHashRouter, Navigate, useLocation } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { MainLayout } from './components/layout';
 import { Dashboard } from './pages/Dashboard';
@@ -26,11 +26,15 @@ import { PurchaseOrders } from './pages/PurchaseOrders';
 import { GoodsReceiving } from './pages/GoodsReceiving';
 import { SupplierInvoices } from './pages/SupplierInvoices';
 import { useAuth } from './hooks/useAuth';
+import { getRoutePermissions } from './config/routeAccess';
+import { AccessDenied } from './components/AccessDenied';
 import appIcon from '/icon.png';
 
-// Protected Route wrapper - validates auth state, not just token presence
+// Protected Route wrapper - validates auth state, not just token presence,
+// and the permissions the current page needs (see config/routeAccess.js)
 const ProtectedRoute = ({ children }) => {
-  const { user, loading } = useAuth();
+  const { user, loading, hasPermission } = useAuth();
+  const location = useLocation();
 
   // While auth is being verified, show a loading indicator
   if (loading) {
@@ -52,6 +56,11 @@ const ProtectedRoute = ({ children }) => {
   // No valid user (token missing, expired, or invalid) - redirect to login
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  const required = getRoutePermissions(location.pathname);
+  if (required && !hasPermission(...required)) {
+    return <MainLayout><AccessDenied /></MainLayout>;
   }
 
   return <MainLayout>{children}</MainLayout>;

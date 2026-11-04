@@ -2,7 +2,7 @@ import express from "express";
 import db from "../config/database.js";
 import { authenticate } from "../middleware/auth.js";
 import { tenantIsolation } from "../middleware/tenant.js";
-import { requirePermission, loadPermissions } from "../middleware/permissions.js";
+import { requirePermission, loadPermissions, hasPermission } from "../middleware/permissions.js";
 import {
 	generateId,
 	now,
@@ -44,7 +44,12 @@ router.get("/", requirePermission("sales.view", "sales.view_all"), async (req, r
 
 		if (status) query = query.where("s.status", status);
 		if (customer_id) query = query.where("s.customer_id", customer_id);
-		if (created_by) query = query.where("s.created_by", created_by);
+		// Without sales.view_all (e.g. cashiers) users only see their own sales
+		if (!hasPermission(req, "sales.view_all")) {
+			query = query.where("s.created_by", req.user.id);
+		} else if (created_by) {
+			query = query.where("s.created_by", created_by);
+		}
 		if (date_from) query = query.where("s.sale_date", ">=", date_from);
 		if (date_to) query = query.where("s.sale_date", "<=", date_to);
 

@@ -1,6 +1,7 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
 
@@ -49,7 +50,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/product-categories
-router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/', requirePermission('products.manage_categories'), async (req, res, next) => {
   try {
     const { name, description } = req.body;
 
@@ -76,7 +77,7 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
 });
 
 // PUT /api/v1/product-categories/:id
-router.put('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.put('/:id', requirePermission('products.manage_categories'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { name, description, is_active } = req.body;
@@ -106,7 +107,7 @@ router.put('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) =>
 });
 
 // DELETE /api/v1/product-categories/:id (soft delete)
-router.delete('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.delete('/:id', requirePermission('products.manage_categories'), async (req, res, next) => {
   try {
     const { id } = req.params;
 

@@ -12,6 +12,15 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+// Sync is raw table access (used only by the one-off IndexedDB migration);
+// letting other roles use it would bypass every permission check
+router.use(requireRole('admin'));
+
+// Tables that must only change through their own routes (validation, audit log)
+const PROTECTED_TABLES = new Set([
+  'users', 'sessions', 'user_permissions', 'licenses', 'system_settings',
+  'audit_logs', 'organizations', 'branches', 'knex_migrations', 'knex_migrations_lock'
+]);
 
 // GET /api/v1/sync/changes - Get changes since timestamp (for polling)
 router.get('/changes', async (req, res, next) => {
@@ -66,9 +75,9 @@ router.get('/changes-v2', async (req, res, next) => {
     const { since_version, tables: requestedTables, client_id } = req.query;
     const sinceVersion = parseInt(since_version) || 0;
 
-    // Get changes using sync manager
+    // Get changes using sync manager (only for tables the sync layer knows)
     const tablesToSync = requestedTables
-      ? requestedTables.split(',')
+      ? requestedTables.split(',').filter((table) => syncManager.SYNC_TABLES.includes(table))
       : syncManager.SYNC_TABLES;
 
     const result = await syncManager.getChangesSince(
@@ -287,6 +296,10 @@ router.post('/verify-migration', requireRole('admin'), async (req, res, next) =>
 router.post('/push', async (req, res, next) => {
   try {
     const { entity_type, entity_id, operation, data, client_timestamp } = req.body;
+
+    if (typeof entity_type !== 'string' || !/^[a-z_]+$/.test(entity_type) || PROTECTED_TABLES.has(entity_type)) {
+      return res.status(403).json(errorResponse('FORBIDDEN', `Cannot sync ${entity_type}`));
+    }
 
     // Check for conflicts
     const existing = await db(entity_type).where('id', entity_id).first();

@@ -5,7 +5,12 @@
  * IndexedDB is used as a cache layer for offline support.
  */
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3001/api/v1";
+// In the desktop app the backend port is picked at startup, and the preload
+// script hands us the resulting URL. VITE_API_URL covers browser development.
+const API_URL =
+	(typeof window !== "undefined" && window.electronAPI?.apiUrl) ||
+	import.meta.env.VITE_API_URL ||
+	"http://127.0.0.1:3001/api/v1";
 
 /**
  * Make an API request with authentication
@@ -20,6 +25,11 @@ async function request(endpoint, options = {}) {
 
 	if (token) {
 		headers.Authorization = `Bearer ${token}`;
+	}
+
+	// Desktop app: per-launch secret proving the request comes from this app
+	if (typeof window !== "undefined" && window.electronAPI?.apiClientToken) {
+		headers["X-Client-Token"] = window.electronAPI.apiClientToken;
 	}
 
 	const config = {

@@ -40,6 +40,7 @@ describe('Auth Service', () => {
         data: {
           token: 'test-token-123',
           user: mockUser,
+          permissions: ['pos.access', 'sales.view'],
           organization: { id: 1, name: 'Test Org' },
           branch: { id: 1, name: 'Main Branch' },
         },
@@ -51,7 +52,8 @@ describe('Auth Service', () => {
 
       expect(api.auth.login).toHaveBeenCalledWith('testuser', 'password123');
       expect(localStorage.setItem).toHaveBeenCalledWith('auth_token', 'test-token-123');
-      expect(result.user).toEqual(mockUser);
+      // Effective permissions from the API are attached to the user
+      expect(result.user).toEqual({ ...mockUser, permissions: ['pos.access', 'sales.view'] });
       expect(result.token).toBe('test-token-123');
       expect(result.passwordResetRequired).toBe(false);
     });
@@ -132,11 +134,11 @@ describe('Auth Service', () => {
     it('should return user data when authenticated', async () => {
       const mockUser = createMockUser();
       localStorage.getItem.mockReturnValue('valid-token');
-      api.auth.me.mockResolvedValue({ data: { user: mockUser } });
+      api.auth.me.mockResolvedValue({ data: { user: mockUser, permissions: ['dashboard.view'] } });
 
       const result = await getCurrentUser();
 
-      expect(result).toEqual(mockUser);
+      expect(result).toEqual({ ...mockUser, permissions: ['dashboard.view'] });
     });
 
     it('should clear token and return null on 401 error', async () => {
