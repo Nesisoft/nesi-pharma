@@ -1,6 +1,7 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/supplier-invoices
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('supplier_invoices.view'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { status, supplier_id, branch_id } = req.query;
@@ -34,7 +35,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/supplier-invoices/statistics - Get invoicing statistics
-router.get('/statistics', async (req, res, next) => {
+router.get('/statistics', requirePermission('supplier_invoices.view'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
 
@@ -111,7 +112,7 @@ router.get('/statistics', async (req, res, next) => {
 });
 
 // GET /api/v1/supplier-invoices/next-number - Get next invoice number
-router.get('/next-number', async (req, res, next) => {
+router.get('/next-number', requirePermission('supplier_invoices.manage'), async (req, res, next) => {
   try {
     const invoiceNumber = await generateReferenceNumber(db, 'supplier_invoices', 'invoice_number', 'SI', req.organizationId);
     res.json(successResponse({ invoice_number: invoiceNumber }));
@@ -121,7 +122,7 @@ router.get('/next-number', async (req, res, next) => {
 });
 
 // GET /api/v1/supplier-invoices/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('supplier_invoices.view'), async (req, res, next) => {
   try {
     const invoice = await db('supplier_invoices as si')
       .join('suppliers as s', 'si.supplier_id', 's.id')
@@ -152,7 +153,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/supplier-invoices
-router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/', requirePermission('supplier_invoices.manage'), async (req, res, next) => {
   try {
     const { supplier_id, branch_id, grn_id, supplier_invoice_number, invoice_date, due_date, subtotal, tax_amount, discount_amount, notes, items } = req.body;
 
@@ -225,7 +226,7 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
 });
 
 // POST /api/v1/supplier-invoices/:id/post
-router.post('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/:id/post', requirePermission('supplier_invoices.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -289,7 +290,7 @@ router.post('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, ne
 });
 
 // POST /api/v1/supplier-invoices/:id/cancel
-router.post('/:id/cancel', requireRole('admin'), async (req, res, next) => {
+router.post('/:id/cancel', requirePermission('supplier_invoices.void'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -341,7 +342,7 @@ router.post('/:id/cancel', requireRole('admin'), async (req, res, next) => {
 });
 
 // PUT /api/v1/supplier-invoices/:id/void - Void a paid or posted invoice
-router.put('/:id/void', requireRole('admin'), async (req, res, next) => {
+router.put('/:id/void', requirePermission('supplier_invoices.void'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;

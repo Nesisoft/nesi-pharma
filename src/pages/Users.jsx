@@ -300,7 +300,8 @@ export const Users = () => {
       case USER_ROLES.CASHIER:
         return 'success';
       default:
-        return 'default';
+        // accountant, inventory manager ('default' is not a Badge variant)
+        return 'gray';
     }
   };
 

@@ -7,19 +7,27 @@ import { generateId, now, successResponse, errorResponse, parsePagination, pagin
 import {
   ROLE_DEFAULT_PERMISSIONS,
   ALL_PERMISSIONS,
+  VALID_ROLES,
   getEffectivePermissions,
   computePermissionsDiff,
   validatePermissions
 } from '../constants/permissions.js';
-import { clearPermissionCache } from '../middleware/permissions.js';
+import { clearPermissionCache, loadPermissions, hasPermission } from '../middleware/permissions.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+router.use(loadPermissions);
+
+// Staff records are visible to users.view; everyone may read their own
+const canViewUser = (req, userId) => hasPermission(req, 'users.view') || req.user.id === userId;
 
 // GET /api/v1/users
 router.get('/', async (req, res, next) => {
+  if (!hasPermission(req, 'users.view')) {
+    return res.status(403).json(errorResponse('FORBIDDEN', 'Insufficient permissions. Required: users.view'));
+  }
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { role, is_active, branch_id } = req.query;
@@ -43,6 +51,9 @@ router.get('/', async (req, res, next) => {
 
 // GET /api/v1/users/:id
 router.get('/:id', async (req, res, next) => {
+  if (!canViewUser(req, req.params.id)) {
+    return res.status(403).json(errorResponse('FORBIDDEN', 'Insufficient permissions. Required: users.view'));
+  }
   try {
     const user = await db('users')
       .where('id', req.params.id)
@@ -69,7 +80,7 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Username and password are required'));
     }
 
-    if (!['admin', 'pharmacist', 'technician', 'cashier'].includes(role)) {
+    if (!VALID_ROLES.includes(role)) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid role'));
     }
 
@@ -93,10 +104,22 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
 
     const password_hash = await bcrypt.hash(password, 10);
 
+    // Staff without a branch can't sell or open a till, so default to the
+    // main branch when none is chosen
+    let assignedBranchId = branch_id || null;
+    if (!assignedBranchId) {
+      const mainBranch = await db('branches')
+        .where('organization_id', req.organizationId)
+        .orderBy('is_main', 'desc')
+        .orderBy('created_at', 'asc')
+        .first();
+      assignedBranchId = mainBranch?.id || null;
+    }
+
     const user = {
       id: generateId(),
       organization_id: req.organizationId,
-      branch_id: branch_id || null,
+      branch_id: assignedBranchId,
       username: username.toLowerCase(),
       email: email?.toLowerCase() || null,
       password_hash,
@@ -174,6 +197,18 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
       return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
     }
 
+    if (role !== undefined && !VALID_ROLES.includes(role)) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid role'));
+    }
+
+    // The owner account created during setup must stay an active admin, so
+    // the pharmacy can never be locked out of its own system
+    const changesAccess = (role !== undefined && role !== existing.role) ||
+      (is_active !== undefined && !is_active);
+    if (changesAccess && (existing.is_deletable === 0 || existing.is_deletable === false)) {
+      return res.status(403).json(errorResponse('FORBIDDEN', 'The owner account cannot be demoted or deactivated'));
+    }
+
     const updates = { updated_at: now() };
     if (email !== undefined) updates.email = email?.toLowerCase() || null;
     if (full_name !== undefined) updates.full_name = full_name;
@@ -188,6 +223,9 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
     }
 
     await db('users').where('id', id).update(updates);
+    if (changesAccess) {
+      clearPermissionCache(id);
+    }
 
     const user = await db('users')
       .where('id', id)
@@ -271,6 +309,9 @@ router.delete('/:id', requireRole('admin'), async (req, res, next) => {
 
 // GET /api/v1/users/:id/permissions - Get user's effective permissions
 router.get('/:id/permissions', async (req, res, next) => {
+  if (!canViewUser(req, req.params.id)) {
+    return res.status(403).json(errorResponse('FORBIDDEN', 'Insufficient permissions. Required: users.view'));
+  }
   try {
     const { id } = req.params;
 

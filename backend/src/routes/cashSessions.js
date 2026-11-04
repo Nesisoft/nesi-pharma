@@ -2,7 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { requirePermission } from '../middleware/permissions.js';
+import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -11,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/cash-sessions
-router.get('/', requirePermission('reports.view_financial', 'pos.access'), async (req, res, next) => {
+router.get('/', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { branch_id, user_id, status } = req.query;
@@ -26,7 +26,12 @@ router.get('/', requirePermission('reports.view_financial', 'pos.access'), async
       query = query.where('cs.branch_id', req.branchId);
     }
 
-    if (user_id) query = query.where('cs.user_id', user_id);
+    // Without cash_sessions.view_all (e.g. cashiers) users only see their own tills
+    if (!hasPermission(req, 'cash_sessions.view_all')) {
+      query = query.where('cs.user_id', req.user.id);
+    } else if (user_id) {
+      query = query.where('cs.user_id', user_id);
+    }
     if (status) query = query.where('cs.status', status);
 
     const total = await query.clone().count('* as count').first();
@@ -131,7 +136,7 @@ router.get('/calculate-expected', requirePermission('pos.access'), async (req, r
 });
 
 // GET /api/v1/cash-sessions/stats - Get reconciliation statistics
-router.get('/stats', requirePermission('reports.view_financial'), async (req, res, next) => {
+router.get('/stats', requirePermission('cash_sessions.view_all'), async (req, res, next) => {
   try {
     const { branch_id, period = 'month' } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -192,7 +197,7 @@ router.get('/stats', requirePermission('reports.view_financial'), async (req, re
 });
 
 // GET /api/v1/cash-sessions/:id
-router.get('/:id', requirePermission('reports.view_financial', 'pos.access'), async (req, res, next) => {
+router.get('/:id', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
     const session = await db('cash_sessions as cs')
       .join('users as u', 'cs.user_id', 'u.id')

@@ -25,11 +25,18 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useFeature } from '@/hooks/useFeature';
 import { useAuth } from '@/hooks/useAuth';
 import { FEATURES } from '@/config/features';
+import { getRoutePermissions } from '@/config/routeAccess';
 
 export const Sidebar = ({ isOpen }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { isAdmin } = useAuth();
+  const { hasPermission } = useAuth();
+
+  // Only show pages the user's role (and permission overrides) allow
+  const canOpen = (path) => {
+    const required = getRoutePermissions(path);
+    return !required || hasPermission(...required);
+  };
   const { isEnabled: hasCustomers } = useFeature(FEATURES.MODULES.CUSTOMERS);
   const { isEnabled: hasPrescriptions } = useFeature(FEATURES.MODULES.PRESCRIPTIONS);
   const { isEnabled: hasSuppliers } = useFeature(FEATURES.MODULES.SUPPLIERS);
@@ -63,8 +70,8 @@ export const Sidebar = ({ isOpen }) => {
   ];
 
   const otherItems = [
-    { id: 'users', label: 'Users', icon: UsersRound, path: '/users', adminOnly: true },
-    { id: 'audit', label: 'Audit Trail', icon: ClipboardList, path: '/audit-trail', adminOnly: true },
+    { id: 'users', label: 'Users', icon: UsersRound, path: '/users' },
+    { id: 'audit', label: 'Audit Trail', icon: ClipboardList, path: '/audit-trail' },
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
     { id: 'support', label: 'Support', icon: HelpCircle, path: '/support' },
   ];
@@ -74,8 +81,11 @@ export const Sidebar = ({ isOpen }) => {
     return location.pathname.startsWith(path);
   };
 
+  // Licensed (feature) and allowed for this user's role
+  const isVisible = (item) => (item.alwaysShow || item.feature) && canOpen(item.path);
+
   const renderMenuItems = (items) => {
-    return items.filter(item => item.alwaysShow || item.feature).map((item) => {
+    return items.filter(isVisible).map((item) => {
       const Icon = item.icon;
       return (
         <button
@@ -94,7 +104,7 @@ export const Sidebar = ({ isOpen }) => {
     });
   };
 
-  const visibleProcurementItems = procurementItems.filter(item => item.alwaysShow || item.feature);
+  const visibleProcurementItems = procurementItems.filter(isVisible);
 
   return (
     <div className={`bg-slate-900 text-white h-screen fixed left-0 top-0 transition-all duration-300 ${isOpen ? 'w-64' : 'w-20'} z-40 flex flex-col`}>
@@ -130,7 +140,7 @@ export const Sidebar = ({ isOpen }) => {
             {isOpen ? 'Others' : '•••'}
           </p>
           {otherItems
-            .filter(item => !item.adminOnly || isAdmin)
+            .filter(item => canOpen(item.path))
             .map((item) => {
               const Icon = item.icon;
               return (

@@ -1,6 +1,7 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/goods-receipts
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { status, supplier_id, branch_id, po_id } = req.query;
@@ -51,7 +52,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/goods-receipts/statistics - Get GRN statistics
-router.get('/statistics', async (req, res, next) => {
+router.get('/statistics', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
 
@@ -106,7 +107,7 @@ router.get('/statistics', async (req, res, next) => {
 });
 
 // GET /api/v1/goods-receipts/next-number - Get next GRN number
-router.get('/next-number', async (req, res, next) => {
+router.get('/next-number', requirePermission('goods_receipts.manage'), async (req, res, next) => {
   try {
     const grnNumber = await generateReferenceNumber(db, 'goods_receipts', 'grn_number', 'GRN', req.organizationId);
     res.json(successResponse({ grn_number: grnNumber }));
@@ -116,7 +117,7 @@ router.get('/next-number', async (req, res, next) => {
 });
 
 // GET /api/v1/goods-receipts/variance-report - Compare ordered vs received quantities
-router.get('/variance-report', async (req, res, next) => {
+router.get('/variance-report', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
     const { start_date, end_date, supplier_id, branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -221,7 +222,7 @@ router.get('/variance-report', async (req, res, next) => {
 });
 
 // GET /api/v1/goods-receipts/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
     const receipt = await db('goods_receipts as gr')
       .join('suppliers as s', 'gr.supplier_id', 's.id')
@@ -252,7 +253,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/goods-receipts
-router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/', requirePermission('goods_receipts.manage'), async (req, res, next) => {
   try {
     const { supplier_id, branch_id, po_id, received_date, invoice_number, notes, items } = req.body;
 
@@ -323,7 +324,7 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
 });
 
 // PUT /api/v1/goods-receipts/:id/post - Post GRN and update inventory
-router.put('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -462,7 +463,7 @@ router.put('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, nex
 });
 
 // POST /api/v1/goods-receipts/:id/create-invoice - Create a supplier invoice from GRN
-router.post('/:id/create-invoice', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { supplier_invoice_number, invoice_date, due_date, notes } = req.body;
@@ -587,7 +588,7 @@ router.post('/:id/create-invoice', requireRole('admin', 'pharmacist'), async (re
 });
 
 // PUT /api/v1/goods-receipts/:id/cancel
-router.put('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.put('/:id/cancel', requirePermission('goods_receipts.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;

@@ -1,6 +1,6 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
@@ -11,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/purchase-orders
-router.get('/', requirePermission('suppliers.view'), async (req, res, next) => {
+router.get('/', requirePermission('purchasing.view'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { status, supplier_id, branch_id } = req.query;
@@ -49,7 +49,7 @@ router.get('/', requirePermission('suppliers.view'), async (req, res, next) => {
 });
 
 // GET /api/v1/purchase-orders/statistics - Get PO statistics
-router.get('/statistics', requirePermission('reports.view_basic', 'suppliers.view'), async (req, res, next) => {
+router.get('/statistics', requirePermission('purchasing.view', 'reports.view_basic'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
 
@@ -106,7 +106,7 @@ router.get('/statistics', requirePermission('reports.view_basic', 'suppliers.vie
 });
 
 // GET /api/v1/purchase-orders/next-number - Get next PO number
-router.get('/next-number', requirePermission('suppliers.view'), async (req, res, next) => {
+router.get('/next-number', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
     const poNumber = await generateReferenceNumber(db, 'purchase_orders', 'po_number', 'PO', req.organizationId);
     res.json(successResponse({ po_number: poNumber }));
@@ -116,7 +116,7 @@ router.get('/next-number', requirePermission('suppliers.view'), async (req, res,
 });
 
 // GET /api/v1/purchase-orders/pending-receiving - Get POs pending goods receipt
-router.get('/pending-receiving', requirePermission('inventory.view', 'suppliers.view'), async (req, res, next) => {
+router.get('/pending-receiving', requirePermission('purchasing.view', 'goods_receipts.manage'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
 
@@ -160,7 +160,7 @@ router.get('/pending-receiving', requirePermission('inventory.view', 'suppliers.
 });
 
 // GET /api/v1/purchase-orders/:id/items-for-receiving - Get PO items pending receiving
-router.get('/:id/items-for-receiving', requirePermission('inventory.view', 'suppliers.view'), async (req, res, next) => {
+router.get('/:id/items-for-receiving', requirePermission('purchasing.view', 'goods_receipts.manage'), async (req, res, next) => {
   try {
     const order = await db('purchase_orders')
       .where('id', req.params.id)
@@ -190,7 +190,7 @@ router.get('/:id/items-for-receiving', requirePermission('inventory.view', 'supp
 });
 
 // GET /api/v1/purchase-orders/:id
-router.get('/:id', requirePermission('suppliers.view'), async (req, res, next) => {
+router.get('/:id', requirePermission('purchasing.view'), async (req, res, next) => {
   try {
     const order = await db('purchase_orders as po')
       .join('suppliers as s', 'po.supplier_id', 's.id')
@@ -216,7 +216,7 @@ router.get('/:id', requirePermission('suppliers.view'), async (req, res, next) =
 });
 
 // POST /api/v1/purchase-orders
-router.post('/', requirePermission('suppliers.create'), async (req, res, next) => {
+router.post('/', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
     const { supplier_id, branch_id, expected_date, notes, items } = req.body;
 
@@ -283,7 +283,7 @@ router.post('/', requirePermission('suppliers.create'), async (req, res, next) =
 });
 
 // PUT /api/v1/purchase-orders/:id
-router.put('/:id', requirePermission('suppliers.edit'), async (req, res, next) => {
+router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { expected_date, notes, items } = req.body;
@@ -339,7 +339,7 @@ router.put('/:id', requirePermission('suppliers.edit'), async (req, res, next) =
 });
 
 // PUT /api/v1/purchase-orders/:id/approve
-router.put('/:id/approve', requireRole('admin'), async (req, res, next) => {
+router.put('/:id/approve', requirePermission('purchasing.approve'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -386,7 +386,7 @@ router.put('/:id/approve', requireRole('admin'), async (req, res, next) => {
 });
 
 // PUT /api/v1/purchase-orders/:id/send - Mark PO as sent to supplier
-router.put('/:id/send', requirePermission('suppliers.edit'), async (req, res, next) => {
+router.put('/:id/send', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -417,7 +417,7 @@ router.put('/:id/send', requirePermission('suppliers.edit'), async (req, res, ne
 });
 
 // PUT /api/v1/purchase-orders/:id/cancel
-router.put('/:id/cancel', requirePermission('suppliers.edit'), async (req, res, next) => {
+router.put('/:id/cancel', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { reason } = req.body;
@@ -466,7 +466,7 @@ router.put('/:id/cancel', requirePermission('suppliers.edit'), async (req, res, 
 });
 
 // PUT /api/v1/purchase-orders/:id/close
-router.put('/:id/close', requirePermission('suppliers.edit'), async (req, res, next) => {
+router.put('/:id/close', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
 

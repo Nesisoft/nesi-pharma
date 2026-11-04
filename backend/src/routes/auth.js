@@ -2,6 +2,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
 import { generateToken, authenticate } from '../middleware/auth.js';
+import { getUserPermissions } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -80,6 +81,9 @@ router.post('/login', async (req, res, next) => {
     res.json(successResponse({
       token,
       user: userWithoutPassword,
+      // Effective permissions (role defaults + per-user overrides) so the
+      // app can show each role only what it may use
+      permissions: await getUserPermissions(user.id, user.role),
       organization,
       branch
     }));
@@ -143,6 +147,7 @@ router.get('/me', authenticate, async (req, res, next) => {
 
     res.json(successResponse({
       user: userWithoutPassword,
+      permissions: await getUserPermissions(user.id, user.role),
       organization,
       branch
     }));

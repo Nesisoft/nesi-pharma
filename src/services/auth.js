@@ -20,13 +20,14 @@ export async function login(username, password) {
 		}
 
 		const response = await api.auth.login(username, password);
-		const { token, user, organization, branch } = response.data;
+		const { token, user, permissions, organization, branch } = response.data;
 
 		// Store token in localStorage
 		localStorage.setItem("auth_token", token);
 
 		return {
-			user,
+			// Effective permissions travel with the user (see useAuth)
+			user: { ...user, permissions: permissions || [] },
 			token,
 			organization,
 			branch,
@@ -69,7 +70,8 @@ export async function getCurrentUser() {
 
 	try {
 		const response = await api.auth.me();
-		return response.data?.user || null;
+		const user = response.data?.user;
+		return user ? { ...user, permissions: response.data.permissions || [] } : null;
 	} catch (error) {
 		if (error.status === 401) {
 			localStorage.removeItem("auth_token");

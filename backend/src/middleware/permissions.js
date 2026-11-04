@@ -14,7 +14,12 @@ const CACHE_TTL_MS = 60000; // 1 minute cache
 /**
  * Get effective permissions for a user (with caching)
  */
-const getUserPermissions = async (userId, role) => {
+export const getUserPermissions = async (userId, role) => {
+  // Admin always has all permissions
+  if (role === 'admin') {
+    return ROLE_DEFAULT_PERMISSIONS.admin;
+  }
+
   // Check cache first
   const cached = permissionCache.get(userId);
   if (cached && (Date.now() - cached.timestamp) < CACHE_TTL_MS) {
@@ -196,9 +201,19 @@ export const loadPermissions = async (req, res, next) => {
   }
 };
 
+/**
+ * Check a permission inside a route handler (after requirePermission or
+ * loadPermissions has populated req.userPermissions)
+ */
+export const hasPermission = (req, permission) => {
+  return req.user?.role === 'admin' || (req.userPermissions || []).includes(permission);
+};
+
 export default {
   requirePermission,
   requireAllPermissions,
   loadPermissions,
-  clearPermissionCache
+  clearPermissionCache,
+  getUserPermissions,
+  hasPermission
 };

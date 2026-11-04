@@ -8,110 +8,16 @@ const log = createLogger("permissions");
  * Handles granular role-based access control via backend API
  */
 
-// All available permissions grouped by module
-export const PERMISSIONS = {
-	// Dashboard
-	DASHBOARD: {
-		VIEW: "dashboard.view",
-		VIEW_ANALYTICS: "dashboard.view_analytics",
-	},
+// The permission catalogue and role defaults live in ONE place, shared with
+// the backend that enforces them - never copy them here.
+import {
+	PERMISSIONS,
+	ALL_PERMISSIONS,
+	ROLE_DEFAULT_PERMISSIONS,
+	VALID_ROLES,
+} from "../../backend/src/constants/permissions.js";
 
-	// Point of Sale
-	POS: {
-		ACCESS: "pos.access",
-		PROCESS_SALE: "pos.process_sale",
-		APPLY_DISCOUNT: "pos.apply_discount",
-		HOLD_CART: "pos.hold_cart",
-	},
-
-	// Sales
-	SALES: {
-		VIEW: "sales.view",
-		VIEW_ALL: "sales.view_all", // View all users' sales
-		EXPORT: "sales.export",
-		PROCESS_REFUND: "sales.process_refund",
-	},
-
-	// Products
-	PRODUCTS: {
-		VIEW: "products.view",
-		CREATE: "products.create",
-		EDIT: "products.edit",
-		DELETE: "products.delete",
-		MANAGE_CATEGORIES: "products.manage_categories",
-	},
-
-	// Inventory
-	INVENTORY: {
-		VIEW: "inventory.view",
-		ADD_STOCK: "inventory.add_stock",
-		ADJUST_STOCK: "inventory.adjust_stock",
-		VIEW_COST_PRICES: "inventory.view_cost_prices",
-		MANAGE_BATCHES: "inventory.manage_batches",
-	},
-
-	// Suppliers
-	SUPPLIERS: {
-		VIEW: "suppliers.view",
-		CREATE: "suppliers.create",
-		EDIT: "suppliers.edit",
-		DELETE: "suppliers.delete",
-	},
-
-	// Customers
-	CUSTOMERS: {
-		VIEW: "customers.view",
-		CREATE: "customers.create",
-		EDIT: "customers.edit",
-		DELETE: "customers.delete",
-		VIEW_PURCHASE_HISTORY: "customers.view_purchase_history",
-	},
-
-	// Prescriptions
-	PRESCRIPTIONS: {
-		VIEW: "prescriptions.view",
-		CREATE: "prescriptions.create",
-		EDIT: "prescriptions.edit",
-		DELETE: "prescriptions.delete",
-		DISPENSE: "prescriptions.dispense",
-	},
-
-	// Reports
-	REPORTS: {
-		VIEW_BASIC: "reports.view_basic",
-		VIEW_ADVANCED: "reports.view_advanced",
-		VIEW_FINANCIAL: "reports.view_financial",
-		EXPORT: "reports.export",
-	},
-
-	// Users
-	USERS: {
-		VIEW: "users.view",
-		CREATE: "users.create",
-		EDIT: "users.edit",
-		DELETE: "users.delete",
-		RESET_PASSWORD: "users.reset_password",
-		MANAGE_PERMISSIONS: "users.manage_permissions",
-	},
-
-	// Settings
-	SETTINGS: {
-		VIEW: "settings.view",
-		EDIT_GENERAL: "settings.edit_general",
-		EDIT_RECEIPT: "settings.edit_receipt",
-		MANAGE_FEATURES: "settings.manage_features",
-	},
-
-	// Audit
-	AUDIT: {
-		VIEW_LOGS: "audit.view_logs",
-	},
-};
-
-// Flatten permissions for easy lookup
-export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((module) =>
-	Object.values(module)
-);
+export { PERMISSIONS, ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS, VALID_ROLES };
 
 // Permission labels for UI display
 export const PERMISSION_LABELS = {
@@ -150,6 +56,21 @@ export const PERMISSION_LABELS = {
 	"suppliers.create": "Create Suppliers",
 	"suppliers.edit": "Edit Suppliers",
 	"suppliers.delete": "Delete Suppliers",
+
+	// Procurement and payables
+	"purchasing.view": "View Purchase Orders",
+	"purchasing.manage": "Create & Manage Purchase Orders",
+	"purchasing.approve": "Approve Purchase Orders",
+	"goods_receipts.view": "View Goods Receipts",
+	"goods_receipts.manage": "Receive & Post Goods",
+	"supplier_invoices.view": "View Supplier Invoices",
+	"supplier_invoices.manage": "Create & Post Supplier Invoices",
+	"supplier_invoices.void": "Cancel/Void Supplier Invoices",
+	"supplier_payments.view": "View Supplier Payments",
+	"supplier_payments.create": "Record Supplier Payments",
+
+	// Cash sessions
+	"cash_sessions.view_all": "View & Reconcile All Tills",
 
 	// Customers
 	"customers.view": "View Customers",
@@ -224,6 +145,21 @@ export const PERMISSION_GROUPS = {
 		"suppliers.edit",
 		"suppliers.delete",
 	],
+	Procurement: [
+		"purchasing.view",
+		"purchasing.manage",
+		"purchasing.approve",
+		"goods_receipts.view",
+		"goods_receipts.manage",
+	],
+	"Accounts Payable": [
+		"supplier_invoices.view",
+		"supplier_invoices.manage",
+		"supplier_invoices.void",
+		"supplier_payments.view",
+		"supplier_payments.create",
+	],
+	"Cash Sessions": ["cash_sessions.view_all"],
 	Customers: [
 		"customers.view",
 		"customers.create",
@@ -259,93 +195,6 @@ export const PERMISSION_GROUPS = {
 		"settings.manage_features",
 	],
 	Audit: ["audit.view_logs"],
-};
-
-// Default permissions for each role
-export const ROLE_DEFAULT_PERMISSIONS = {
-	admin: ALL_PERMISSIONS, // Admin has all permissions
-
-	pharmacist: [
-		// Dashboard
-		"dashboard.view",
-		"dashboard.view_analytics",
-		// POS
-		"pos.access",
-		"pos.process_sale",
-		"pos.apply_discount",
-		"pos.hold_cart",
-		// Sales
-		"sales.view",
-		"sales.view_all",
-		"sales.export",
-		"sales.process_refund",
-		// Products
-		"products.view",
-		"products.create",
-		"products.edit",
-		// Inventory
-		"inventory.view",
-		"inventory.add_stock",
-		"inventory.adjust_stock",
-		"inventory.view_cost_prices",
-		"inventory.manage_batches",
-		// Suppliers
-		"suppliers.view",
-		// Customers
-		"customers.view",
-		"customers.create",
-		"customers.edit",
-		"customers.view_purchase_history",
-		// Prescriptions
-		"prescriptions.view",
-		"prescriptions.create",
-		"prescriptions.edit",
-		"prescriptions.dispense",
-		// Reports
-		"reports.view_basic",
-		"reports.view_advanced",
-		"reports.export",
-		// Settings
-		"settings.view",
-	],
-
-	technician: [
-		// Dashboard
-		"dashboard.view",
-		// Products
-		"products.view",
-		"products.create",
-		"products.edit",
-		// Inventory
-		"inventory.view",
-		"inventory.add_stock",
-		"inventory.adjust_stock",
-		"inventory.manage_batches",
-		// Suppliers
-		"suppliers.view",
-		// Reports
-		"reports.view_basic",
-		// Settings
-		"settings.view",
-	],
-
-	cashier: [
-		// Dashboard
-		"dashboard.view",
-		// POS
-		"pos.access",
-		"pos.process_sale",
-		"pos.hold_cart",
-		// Sales
-		"sales.view",
-		// Products
-		"products.view",
-		// Inventory (view only)
-		"inventory.view",
-		// Customers
-		"customers.view",
-		"customers.create",
-	],
 };
 
 // Get permissions for a user (combines role defaults with custom permissions)
