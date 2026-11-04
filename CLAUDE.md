@@ -1,0 +1,89 @@
+# CLAUDE.md - Adurofie PMS desktop (nesi-pharma)
+
+Electron desktop app for pharmacies. Sister repo: `../nesi-pharma-admin` (licence/tenant
+admin web app). Planned work and known defects: `docs/ROADMAP.md`.
+
+## Commands
+
+```bash
+npm install && npm run backend:install   # root deps + backend/ deps
+npm run electron:dev                     # Vite (5173) + Electron; Electron spawns the backend
+npm run test:run                         # Vitest (frontend only - the backend has no tests yet)
+npm run lint                             # ESLint (Node globals for electron/, backend/, scripts/)
+npm run build                            # Vite build -> dist/
+npm run electron:dist:win                # installer -> release/
+cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
+```
+
+## Architecture
+
+- `electron/main.js` - main process. Single-instance lock; spawns `backend/src/index.js`
+  with the bundled `node.exe` (`resources/node`, from `scripts/download-node.js`) or
+  system `node` in dev; IPC handlers; splash, tray, menu (`menu.js`), auto-update
+  (`updater.js`, GitHub provider), window state (`windowState.js`).
+- `electron/preload.js` - the only bridge to the renderer (`window.electronAPI`).
+- `src/` - React 19 + Vite 7 + Tailwind 4 + react-router 7 (**HashRouter**, because the
+  packaged app loads `dist/index.html` over `file://`; `vite.config.js` uses `base: './'`).
+  Pages in `src/pages`, API access through `src/api/client.js` -> `src/services/<entity>.js`.
+- `backend/` - separate npm package: Express + Knex + better-sqlite3. Routes in
+  `backend/src/routes`, migrations in `backend/src/db/migrations` (`NNN_description.js`,
+  run automatically at startup by `initializeDatabase()`).
+- Data: `%APPDATA%\Adurofie PMS\data\pharmacy.db`; backend log: `...\logs\backend.log`.
+
+## Backend connection (do not reintroduce fixed ports)
+
+- The backend binds `127.0.0.1` on a port the OS picks at each launch (`PORT=0`), reports
+  it to Electron over the IPC channel (`{type:'ready', port}`), and exits when Electron
+  disconnects (no orphaned `node.exe`).
+- The renderer gets the URL and a per-launch client token via
+  `ipcRenderer.sendSync('backend:getConnection')` in the preload; `src/api/client.js`
+  sends `X-Client-Token` on every request. The backend rejects requests without it
+  (except `/api/v1/health`) and non-loopback `Host` headers.
+- `BACKEND_URL=http://127.0.0.1:3001` (dev only) makes Electron use a backend you started.
+- `HOST=0.0.0.0` on the backend is the hook for a future LAN server mode.
+
+## Permissions (single source of truth)
+
+- Catalogue and role defaults: `backend/src/constants/permissions.js`. The frontend
+  imports this file (`src/services/permissions.js` re-exports it and adds UI labels and
+  groups). Never copy keys into the frontend.
+- Backend routes guard with `requirePermission('key', ...)` (any-of; admin bypasses).
+  Inside handlers use `hasPermission(req, 'key')` for scoping (e.g. `sales.view_all`).
+  Avoid `requireRole` for new code.
+- Frontend: `useAuth().hasPermission(...)`; page access lives in `src/config/routeAccess.js`
+  and drives both the sidebar and the route guard in `src/router.jsx`.
+- Adding a key: add it to the catalogue + role defaults, label/group in
+  `src/services/permissions.js`, guard the route, and map the page in `routeAccess.js`.
+- Roles: admin, pharmacist, technician, cashier, accountant, inventory_manager. The setup
+  owner account (`is_deletable = 0`) cannot be demoted or deactivated.
+
+## Conventions
+
+- API responses: `successResponse(data)` -> `{ success: true, data }`;
+  `errorResponse(code, message)` -> `{ success: false, error: { code, message } }`
+  (`backend/src/utils/helpers.js`). Lists use `parsePagination` / `paginatedResponse`
+  (default page size 50 - pages must page or search server-side).
+- IDs are UUID strings (`generateId()`); timestamps via `now()`; write audit entries with
+  `createAuditLog(db, {...})`.
+- Logging: backend `createLogger(module)` (pino); frontend `src/utils/logger.js`.
+- In-app links must use the router (`<Link>`, `navigate()`), never `href="/..."` - under
+  `file://` that leaves the app (main.js now blocks it, so the link just does nothing).
+- Branch names describe the change: `feat/...`, `fix/...`, `chore/...`, `docs/...`,
+  `refactor/...`, `test/...` (not `claude/...`).
+
+## Gotchas
+
+- The backend is always started with `NODE_ENV=development`: knexfile selects the SQLite
+  profile by NODE_ENV (the `staging`/`production` profiles are unused MySQL configs).
+- Native module ABI: `backend/node_modules/better-sqlite3` is compiled by whatever Node
+  runs `npm run backend:install`, but runs under the bundled Node (`NODE_VERSION` in
+  `scripts/download-node.js`, currently 20.18.1 = EOL). Build machine Node major must
+  match, or the installed app's backend dies with `NODE_MODULE_VERSION` errors.
+- `VITE_LICENSE_API_URL` is baked in at build time (defaults to `http://localhost:3300`).
+- Money is stored and summed as floats and most multi-step writes (sales, returns, goods
+  receipts, payments) are not wrapped in transactions - see `docs/ROADMAP.md` before
+  touching those routes.
+- `src/main.jsx` still initialises the legacy Dexie/IndexedDB database
+  (`src/services/database/db.js`); the backend is the real data store.
+- `/api/v1/sync/*` is admin-only raw table access kept for the one-off IndexedDB
+  migration; don't build features on it.

@@ -1,16 +1,62 @@
-# React + Vite  
+# Adurofie PMS (Aduro Fie) - Desktop
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Pharmacy management system for community pharmacies, by Nesisoft. Point of sale,
+inventory with batches and expiry, prescriptions, customers, purchasing and goods
+receiving, supplier invoices and payments, cash reconciliation, reports, users and
+roles, audit trail and backups.
 
-Currently, two official plugins are available:
+The desktop app is an Electron shell around a React frontend and a local Express +
+SQLite backend. Licences are issued by the separate admin platform (`nesi-pharma-admin`).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## Requirements
 
-## React Compiler
+- Node.js 22 LTS (Vite 7 needs 20.19+ or 22.12+)
+- Windows 10/11 x64 is the main target
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Development
 
-## Expanding the ESLint configuration
+```bash
+npm install
+npm run backend:install
+npm run electron:dev      # Vite dev server + Electron; the app starts its own backend
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Browser-only frontend work: run `npm run dev` here and `npm run dev` in `backend/`
+(the frontend then uses `VITE_API_URL`, default `http://127.0.0.1:3001/api/v1`).
+
+```bash
+npm run test:run   # Vitest
+npm run lint       # ESLint
+npm run build      # production frontend build into dist/
+```
+
+## Building the Windows installer
+
+```bash
+npm run electron:dist:win   # output in release/
+```
+
+`electron:dist:*` installs the backend's dependencies and downloads the Node.js runtime
+that ships inside the installer (`scripts/download-node.js`). Set `VITE_LICENSE_API_URL`
+to the production licence server before building. Publishing a release for auto-update:
+bump `version` in `package.json`, then build with `GH_TOKEN` set and `--publish always`.
+
+## Where things live on a customer PC
+
+| What | Path |
+|---|---|
+| Database | `%APPDATA%\Adurofie PMS\data\pharmacy.db` |
+| Backend log | `%APPDATA%\Adurofie PMS\logs\backend.log` |
+| Window size/position | `%APPDATA%\Adurofie PMS\window-state.json` |
+
+The backend listens only on `127.0.0.1`, on a free port chosen at every launch, so
+port conflicts with other software are not possible.
+
+## Roles
+
+Administrator, Pharmacist, Technician, Cashier, Accountant and Inventory / Store
+Manager. Each role has default permissions (`backend/src/constants/permissions.js`),
+and an administrator can add or remove individual permissions per user.
+
+See [CLAUDE.md](CLAUDE.md) for architecture and conventions, and
+[docs/ROADMAP.md](docs/ROADMAP.md) for planned work.

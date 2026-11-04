@@ -34,3 +34,6 @@ dist-ssr
 # Electron build artifacts
 release
 resources
+
+# Test coverage
+coverage
