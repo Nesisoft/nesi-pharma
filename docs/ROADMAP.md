@@ -22,8 +22,9 @@ Delete items as they ship; this file replaces the old planning docs.
 These produce wrong numbers or lost data today. Do them before new features.
 
 1. **Money as floats** (`toFixed` on sums, exact cash rejected for prices like 1.10 x 3).
-   Store pesewas (integers). Until then the backend rounds with `roundMoney()`; the
-   frontend still sums floats.
+   Store pesewas (integers). Until then the backend rounds with `roundMoney()`
+   (`backend/src/utils/helpers.js`) and the POS with `src/utils/money.js`; other pages
+   (reports, returns, supplier invoices) don't use these helpers yet.
 2. **Backups**: scheduled backups record "success" but write nothing; restore has no
    confirmation and half-restores; a backup can't be restored on a new PC (setup makes
    a new organization id). Use better-sqlite3 `db.backup()` from the backend/main
