@@ -14,8 +14,16 @@ vi.hoisted(() => {
   });
 });
 
+// Permissions of the signed-in user; tests can narrow them
+const auth = vi.hoisted(() => ({ permissions: [] }));
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => ({ userId: 'u1', branchId: 'b1', organizationId: 'o1', user: { id: 'u1' } }),
+  useAuth: () => ({
+    userId: 'u1',
+    branchId: 'b1',
+    organizationId: 'o1',
+    user: { id: 'u1' },
+    hasPermission: (...required) => required.some((p) => auth.permissions.includes(p)),
+  }),
 }));
 vi.mock('@/hooks/useFeature', () => ({
   useFeature: () => ({ isEnabled: true, loading: false }),
@@ -43,6 +51,7 @@ vi.mock('@/components/features', async () => ({
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 
 import api from '@/api/client';
+import toast from 'react-hot-toast';
 import { createSale } from '@/services/sales';
 import { POS } from '../POS';
 
@@ -89,8 +98,8 @@ const renderPOS = async () => {
 const openPayment = (tendered) => {
   fireEvent.click(screen.getByText('Proceed to Payment'));
   if (tendered !== undefined) {
-    // The cart discount field comes first; Amount Tendered is the second 0.00 field
-    fireEvent.change(screen.getAllByPlaceholderText('0.00')[1], { target: { value: tendered } });
+    // Amount Tendered is the last 0.00 field (the cart discount, when shown, comes first)
+    fireEvent.change(screen.getAllByPlaceholderText('0.00').at(-1), { target: { value: tendered } });
   }
 };
 
@@ -99,6 +108,7 @@ const soldItems = () =>
 
 describe('POS selling loop', () => {
   beforeEach(() => {
+    auth.permissions = ['pos.access', 'pos.process_sale', 'pos.apply_discount'];
     api.get.mockImplementation((url) => {
       if (url === '/sales/pos-products') return Promise.resolve({ success: true, data: PRODUCTS });
       return Promise.resolve({ success: false, data: [] });
@@ -176,5 +186,57 @@ describe('POS selling loop', () => {
 
     expect(screen.getByText('Complete Sale').closest('button')).toBeDisabled();
     expect(screen.queryByText('Change:')).not.toBeInTheDocument();
+  });
+
+  it('shows the cart discount only to users allowed to give discounts', async () => {
+    auth.permissions = ['pos.access', 'pos.process_sale'];
+    await renderPOS();
+
+    scan('60022');
+    openPayment('2');
+    expect(screen.queryByText('Cart Discount (Optional)')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    await waitFor(() => expect(createSale).toHaveBeenCalledTimes(1));
+    expect(createSale.mock.calls[0][0]).toMatchObject({ discountAmount: 0, totalAmount: 2 });
+  });
+
+  it("shows the backend's reason when a sale is refused and reloads the products", async () => {
+    const refusal = Object.assign(new Error('Amoxicillin batch AM1 expired on 2026-01-31 and cannot be sold'), {
+      code: 'BATCH_EXPIRED',
+      status: 400,
+    });
+    createSale.mockRejectedValue(refusal);
+    await renderPOS();
+    const productLoads = api.get.mock.calls.filter(([url]) => url === '/sales/pos-products').length;
+
+    scan('60022');
+    openPayment('2');
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(refusal.message, expect.anything())
+    );
+    await waitFor(() =>
+      expect(api.get.mock.calls.filter(([url]) => url === '/sales/pos-products').length).toBeGreaterThan(productLoads)
+    );
+    // The cart is kept so the cashier can fix it and try again
+    expect(screen.getByText('Complete Sale')).toBeInTheDocument();
+  });
+
+  it('explains a connection failure instead of a generic error', async () => {
+    createSale.mockRejectedValue(new TypeError('Failed to fetch'));
+    await renderPOS();
+
+    scan('60022');
+    openPayment('2');
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Could not reach the Adurofie data service. Please try again.',
+        expect.anything()
+      )
+    );
   });
 });

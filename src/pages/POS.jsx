@@ -19,8 +19,13 @@ import toast from 'react-hot-toast';
 // Simple unique ID generator for payment splits
 const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
+// Sale refusals that mean the loaded product list (prices, stock, batches) is out of date
+const STALE_PRODUCT_ERRORS = new Set(['PRICE_CHANGED', 'BATCH_EXPIRED', 'INSUFFICIENT_STOCK', 'INVENTORY_ERROR']);
+
 export const POS = () => {
-    const { userId, branchId, organizationId, user } = useAuth();
+    const { userId, branchId, organizationId, user, hasPermission } = useAuth();
+    // The backend refuses discounted sales from users without this permission
+    const canApplyDiscount = hasPermission('pos.apply_discount');
     const navigate = useNavigate();
     const { isEnabled: barcodeScanningEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.BARCODE_SCANNING);
     const { isEnabled: cartHoldingEnabled } = useFeature(FEATURES.MODULES.CART_HOLDING);
@@ -437,7 +442,11 @@ export const POS = () => {
     };
 
     // Totals, change and tender checks are all to the pesewa (see utils/money)
-    const { subtotal, discountAmount, total } = getCartTotals(cartItems, cartDiscount, cartDiscountType);
+    const { subtotal, discountAmount, total } = getCartTotals(
+        cartItems,
+        canApplyDiscount ? cartDiscount : 0,
+        cartDiscountType
+    );
     const change = changeDue(amountTendered, total); // null until the tender covers the total
     const splitTotal = sumMoney(paymentSplits.map(s => s.amount));
     const remainingAmount = roundMoney(total - splitTotal);
@@ -519,7 +528,18 @@ export const POS = () => {
             loadProducts();
         } catch (error) {
             console.error('Error processing payment:', error);
-            toast.error('Failed to process payment');
+            // The backend explains refusals in plain words (expired batch, not
+            // enough stock, price changed, payments don't add up...)
+            toast.error(
+                error.code
+                    ? error.message
+                    : 'Could not reach the Adurofie data service. Please try again.',
+                { duration: 8000 }
+            );
+            // Prices, stock or batches changed since the products were loaded
+            if (STALE_PRODUCT_ERRORS.has(error.code)) {
+                loadProducts();
+            }
         } finally {
             submittingRef.current = false;
             setIsSubmitting(false);
@@ -750,7 +770,8 @@ export const POS = () => {
                 size="md"
             >
                 <div className="space-y-4">
-                {/* Cart Discount Section */}
+                {/* Cart Discount Section (only for users allowed to discount) */}
+                {canApplyDiscount && (
                 <div className="bg-slate-50 dark:bg-slate-800 p-4 rounded-lg border border-slate-200 dark:border-slate-700">
                     <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                         Cart Discount (Optional)
@@ -775,6 +796,7 @@ export const POS = () => {
                         />
                     </div>
                 </div>
+                )}
 
                 {/* Total Summary */}
                 <div className="bg-slate-50 dark:bg-slate-800 p-4 rounded-lg">
