@@ -10,8 +10,19 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// The backend port is chosen by the main process at startup, so the API URL
+// is resolved here (once per page load) instead of being baked into the build
+const apiUrl = ipcRenderer.sendSync('backend:getApiUrl');
+
 // Expose protected methods to the renderer process
 contextBridge.exposeInMainWorld('electronAPI', {
+  // Backend connection
+  apiUrl,
+  getBackendInfo: () => ipcRenderer.invoke('backend:info'),
+  onBackendStatus: (callback) => {
+    ipcRenderer.on('backend:status', (event, status) => callback(status));
+  },
+
   // App information
   getVersion: () => ipcRenderer.invoke('app:version'),
   getPaths: () => ipcRenderer.invoke('app:paths'),

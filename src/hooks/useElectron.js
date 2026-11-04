@@ -7,6 +7,7 @@
 
 import { useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
 
 /**
  * Check if running in Electron
@@ -70,6 +71,20 @@ export function useElectron() {
       }
     });
 
+    // The main process restarts the backend automatically if it stops
+    api.onBackendStatus((status) => {
+      if (status?.state === 'restarting') {
+        toast.loading('Reconnecting to the data service...', { id: 'backend-status' });
+      } else if (status?.state === 'ready') {
+        toast.success('Reconnected', { id: 'backend-status' });
+      } else if (status?.state === 'failed') {
+        toast.error('The data service stopped. Please restart Adurofie PMS.', {
+          id: 'backend-status',
+          duration: Infinity,
+        });
+      }
+    });
+
     // Cleanup listeners
     return () => {
       api.removeAllListeners('menu:navigate');
@@ -78,6 +93,7 @@ export function useElectron() {
       api.removeAllListeners('menu:checkUpdates');
       api.removeAllListeners('menu:about');
       api.removeAllListeners('notification:clicked');
+      api.removeAllListeners('backend:status');
     };
   }, [api, navigate]);
 
