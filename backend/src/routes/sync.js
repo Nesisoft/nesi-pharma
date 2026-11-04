@@ -4,6 +4,9 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { successResponse, errorResponse, generateId, now } from '../utils/helpers.js';
 import syncManager from '../utils/syncManager.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('sync');
 
 const router = express.Router();
 
@@ -187,7 +190,7 @@ router.post('/import/:table', requireRole('admin'), async (req, res, next) => {
         await db(table).insert(batch).onConflict('id').merge();
         imported += batch.length;
       } catch (e) {
-        console.error(`Error importing to ${table}:`, e.message);
+        log.error({ table, err: e }, 'Error importing to table');
         // Try individual inserts for failed batch
         for (const record of batch) {
           try {

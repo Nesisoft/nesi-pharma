@@ -6,6 +6,9 @@
  */
 
 import { api } from '../api/client';
+import { createLogger } from '../utils/logger';
+
+const log = createLogger('setup');
 
 // Setup status constants
 export const SETUP_STATUS = {
@@ -22,7 +25,7 @@ export const getSetupStatus = async () => {
     const response = await api.get('/setup/status');
     return response.data || { status: SETUP_STATUS.UNINITIALIZED, initialized: false };
   } catch (error) {
-    console.error('Error checking setup status:', error);
+    log.error('Error checking setup status:', error);
     // If we can't reach the server, assume uninitialized
     throw error;
   }
@@ -37,7 +40,7 @@ export const getSetupRequirements = async () => {
     const response = await api.get('/setup/requirements');
     return response.data;
   } catch (error) {
-    console.error('Error getting setup requirements:', error);
+    log.error('Error getting setup requirements:', error);
     throw error;
   }
 };
@@ -61,7 +64,7 @@ export const initializeSystem = async (setupData) => {
 
     return response.data;
   } catch (error) {
-    console.error('Error initializing system:', error);
+    log.error('Error initializing system:', error);
     throw error;
   }
 };

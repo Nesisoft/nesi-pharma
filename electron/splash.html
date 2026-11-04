@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="UTF-8">
-  <title>PharmaPMS</title>
+  <title>Adurofie PMS</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
@@ -19,21 +19,22 @@
       user-select: none;
     }
     .logo-container {
-      width: 80px;
-      height: 80px;
-      background: rgba(255, 255, 255, 0.2);
-      border-radius: 20px;
+      width: 88px;
+      height: 88px;
+      background: rgba(255, 255, 255, 0.15);
+      border-radius: 22px;
       display: flex;
       align-items: center;
       justify-content: center;
       margin-bottom: 24px;
       backdrop-filter: blur(10px);
-      border: 1px solid rgba(255, 255, 255, 0.3);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      overflow: hidden;
     }
-    .logo-container svg {
-      width: 48px;
-      height: 48px;
-      fill: white;
+    .logo-container img {
+      width: 72px;
+      height: 72px;
+      object-fit: contain;
     }
     h1 {
       font-size: 28px;
@@ -101,11 +102,9 @@
 </head>
 <body>
   <div class="logo-container">
-    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-      <path d="M20 7h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v3H4c-1.1 0-2 .9-2 2v11c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V9c0-1.1-.9-2-2-2zM10 4h4v3h-4V4zm6 11h-3v3h-2v-3H8v-2h3v-3h2v3h3v2z"/>
-    </svg>
+    <img src="../public/icon.png" onerror="this.onerror=null; this.src='../dist/icon.png';" alt="Adurofie PMS" />
   </div>
-  <h1>PharmaPMS</h1>
+  <h1>Adurofie PMS</h1>
   <p class="subtitle">Pharmacy Management System</p>
   <div class="loader">
     <div class="spinner"></div>

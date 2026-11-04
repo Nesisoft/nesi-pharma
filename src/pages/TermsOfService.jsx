@@ -39,7 +39,7 @@ export const TermsOfService = () => {
                 1. Acceptance of Terms
               </h2>
               <p className="text-slate-600 dark:text-slate-300">
-                By accessing and using PharmaPMS (the "Service"), you accept and agree to be bound by the terms and provision of this agreement. If you do not agree to these terms, please do not use the Service.
+                By accessing and using Adurofie PMS (the "Service"), you accept and agree to be bound by the terms and provision of this agreement. If you do not agree to these terms, please do not use the Service.
               </p>
             </section>
 
@@ -48,7 +48,7 @@ export const TermsOfService = () => {
                 2. Description of Service
               </h2>
               <p className="text-slate-600 dark:text-slate-300">
-                PharmaPMS is a comprehensive pharmacy management system designed to help pharmacies manage their inventory, sales, customers, suppliers, and business operations. The Service includes features such as:
+                Adurofie PMS is a comprehensive pharmacy management system designed to help pharmacies manage their inventory, sales, customers, suppliers, and business operations. The Service includes features such as:
               </p>
               <ul className="list-disc list-inside text-slate-600 dark:text-slate-300 ml-4 mt-2 space-y-1">
                 <li>Point of Sale (POS) system</li>
@@ -132,7 +132,7 @@ export const TermsOfService = () => {
                 8. Intellectual Property
               </h2>
               <p className="text-slate-600 dark:text-slate-300">
-                The Service, including all software, content, features, and functionality, is owned by PharmaPMS and is protected by copyright, trademark, and other intellectual property laws. You retain ownership of your data, but grant us a license to process it as necessary to provide the Service.
+                The Service, including all software, content, features, and functionality, is owned by Adurofie PMS and is protected by copyright, trademark, and other intellectual property laws. You retain ownership of your data, but grant us a license to process it as necessary to provide the Service.
               </p>
             </section>
 
@@ -150,7 +150,7 @@ export const TermsOfService = () => {
                 10. Limitation of Liability
               </h2>
               <p className="text-slate-600 dark:text-slate-300">
-                To the maximum extent permitted by law, PharmaPMS shall not be liable for any indirect, incidental, special, consequential, or punitive damages, or any loss of profits or revenues, whether incurred directly or indirectly.
+                To the maximum extent permitted by law, Adurofie PMS shall not be liable for any indirect, incidental, special, consequential, or punitive damages, or any loss of profits or revenues, whether incurred directly or indirectly.
               </p>
             </section>
 
@@ -190,7 +190,7 @@ export const TermsOfService = () => {
               </p>
               <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mt-3">
                 <p className="text-slate-700 dark:text-slate-300">
-                  <strong>Email:</strong> support@pharmapms.com<br />
+                  <strong>Email:</strong> support@adurofiepms.com<br />
                   <strong>Address:</strong> Accra, Ghana
                 </p>
               </div>

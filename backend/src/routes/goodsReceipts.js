@@ -461,6 +461,131 @@ router.put('/:id/post', requireRole('admin', 'pharmacist'), async (req, res, nex
   }
 });
 
+// POST /api/v1/goods-receipts/:id/create-invoice - Create a supplier invoice from GRN
+router.post('/:id/create-invoice', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { supplier_invoice_number, invoice_date, due_date, notes } = req.body;
+
+    // Get the GRN
+    const receipt = await db('goods_receipts')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!receipt) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Goods receipt not found'));
+    }
+
+    if (receipt.status !== 'posted') {
+      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only create invoice from posted goods receipts'));
+    }
+
+    // Check if invoice already exists for this GRN
+    const existingInvoice = await db('supplier_invoices')
+      .where('grn_id', id)
+      .where('organization_id', req.organizationId)
+      .whereNot('status', 'cancelled')
+      .first();
+
+    if (existingInvoice) {
+      return res.status(400).json(errorResponse('DUPLICATE', 'Invoice already exists for this goods receipt', {
+        existing_invoice: existingInvoice.invoice_number
+      }));
+    }
+
+    // Get GRN items
+    const grnItems = await db('goods_receipt_items as gri')
+      .join('products as p', 'gri.product_id', 'p.id')
+      .where('gri.grn_id', id)
+      .select('gri.*', 'p.name as product_name');
+
+    if (grnItems.length === 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'No items found in goods receipt'));
+    }
+
+    // Calculate totals
+    const subtotal = grnItems.reduce((sum, item) => {
+      return sum + (parseFloat(item.received_quantity) * parseFloat(item.unit_cost));
+    }, 0);
+
+    // Generate invoice number
+    const invoiceNumber = await generateReferenceNumber(db, 'supplier_invoices', 'invoice_number', 'SI', req.organizationId);
+
+    // Create the invoice
+    const invoice = {
+      id: generateId(),
+      organization_id: req.organizationId,
+      branch_id: receipt.branch_id,
+      invoice_number: invoiceNumber,
+      supplier_invoice_number: supplier_invoice_number || receipt.invoice_number || null,
+      supplier_id: receipt.supplier_id,
+      grn_id: id,
+      status: 'draft',
+      invoice_date: invoice_date || new Date().toISOString().split('T')[0],
+      due_date: due_date || null,
+      subtotal: subtotal,
+      tax_amount: 0,
+      discount_amount: 0,
+      total_amount: subtotal,
+      amount_paid: 0,
+      balance_due: subtotal,
+      notes: notes || `Created from GRN ${receipt.grn_number}`,
+      created_by: req.user.id,
+      created_at: now(),
+      updated_at: now()
+    };
+
+    await db('supplier_invoices').insert(invoice);
+
+    // Insert invoice items from GRN items
+    for (const item of grnItems) {
+      const lineTotal = parseFloat(item.received_quantity) * parseFloat(item.unit_cost);
+      await db('supplier_invoice_items').insert({
+        id: generateId(),
+        invoice_id: invoice.id,
+        product_id: item.product_id,
+        grn_item_id: item.id,
+        description: `${item.product_name} (Batch: ${item.batch_number || 'N/A'})`,
+        quantity: item.received_quantity,
+        unit_cost: item.unit_cost,
+        line_total: lineTotal,
+        created_at: now()
+      });
+    }
+
+    // Audit log for invoice creation from GRN
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: receipt.branch_id,
+      entityType: 'supplier_invoice',
+      entityId: invoice.id,
+      action: 'create',
+      description: `Created supplier invoice ${invoice.invoice_number} from GRN ${receipt.grn_number}`,
+      newValues: { invoice_number: invoice.invoice_number, grn_id: id, grn_number: receipt.grn_number, total_amount: subtotal },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
+    // Return the created invoice with items
+    const createdInvoice = await db('supplier_invoices as si')
+      .join('suppliers as s', 'si.supplier_id', 's.id')
+      .where('si.id', invoice.id)
+      .select('si.*', 's.name as supplier_name')
+      .first();
+
+    const invoiceItems = await db('supplier_invoice_items as sii')
+      .join('products as p', 'sii.product_id', 'p.id')
+      .where('sii.invoice_id', invoice.id)
+      .select('sii.*', 'p.name as product_name');
+
+    res.status(201).json(successResponse({ ...createdInvoice, items: invoiceItems }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // PUT /api/v1/goods-receipts/:id/cancel
 router.put('/:id/cancel', requireRole('admin', 'pharmacist'), async (req, res, next) => {
   try {

@@ -109,12 +109,18 @@ export const Prescriptions = () => {
 
   const loadProducts = async () => {
     try {
-      // Get prescription products with stock via POS products endpoint
+      // Get all products with stock via POS products endpoint
       const response = await api.get('/sales/pos-products');
       if (response.success && response.data) {
-        // Filter to only prescription products
-        const prescriptionProducts = response.data.filter(p => p.requires_prescription === 1);
-        setProducts(prescriptionProducts);
+        // Show all products - any medication can be prescribed
+        // Sort prescription-required products first for convenience
+        const sortedProducts = response.data.sort((a, b) => {
+          const aReq = a.requires_prescription ? 1 : 0;
+          const bReq = b.requires_prescription ? 1 : 0;
+          if (bReq !== aReq) return bReq - aReq; // Prescription-required first
+          return a.name.localeCompare(b.name); // Then alphabetically
+        });
+        setProducts(sortedProducts);
       } else {
         setProducts([]);
       }
@@ -700,7 +706,7 @@ export const Prescriptions = () => {
                       { value: '', label: 'Select Product' },
                       ...products.map(p => ({
                         value: p.id,
-                        label: `${p.name} (${p.stock} in stock)`,
+                        label: `${p.requires_prescription ? '[Rx] ' : ''}${p.name} (${p.stock} in stock)`,
                       })),
                     ]}
                   />

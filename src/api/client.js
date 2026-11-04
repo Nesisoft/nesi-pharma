@@ -1,6 +1,5 @@
 /**
- * API Client for Pharmacy PMS Backend
- * Phase 2: Frontend Integration
+ * API Client for Adurofie PMS Backend
  *
  * This client makes API calls to the Express backend.
  * IndexedDB is used as a cache layer for offline support.

@@ -4,6 +4,14 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
+import {
+  ROLE_DEFAULT_PERMISSIONS,
+  ALL_PERMISSIONS,
+  getEffectivePermissions,
+  computePermissionsDiff,
+  validatePermissions
+} from '../constants/permissions.js';
+import { clearPermissionCache } from '../middleware/permissions.js';
 
 const router = express.Router();
 
@@ -55,7 +63,7 @@ router.get('/:id', async (req, res, next) => {
 // POST /api/v1/users
 router.post('/', requireRole('admin'), async (req, res, next) => {
   try {
-    const { username, password, email, full_name, phone, role, branch_id } = req.body;
+    const { username, password, email, full_name, phone, role, branch_id, permissions } = req.body;
 
     if (!username || !password) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Username and password are required'));
@@ -63,6 +71,14 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
 
     if (!['admin', 'pharmacist', 'technician', 'cashier'].includes(role)) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid role'));
+    }
+
+    // Validate custom permissions if provided
+    if (permissions && Array.isArray(permissions) && permissions.length > 0) {
+      const validation = validatePermissions(permissions);
+      if (!validation.valid) {
+        return res.status(400).json(errorResponse('VALIDATION_ERROR', `Invalid permissions: ${validation.invalid.join(', ')}`));
+      }
     }
 
     // Check if username exists
@@ -95,6 +111,24 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
 
     await db('users').insert(user);
 
+    // Handle custom permissions (diff storage)
+    let permissionDiff = [];
+    if (permissions && Array.isArray(permissions) && permissions.length > 0) {
+      // Compute diff from role defaults
+      permissionDiff = computePermissionsDiff(role, permissions);
+
+      // Only store if there are differences from defaults
+      if (permissionDiff.length > 0) {
+        const permissionEntries = permissionDiff.map(d => ({
+          id: generateId(),
+          user_id: user.id,
+          permission: d.permission,
+          granted: d.granted ? 1 : 0,
+        }));
+        await db('user_permissions').insert(permissionEntries);
+      }
+    }
+
     // Audit log for user creation
     await createAuditLog(db, {
       organizationId: req.organizationId,
@@ -104,14 +138,22 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
       entityId: user.id,
       action: 'create',
       description: `Created user ${user.username} with role ${user.role}`,
-      newValues: { username: user.username, role: user.role, full_name: user.full_name },
+      newValues: {
+        username: user.username,
+        role: user.role,
+        full_name: user.full_name,
+        customPermissions: permissionDiff.length > 0 ? permissionDiff : 'using role defaults'
+      },
       ipAddress: req.ip || req.connection?.remoteAddress,
       userAgent: req.headers['user-agent']
     });
 
     const { password_hash: _, ...userWithoutPassword } = user;
 
-    res.status(201).json(successResponse(userWithoutPassword));
+    res.status(201).json(successResponse({
+      ...userWithoutPassword,
+      permissions: permissions && permissions.length > 0 ? permissions : ROLE_DEFAULT_PERMISSIONS[role],
+    }));
   } catch (error) {
     next(error);
   }
@@ -221,6 +263,172 @@ router.delete('/:id', requireRole('admin'), async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+// ============================================
+// PERMISSION MANAGEMENT ENDPOINTS
+// ============================================
+
+// GET /api/v1/users/:id/permissions - Get user's effective permissions
+router.get('/:id/permissions', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    // Get the user to verify they exist and get their role
+    const user = await db('users')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .select('id', 'role')
+      .first();
+
+    if (!user) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+
+    // Get custom permissions from database (diff from role defaults)
+    const customPermissions = await db('user_permissions')
+      .where('user_id', id)
+      .select('permission', 'granted');
+
+    // Calculate effective permissions
+    const permissions = getEffectivePermissions(user.role, customPermissions);
+
+    // Check if user has custom permissions (not just defaults)
+    const hasCustom = customPermissions.length > 0;
+
+    res.json(successResponse({
+      permissions,
+      role: user.role,
+      roleDefaults: ROLE_DEFAULT_PERMISSIONS[user.role] || [],
+      hasCustomPermissions: hasCustom,
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/users/:id/permissions - Set user's permissions (admin only)
+router.put('/:id/permissions', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { permissions } = req.body;
+
+    if (!Array.isArray(permissions)) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Permissions must be an array'));
+    }
+
+    // Validate all permissions
+    const validation = validatePermissions(permissions);
+    if (!validation.valid) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', `Invalid permissions: ${validation.invalid.join(', ')}`));
+    }
+
+    // Get the user to verify they exist and get their role
+    const user = await db('users')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .select('id', 'role', 'username')
+      .first();
+
+    if (!user) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+
+    // Compute diff from role defaults
+    const diff = computePermissionsDiff(user.role, permissions);
+
+    // Delete existing custom permissions
+    await db('user_permissions').where('user_id', id).delete();
+
+    // Insert new diff (only if there are differences from defaults)
+    if (diff.length > 0) {
+      const permissionEntries = diff.map(d => ({
+        id: generateId(),
+        user_id: id,
+        permission: d.permission,
+        granted: d.granted ? 1 : 0,
+      }));
+      await db('user_permissions').insert(permissionEntries);
+    }
+
+    // Clear permission cache for this user
+    clearPermissionCache(id);
+
+    // Audit log
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user_permissions',
+      entityId: id,
+      action: 'update',
+      description: `Updated permissions for user ${user.username}`,
+      newValues: { permissions, customizations: diff },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
+    res.json(successResponse({
+      message: 'Permissions updated successfully',
+      permissions,
+      customizations: diff.length,
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/users/:id/permissions/reset - Reset to role defaults (admin only)
+router.post('/:id/permissions/reset', requireRole('admin'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    // Get the user to verify they exist
+    const user = await db('users')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .select('id', 'role', 'username')
+      .first();
+
+    if (!user) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+
+    // Delete all custom permissions (user will now use role defaults)
+    const deletedCount = await db('user_permissions').where('user_id', id).delete();
+
+    // Clear permission cache for this user
+    clearPermissionCache(id);
+
+    // Audit log
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user_permissions',
+      entityId: id,
+      action: 'reset',
+      description: `Reset permissions to defaults for user ${user.username}`,
+      oldValues: { customPermissionsRemoved: deletedCount },
+      newValues: { permissions: ROLE_DEFAULT_PERMISSIONS[user.role] },
+      ipAddress: req.ip || req.connection?.remoteAddress,
+      userAgent: req.headers['user-agent']
+    });
+
+    res.json(successResponse({
+      message: 'Permissions reset to role defaults',
+      permissions: ROLE_DEFAULT_PERMISSIONS[user.role] || [],
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// DELETE /api/v1/users/:id/permissions - Alias for reset (frontend compatibility)
+router.delete('/:id/permissions', requireRole('admin'), async (req, res, next) => {
+  // Redirect to reset endpoint
+  req.url = `/${req.params.id}/permissions/reset`;
+  router.handle(req, res, next);
 });
 
 export default router;

@@ -10,6 +10,9 @@ import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
 import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
 import { isSystemInitialized, clearSetupCache } from '../middleware/setupGuard.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('setup');
 
 const router = express.Router();
 
@@ -215,7 +218,7 @@ router.post('/initialize', async (req, res, next) => {
       ));
     }
 
-    console.error('Setup error:', error);
+    log.error({ err: error }, 'Setup error');
     next(error);
   }
 });

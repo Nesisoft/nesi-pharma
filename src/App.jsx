@@ -10,15 +10,16 @@ import { router } from './router';
 import { useThemeStore } from './hooks/useTheme';
 import { getSetupStatus, SETUP_STATUS } from './services/setup';
 import { Setup } from './pages/Setup';
-import { Package, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
+import { Loader2, AlertCircle, RefreshCw } from 'lucide-react';
+import appIcon from '/icon.png';
 
 // Loading screen component
 function LoadingScreen() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-slate-100 flex items-center justify-center">
       <div className="text-center">
-        <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center mx-auto mb-4">
-          <Package className="w-10 h-10 text-white" />
+        <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center overflow-hidden mx-auto mb-4">
+          <img src={appIcon} alt="Adurofie PMS" className="w-12 h-12 object-contain" />
         </div>
         <div className="flex items-center justify-center space-x-2">
           <Loader2 className="w-5 h-5 animate-spin text-blue-600" />

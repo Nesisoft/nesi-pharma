@@ -38,6 +38,79 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/suppliers/accounts - List all supplier accounts (A/P listing)
+router.get('/accounts', async (req, res, next) => {
+  try {
+    const { page, limit, offset } = parsePagination(req.query);
+    const { search, has_balance } = req.query;
+
+    let query = db('supplier_accounts as sa')
+      .join('suppliers as s', 'sa.supplier_id', 's.id')
+      .where('sa.organization_id', req.organizationId)
+      .where('s.is_active', 1);
+
+    // Filter by search term
+    if (search) {
+      query = query.where(function() {
+        this.where('s.name', 'like', `%${search}%`)
+          .orWhere('s.contact_person', 'like', `%${search}%`);
+      });
+    }
+
+    // Filter by those with outstanding balance
+    if (has_balance === '1' || has_balance === 'true') {
+      query = query.where('sa.balance_due', '>', 0);
+    }
+
+    const total = await query.clone().count('* as count').first();
+
+    const accounts = await query
+      .select(
+        'sa.*',
+        's.name as supplier_name',
+        's.contact_person',
+        's.phone',
+        's.email',
+        's.payment_terms'
+      )
+      .orderBy('sa.balance_due', 'desc')
+      .limit(limit)
+      .offset(offset);
+
+    // Calculate summary totals
+    const totals = await db('supplier_accounts as sa')
+      .join('suppliers as s', 'sa.supplier_id', 's.id')
+      .where('sa.organization_id', req.organizationId)
+      .where('s.is_active', 1)
+      .select(
+        db.raw('COALESCE(SUM(sa.total_invoiced), 0) as total_invoiced'),
+        db.raw('COALESCE(SUM(sa.total_paid), 0) as total_paid'),
+        db.raw('COALESCE(SUM(sa.balance_due), 0) as total_balance_due'),
+        db.raw('COUNT(CASE WHEN sa.balance_due > 0 THEN 1 END) as suppliers_with_balance')
+      )
+      .first();
+
+    res.json({
+      success: true,
+      data: accounts,
+      summary: {
+        total_invoiced: parseFloat(totals.total_invoiced) || 0,
+        total_paid: parseFloat(totals.total_paid) || 0,
+        total_balance_due: parseFloat(totals.total_balance_due) || 0,
+        suppliers_with_balance: parseInt(totals.suppliers_with_balance) || 0,
+      },
+      pagination: {
+        page,
+        limit,
+        total: total.count,
+        pages: Math.ceil(total.count / limit)
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/suppliers/:id
 router.get('/:id', async (req, res, next) => {
   try {
@@ -171,6 +244,371 @@ router.delete('/:id', requireRole('admin', 'pharmacist'), async (req, res, next)
     await db('suppliers').where('id', id).update({ is_active: 0, updated_at: now() });
 
     res.json(successResponse({ message: 'Supplier deleted successfully' }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/suppliers/:id/toggle-status - Toggle supplier active status
+router.put('/:id/toggle-status', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const existing = await db('suppliers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!existing) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Supplier not found'));
+    }
+
+    const newStatus = existing.is_active === 1 ? 0 : 1;
+    await db('suppliers').where('id', id).update({ is_active: newStatus, updated_at: now() });
+
+    const supplier = await db('suppliers').where('id', id).first();
+
+    res.json(successResponse(supplier));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/suppliers/:id/stats - Get supplier statistics
+router.get('/:id/stats', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const supplier = await db('suppliers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!supplier) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Supplier not found'));
+    }
+
+    // Get purchase order stats
+    const poStats = await db('purchase_orders')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId)
+      .select(
+        db.raw('COUNT(*) as total_orders'),
+        db.raw('SUM(CASE WHEN status = "received" OR status = "closed" THEN total_estimated_cost ELSE 0 END) as total_spent'),
+        db.raw('SUM(CASE WHEN status = "draft" THEN 1 ELSE 0 END) as draft_orders'),
+        db.raw('SUM(CASE WHEN status = "approved" OR status = "sent" THEN 1 ELSE 0 END) as pending_orders'),
+        db.raw('SUM(CASE WHEN status = "received" OR status = "closed" THEN 1 ELSE 0 END) as completed_orders'),
+        db.raw('SUM(CASE WHEN status = "cancelled" THEN 1 ELSE 0 END) as cancelled_orders')
+      )
+      .first();
+
+    // Get goods receipt stats
+    const grnStats = await db('goods_receipts')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId)
+      .select(
+        db.raw('COUNT(*) as total_receipts'),
+        db.raw('SUM(CASE WHEN status = "posted" THEN total_received_cost ELSE 0 END) as total_received_value'),
+        db.raw('SUM(CASE WHEN status = "posted" THEN 1 ELSE 0 END) as posted_receipts')
+      )
+      .first();
+
+    // Get invoice stats
+    const invoiceStats = await db('supplier_invoices')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId)
+      .select(
+        db.raw('COUNT(*) as total_invoices'),
+        db.raw('SUM(CASE WHEN status IN ("posted", "partial", "paid") THEN total_amount ELSE 0 END) as total_invoiced'),
+        db.raw('SUM(CASE WHEN status = "paid" THEN 1 ELSE 0 END) as paid_invoices'),
+        db.raw('SUM(CASE WHEN status IN ("posted", "partial") THEN balance_due ELSE 0 END) as outstanding_balance')
+      )
+      .first();
+
+    // Get account balance
+    const account = await db('supplier_accounts')
+      .where('supplier_id', id)
+      .first();
+
+    // Calculate average order value
+    const avgOrderValue = poStats.completed_orders > 0
+      ? (poStats.total_spent / poStats.completed_orders)
+      : 0;
+
+    res.json(successResponse({
+      total_orders: parseInt(poStats.total_orders) || 0,
+      total_spent: parseFloat(poStats.total_spent) || 0,
+      draft_orders: parseInt(poStats.draft_orders) || 0,
+      pending_orders: parseInt(poStats.pending_orders) || 0,
+      completed_orders: parseInt(poStats.completed_orders) || 0,
+      cancelled_orders: parseInt(poStats.cancelled_orders) || 0,
+      avg_order_value: avgOrderValue,
+      total_receipts: parseInt(grnStats.total_receipts) || 0,
+      total_received_value: parseFloat(grnStats.total_received_value) || 0,
+      posted_receipts: parseInt(grnStats.posted_receipts) || 0,
+      total_invoices: parseInt(invoiceStats.total_invoices) || 0,
+      total_invoiced: parseFloat(invoiceStats.total_invoiced) || 0,
+      paid_invoices: parseInt(invoiceStats.paid_invoices) || 0,
+      outstanding_balance: parseFloat(invoiceStats.outstanding_balance) || 0,
+      account_balance: account ? parseFloat(account.balance_due) || 0 : 0,
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/suppliers/:id/performance - Get supplier performance metrics
+router.get('/:id/performance', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const supplier = await db('suppliers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!supplier) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Supplier not found'));
+    }
+
+    // Get POs with expected dates to calculate on-time delivery
+    const posWithDates = await db('purchase_orders')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId)
+      .whereIn('status', ['received', 'closed', 'partial'])
+      .select('id', 'expected_date', 'status', 'created_at');
+
+    // Get corresponding GRNs to check delivery dates
+    let onTimeCount = 0;
+    let lateCount = 0;
+
+    for (const po of posWithDates) {
+      if (po.expected_date) {
+        const grn = await db('goods_receipts')
+          .where('po_id', po.id)
+          .where('status', 'posted')
+          .orderBy('received_date', 'asc')
+          .first();
+
+        if (grn) {
+          const expectedDate = new Date(po.expected_date);
+          const receivedDate = new Date(grn.received_date);
+          if (receivedDate <= expectedDate) {
+            onTimeCount++;
+          } else {
+            lateCount++;
+          }
+        }
+      }
+    }
+
+    const totalDeliveries = onTimeCount + lateCount;
+    const onTimeRate = totalDeliveries > 0 ? (onTimeCount / totalDeliveries) * 100 : 100;
+
+    // Calculate order fulfillment rate (received qty vs ordered qty)
+    const fulfillmentData = await db('purchase_order_items as poi')
+      .join('purchase_orders as po', 'poi.po_id', 'po.id')
+      .where('po.supplier_id', id)
+      .where('po.organization_id', req.organizationId)
+      .whereIn('po.status', ['received', 'closed', 'partial'])
+      .select(
+        db.raw('SUM(poi.expected_quantity) as total_ordered'),
+        db.raw('SUM(poi.received_quantity) as total_received')
+      )
+      .first();
+
+    const fulfillmentRate = fulfillmentData.total_ordered > 0
+      ? (fulfillmentData.total_received / fulfillmentData.total_ordered) * 100
+      : 100;
+
+    // Get recent activity (last order, last delivery)
+    const lastPO = await db('purchase_orders')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId)
+      .orderBy('created_at', 'desc')
+      .first();
+
+    const lastGRN = await db('goods_receipts')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId)
+      .where('status', 'posted')
+      .orderBy('received_date', 'desc')
+      .first();
+
+    res.json(successResponse({
+      on_time_delivery_rate: Math.round(onTimeRate * 100) / 100,
+      on_time_deliveries: onTimeCount,
+      late_deliveries: lateCount,
+      total_deliveries: totalDeliveries,
+      fulfillment_rate: Math.round(fulfillmentRate * 100) / 100,
+      total_ordered_qty: parseFloat(fulfillmentData.total_ordered) || 0,
+      total_received_qty: parseFloat(fulfillmentData.total_received) || 0,
+      last_order_date: lastPO?.created_at || null,
+      last_delivery_date: lastGRN?.received_date || null,
+      supplier_since: supplier.created_at,
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/suppliers/:id/purchase-orders - Get supplier's purchase orders
+router.get('/:id/purchase-orders', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { page, limit, offset } = parsePagination(req.query);
+    const { status } = req.query;
+
+    const supplier = await db('suppliers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!supplier) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Supplier not found'));
+    }
+
+    let query = db('purchase_orders')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId);
+
+    if (status) {
+      query = query.where('status', status);
+    }
+
+    const total = await query.clone().count('* as count').first();
+    const orders = await query
+      .select('id', 'po_number', 'status', 'expected_date', 'total_estimated_cost', 'created_at')
+      .orderBy('created_at', 'desc')
+      .limit(limit)
+      .offset(offset);
+
+    res.json(paginatedResponse(orders, total.count, page, limit));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/suppliers/:id/goods-receipts - Get supplier's goods receipts
+router.get('/:id/goods-receipts', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { page, limit, offset } = parsePagination(req.query);
+    const { status } = req.query;
+
+    const supplier = await db('suppliers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!supplier) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Supplier not found'));
+    }
+
+    let query = db('goods_receipts')
+      .where('supplier_id', id)
+      .where('organization_id', req.organizationId);
+
+    if (status) {
+      query = query.where('status', status);
+    }
+
+    const total = await query.clone().count('* as count').first();
+    const receipts = await query
+      .select('id', 'grn_number', 'po_id', 'status', 'received_date', 'total_received_cost', 'invoice_number', 'created_at')
+      .orderBy('created_at', 'desc')
+      .limit(limit)
+      .offset(offset);
+
+    res.json(paginatedResponse(receipts, total.count, page, limit));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/suppliers/:id/purchases - Get supplier's purchase/inventory history
+router.get('/:id/purchases', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { page, limit, offset } = parsePagination(req.query);
+
+    const supplier = await db('suppliers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!supplier) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Supplier not found'));
+    }
+
+    // Get inventory items received from this supplier via GRN
+    const query = db('goods_receipt_items as gri')
+      .join('goods_receipts as gr', 'gri.grn_id', 'gr.id')
+      .join('products as p', 'gri.product_id', 'p.id')
+      .where('gr.supplier_id', id)
+      .where('gr.organization_id', req.organizationId)
+      .where('gr.status', 'posted');
+
+    const total = await query.clone().count('* as count').first();
+    const purchases = await query
+      .select(
+        'gri.id',
+        'p.name as product_name',
+        'p.generic_name',
+        'gri.batch_number',
+        'gri.expiry_date',
+        'gri.received_quantity',
+        'gri.unit_cost',
+        'gri.selling_price',
+        'gr.grn_number',
+        'gr.received_date',
+        'gr.invoice_number'
+      )
+      .orderBy('gr.received_date', 'desc')
+      .limit(limit)
+      .offset(offset);
+
+    res.json(paginatedResponse(purchases, total.count, page, limit));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/suppliers/:id/account - Get supplier account details
+router.get('/:id/account', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const supplier = await db('suppliers')
+      .where('id', id)
+      .where('organization_id', req.organizationId)
+      .first();
+
+    if (!supplier) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Supplier not found'));
+    }
+
+    const account = await db('supplier_accounts')
+      .where('supplier_id', id)
+      .first();
+
+    if (!account) {
+      // Create account if it doesn't exist
+      const newAccount = {
+        id: generateId(),
+        organization_id: req.organizationId,
+        supplier_id: id,
+        total_invoiced: 0,
+        total_paid: 0,
+        balance_due: 0,
+        created_at: now(),
+        updated_at: now()
+      };
+      await db('supplier_accounts').insert(newAccount);
+      return res.json(successResponse(newAccount));
+    }
+
+    res.json(successResponse(account));
   } catch (error) {
     next(error);
   }

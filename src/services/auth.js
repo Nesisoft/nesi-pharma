@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("auth");
 
 /**
  * Login user via API
@@ -30,7 +33,7 @@ export async function login(username, password) {
 			passwordResetRequired: user.password_reset_required === true,
 		};
 	} catch (error) {
-		console.error("Login error:", error);
+		log.error("Login error:", error);
 		throw error;
 	}
 }
@@ -46,11 +49,11 @@ export async function logout() {
 			try {
 				await api.auth.logout();
 			} catch (e) {
-				console.warn("API logout failed:", e.message);
+				log.warn("API logout failed:", e.message);
 			}
 		}
 	} catch (e) {
-		console.warn("Logout error:", e);
+		log.warn("Logout error:", e);
 	}
 
 	// Always clear local token
@@ -72,7 +75,7 @@ export async function getCurrentUser() {
 			localStorage.removeItem("auth_token");
 			return null;
 		}
-		console.error("Error getting current user:", error);
+		log.error("Error getting current user:", error);
 		throw error;
 	}
 }
@@ -85,7 +88,7 @@ export async function changePassword(userId, oldPassword, newPassword) {
 		await api.auth.changePassword(oldPassword, newPassword);
 		return { success: true };
 	} catch (error) {
-		console.error("Change password error:", error);
+		log.error("Change password error:", error);
 		throw error;
 	}
 }
@@ -98,7 +101,7 @@ export async function resetUserPassword(adminUserId, targetUserId) {
 		const response = await api.users.resetPassword(targetUserId);
 		return response.data;
 	} catch (error) {
-		console.error("Reset password error:", error);
+		log.error("Reset password error:", error);
 		throw error;
 	}
 }
@@ -111,7 +114,7 @@ export async function requiresPasswordChange(userId) {
 		const response = await api.auth.me();
 		return response.data?.user?.password_reset_required === true;
 	} catch (error) {
-		console.error("Error checking password change requirement:", error);
+		log.error("Error checking password change requirement:", error);
 		return false;
 	}
 }
@@ -128,7 +131,7 @@ export async function completePasswordReset(userId, newPassword) {
 		await api.auth.changePassword(null, newPassword);
 		return { success: true, message: "Password changed successfully" };
 	} catch (error) {
-		console.error("Complete password reset error:", error);
+		log.error("Complete password reset error:", error);
 		throw error;
 	}
 }

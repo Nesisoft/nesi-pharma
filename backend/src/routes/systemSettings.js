@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -11,7 +12,7 @@ router.use(tenantIsolation);
 
 // GET /api/v1/system-settings/:key
 // Get a specific setting by key
-router.get('/:key', async (req, res, next) => {
+router.get('/:key', requirePermission('settings.view'), async (req, res, next) => {
   try {
     const { key } = req.params;
 
@@ -41,7 +42,7 @@ router.get('/:key', async (req, res, next) => {
 
 // GET /api/v1/system-settings
 // Get all settings for the organization
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('settings.view'), async (req, res, next) => {
   try {
     const settings = await db('system_settings')
       .where('organization_id', req.organizationId);
@@ -66,7 +67,7 @@ router.get('/', async (req, res, next) => {
 
 // POST /api/v1/system-settings
 // Create or update a setting
-router.post('/', async (req, res, next) => {
+router.post('/', requirePermission('settings.edit_general'), async (req, res, next) => {
   try {
     const { setting_key, setting_value, setting_type } = req.body;
 
@@ -118,7 +119,7 @@ router.post('/', async (req, res, next) => {
 
 // DELETE /api/v1/system-settings/:key
 // Delete a setting
-router.delete('/:key', async (req, res, next) => {
+router.delete('/:key', requirePermission('settings.edit_general'), async (req, res, next) => {
   try {
     const { key } = req.params;
 

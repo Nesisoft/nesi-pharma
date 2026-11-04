@@ -5,6 +5,10 @@
  * All functions are no-ops that maintain the same interface.
  */
 
+import { createLogger } from '../../utils/logger';
+
+const log = createLogger('offlineQueue');
+
 // Queue status constants
 export const QUEUE_STATUS = {
   PENDING: 'pending',
@@ -33,7 +37,7 @@ export const PRIORITY = {
  * Add an operation to the offline queue (no-op)
  */
 export const queueOperation = async () => {
-  console.warn('Offline queue: Enterprise sync not enabled');
+  log.warn('Offline queue: Enterprise sync not enabled');
   throw new Error('Offline operations not available. Enterprise sync not enabled.');
 };
 

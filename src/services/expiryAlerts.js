@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("expiryAlerts");
 
 // Time range options for expiry alerts
 export const EXPIRY_RANGES = {
@@ -44,7 +47,7 @@ export const getExpiryAlerts = async (branchId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting expiry alerts:", error);
+		log.error("Error getting expiry alerts:", error);
 		throw error;
 	}
 };
@@ -65,7 +68,7 @@ export const getExpirySummary = async (branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting expiry summary:", error);
+		log.error("Error getting expiry summary:", error);
 		throw error;
 	}
 };
@@ -81,7 +84,7 @@ export const getExpiringBetween = async (branchId, startDate, endDate) => {
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting expiring products:", error);
+		log.error("Error getting expiring products:", error);
 		throw error;
 	}
 };
@@ -101,7 +104,7 @@ export const markForDisposal = async (
 		});
 		return response.data || { success: true, disposedQuantity: 0 };
 	} catch (error) {
-		console.error("Error marking for disposal:", error);
+		log.error("Error marking for disposal:", error);
 		throw error;
 	}
 };

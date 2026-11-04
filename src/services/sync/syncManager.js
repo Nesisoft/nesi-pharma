@@ -5,6 +5,10 @@
  * All functions are no-ops that maintain the same interface.
  */
 
+import { createLogger } from '../../utils/logger';
+
+const log = createLogger('syncManager');
+
 // Sync configuration (kept for interface compatibility)
 const DEFAULT_POLL_INTERVAL = 30000;
 
@@ -36,7 +40,7 @@ const getClientId = () => {
  * Initialize the sync manager (no-op)
  */
 export const initSync = async () => {
-  console.log('Sync manager: Enterprise sync not enabled');
+  log.info('Sync manager: Enterprise sync not enabled');
   return;
 };
 
@@ -44,7 +48,7 @@ export const initSync = async () => {
  * Start automatic polling (no-op)
  */
 export const startPolling = () => {
-  console.log('Sync polling: Enterprise sync not enabled');
+  log.info('Sync polling: Enterprise sync not enabled');
   return;
 };
 

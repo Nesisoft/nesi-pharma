@@ -228,30 +228,33 @@ export const SupplierInvoices = () => {
     }
 
     try {
-      const grn = postedGRNs.find(g => g.id === grnId);
+      // Fetch GRN details including items from API
+      const response = await api.get(`/goods-receipts/${grnId}`);
+
+      if (!response.success || !response.data) {
+        toast.error('Failed to load GRN details');
+        return;
+      }
+
+      const grn = response.data;
       setSelectedGRN(grn);
 
-      // Get GRN items
-      const grnItems = await db.goods_receipt_items
-        .where('grn_id')
-        .equals(grnId)
-        .toArray();
+      // Convert GRN items to invoice items
+      const items = (grn.items || []).map((item) => ({
+        product_id: item.product_id,
+        grn_item_id: item.id,
+        description: item.product_name || item.product_generic || 'Unknown Product',
+        quantity: item.received_quantity.toString(),
+        unit_cost: item.unit_cost.toString(),
+      }));
 
-      // Convert to invoice items
-      const items = await Promise.all(
-        grnItems.map(async (item) => {
-          const product = await db.products.get(item.product_id);
-          return {
-            product_id: item.product_id,
-            grn_item_id: item.id,
-            description: product?.name || 'Unknown Product',
-            quantity: item.received_quantity.toString(),
-            unit_cost: item.unit_cost.toString(),
-          };
-        })
-      );
+      setInvoiceItems(items.length > 0 ? items : [{
+        product_id: '',
+        description: '',
+        quantity: '',
+        unit_cost: '',
+      }]);
 
-      setInvoiceItems(items);
       setFormData({
         ...formData,
         grnId,

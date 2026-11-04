@@ -5,11 +5,15 @@
  * All functions are no-ops that maintain the same interface.
  */
 
+import { createLogger } from '../../utils/logger';
+
+const log = createLogger('pollingService');
+
 /**
  * Start background polling for changes (no-op)
  */
 export const startPolling = () => {
-  console.log('Polling service: Enterprise sync not enabled');
+  log.info('Polling service: Enterprise sync not enabled');
   return;
 };
 

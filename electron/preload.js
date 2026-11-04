@@ -26,6 +26,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Printing
   print: (options) => ipcRenderer.invoke('print:page', options),
   printToPDF: (options) => ipcRenderer.invoke('print:pdf', options),
+  getPrinters: () => ipcRenderer.invoke('print:getPrinters'),
+  printSilent: (options) => ipcRenderer.invoke('print:silent', options),
+
+  // File operations
+  saveFile: (options) => ipcRenderer.invoke('file:save', options),
+  writeFile: (options) => ipcRenderer.invoke('file:write', options),
 
   // Auto-updater
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),

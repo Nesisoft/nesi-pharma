@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("returns");
 
 // Refund reason options
 export const REFUND_REASONS = {
@@ -65,7 +68,7 @@ export const getSaleForRefund = async (saleId) => {
 			net_amount: sale.net_amount ?? sale.total_amount,
 		};
 	} catch (error) {
-		console.error("Error getting sale for refund:", error);
+		log.error("Error getting sale for refund:", error);
 		throw error;
 	}
 };
@@ -103,7 +106,7 @@ export const processRefund = async (refundData) => {
 			isFullRefund: returnRecord.is_full_refund || false,
 		};
 	} catch (error) {
-		console.error("Error processing refund:", error);
+		log.error("Error processing refund:", error);
 		throw error;
 	}
 };
@@ -125,7 +128,7 @@ export const getReturns = async (branchId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting returns:", error);
+		log.error("Error getting returns:", error);
 		throw error;
 	}
 };
@@ -141,7 +144,7 @@ export const getReturn = async (returnId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting return:", error);
+		log.error("Error getting return:", error);
 		throw error;
 	}
 };
@@ -154,7 +157,7 @@ export const getReturnDetails = async (returnId) => {
 		const response = await api.returns.get(returnId);
 		return response.data;
 	} catch (error) {
-		console.error("Error getting return details:", error);
+		log.error("Error getting return details:", error);
 		throw error;
 	}
 };
@@ -173,7 +176,7 @@ export const getReturnsSummary = async (branchId, period = "today") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting returns summary:", error);
+		log.error("Error getting returns summary:", error);
 		throw error;
 	}
 };
@@ -186,7 +189,7 @@ export const getSaleReturns = async (saleId) => {
 		const response = await api.get(`/sales/${saleId}/returns`);
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting sale returns:", error);
+		log.error("Error getting sale returns:", error);
 		throw error;
 	}
 };

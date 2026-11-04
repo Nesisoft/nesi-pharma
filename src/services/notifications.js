@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("notifications");
 
 // Notification types
 export const NOTIFICATION_TYPES = {
@@ -63,7 +66,7 @@ export const requestNotificationPermission = async () => {
 	}
 
 	if (!("Notification" in window)) {
-		console.warn("Browser does not support notifications");
+		log.warn("Browser does not support notifications");
 		return false;
 	}
 
@@ -90,7 +93,7 @@ export const getNotificationSettings = () => {
 		}
 		return DEFAULT_SETTINGS;
 	} catch (error) {
-		console.error("Error getting notification settings:", error);
+		log.error("Error getting notification settings:", error);
 		return DEFAULT_SETTINGS;
 	}
 };
@@ -103,7 +106,7 @@ export const updateNotificationSettings = (settings) => {
 		localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
 		return true;
 	} catch (error) {
-		console.error("Error updating notification settings:", error);
+		log.error("Error updating notification settings:", error);
 		return false;
 	}
 };
@@ -121,7 +124,7 @@ export const saveNotification = async (organizationId, userId, type, data) => {
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error saving notification:", error);
+		log.error("Error saving notification:", error);
 		return null;
 	}
 };
@@ -144,7 +147,7 @@ export const getUserNotifications = async (userId, options = {}) => {
 			data: n.data ? JSON.parse(n.data) : {},
 		}));
 	} catch (error) {
-		console.error("Error getting notifications:", error);
+		log.error("Error getting notifications:", error);
 		return [];
 	}
 };
@@ -157,7 +160,7 @@ export const markNotificationAsRead = async (notificationId) => {
 		await api.notifications.update(notificationId, { read: true });
 		return true;
 	} catch (error) {
-		console.error("Error marking notification as read:", error);
+		log.error("Error marking notification as read:", error);
 		return false;
 	}
 };
@@ -170,7 +173,7 @@ export const markAllAsRead = async (userId) => {
 		await api.post("/notifications/mark-all-read");
 		return true;
 	} catch (error) {
-		console.error("Error marking all as read:", error);
+		log.error("Error marking all as read:", error);
 		return false;
 	}
 };
@@ -183,7 +186,7 @@ export const getUnreadCount = async (userId) => {
 		const response = await api.get("/notifications/unread-count");
 		return response.data?.count || 0;
 	} catch (error) {
-		console.error("Error getting unread count:", error);
+		log.error("Error getting unread count:", error);
 		return 0;
 	}
 };
@@ -198,7 +201,7 @@ export const deleteOldNotifications = async (userId, daysOld = 30) => {
 		});
 		return response.data?.deleted || 0;
 	} catch (error) {
-		console.error("Error deleting old notifications:", error);
+		log.error("Error deleting old notifications:", error);
 		return 0;
 	}
 };
@@ -241,7 +244,7 @@ export const showNotification = async (
 			});
 			return result.success ? { close: () => {} } : null;
 		} catch (error) {
-			console.error("Error showing Electron notification:", error);
+			log.error("Error showing Electron notification:", error);
 			return null;
 		}
 	}
@@ -265,7 +268,7 @@ export const showNotification = async (
 
 		return notification;
 	} catch (error) {
-		console.error("Error showing notification:", error);
+		log.error("Error showing notification:", error);
 		return null;
 	}
 };
@@ -283,7 +286,7 @@ export const checkStockAlerts = async (branchId) => {
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error checking stock alerts:", error);
+		log.error("Error checking stock alerts:", error);
 		return [];
 	}
 };
@@ -302,7 +305,7 @@ export const checkExpiryAlerts = async (branchId) => {
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error checking expiry alerts:", error);
+		log.error("Error checking expiry alerts:", error);
 		return [];
 	}
 };
@@ -321,7 +324,7 @@ export const checkCashSessionAlerts = async (branchId, userId) => {
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error checking cash session alerts:", error);
+		log.error("Error checking cash session alerts:", error);
 		return null;
 	}
 };
@@ -357,7 +360,7 @@ export const runNotificationChecks = async (branchId, userId) => {
 			timestamp: new Date().toISOString(),
 		};
 	} catch (error) {
-		console.error("Error running notification checks:", error);
+		log.error("Error running notification checks:", error);
 		return null;
 	}
 };

@@ -1,4 +1,7 @@
 import api from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("permissions");
 
 /**
  * Permissions Service
@@ -350,12 +353,12 @@ export const getUserPermissions = async (userId) => {
 	try {
 		const response = await api.get(`/users/${userId}/permissions`);
 		if (!response.success) {
-			console.error("Error getting user permissions:", response.error);
+			log.error("Error getting user permissions:", response.error);
 			return [];
 		}
 		return response.data?.permissions || [];
 	} catch (error) {
-		console.error("Error getting user permissions:", error);
+		log.error("Error getting user permissions:", error);
 		// Return empty array on error (safe default)
 		return [];
 	}
@@ -367,7 +370,7 @@ export const hasPermission = async (userId, permission) => {
 		const permissions = await getUserPermissions(userId);
 		return permissions.includes(permission);
 	} catch (error) {
-		console.error("Error checking permission:", error);
+		log.error("Error checking permission:", error);
 		return false;
 	}
 };
@@ -378,7 +381,7 @@ export const hasAnyPermission = async (userId, permissionList) => {
 		const permissions = await getUserPermissions(userId);
 		return permissionList.some((p) => permissions.includes(p));
 	} catch (error) {
-		console.error("Error checking permissions:", error);
+		log.error("Error checking permissions:", error);
 		return false;
 	}
 };
@@ -389,7 +392,7 @@ export const hasAllPermissions = async (userId, permissionList) => {
 		const permissions = await getUserPermissions(userId);
 		return permissionList.every((p) => permissions.includes(p));
 	} catch (error) {
-		console.error("Error checking permissions:", error);
+		log.error("Error checking permissions:", error);
 		return false;
 	}
 };
@@ -413,7 +416,7 @@ export const setUserPermissions = async (userId, permissions) => {
 		}
 		return true;
 	} catch (error) {
-		console.error("Error setting user permissions:", error);
+		log.error("Error setting user permissions:", error);
 		throw error;
 	}
 };
@@ -427,7 +430,7 @@ export const resetUserPermissions = async (userId) => {
 		}
 		return true;
 	} catch (error) {
-		console.error("Error resetting user permissions:", error);
+		log.error("Error resetting user permissions:", error);
 		throw error;
 	}
 };
@@ -441,7 +444,7 @@ export const hasCustomPermissions = async (userId) => {
 		}
 		return response.data?.hasCustom || false;
 	} catch (error) {
-		console.error("Error checking custom permissions:", error);
+		log.error("Error checking custom permissions:", error);
 		return false;
 	}
 };
@@ -457,7 +460,7 @@ export const getPermissionsDiff = async (userId) => {
 		}
 		return response.data || { added: [], removed: [] };
 	} catch (error) {
-		console.error("Error getting permissions diff:", error);
+		log.error("Error getting permissions diff:", error);
 		throw error;
 	}
 };

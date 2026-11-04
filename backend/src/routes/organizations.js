@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { now, successResponse, errorResponse } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -11,7 +12,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/organizations/current - Get current user's organization
-router.get('/current', async (req, res, next) => {
+router.get('/current', requirePermission('settings.view'), async (req, res, next) => {
   try {
     const organization = await db('organizations')
       .where('id', req.organizationId)
@@ -28,12 +29,8 @@ router.get('/current', async (req, res, next) => {
 });
 
 // PUT /api/v1/organizations/current - Update current user's organization
-router.put('/current', async (req, res, next) => {
+router.put('/current', requirePermission('settings.edit_general'), async (req, res, next) => {
   try {
-    // Only admin can update organization
-    if (req.user.role !== 'admin') {
-      return res.status(403).json(errorResponse('FORBIDDEN', 'Only admin can update organization'));
-    }
 
     const { name, email, phone, address } = req.body;
 
@@ -61,7 +58,7 @@ router.put('/current', async (req, res, next) => {
 });
 
 // GET /api/v1/organizations/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requirePermission('settings.view'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -85,18 +82,13 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // PUT /api/v1/organizations/:id
-router.put('/:id', async (req, res, next) => {
+router.put('/:id', requirePermission('settings.edit_general'), async (req, res, next) => {
   try {
     const { id } = req.params;
 
     // Users can only update their own organization
     if (id !== req.organizationId) {
       return res.status(403).json(errorResponse('FORBIDDEN', 'Access denied'));
-    }
-
-    // Only admin can update organization
-    if (req.user.role !== 'admin') {
-      return res.status(403).json(errorResponse('FORBIDDEN', 'Only admin can update organization'));
     }
 
     const { name, email, phone, address } = req.body;

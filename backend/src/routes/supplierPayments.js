@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/supplier-payments
-router.get('/', async (req, res, next) => {
+router.get('/', requirePermission('suppliers.view'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const { supplier_id, invoice_id, payment_method } = req.query;
@@ -35,7 +36,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/supplier-payments/next-reference - Get next payment reference
-router.get('/next-reference', async (req, res, next) => {
+router.get('/next-reference', requirePermission('suppliers.view'), async (req, res, next) => {
   try {
     const paymentReference = await generateReferenceNumber(db, 'supplier_payments', 'payment_reference', 'PAY', req.organizationId);
     res.json(successResponse({ payment_reference: paymentReference }));
@@ -45,7 +46,7 @@ router.get('/next-reference', async (req, res, next) => {
 });
 
 // POST /api/v1/supplier-payments
-router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.post('/', requirePermission('suppliers.edit'), async (req, res, next) => {
   try {
     const { supplier_id, invoice_id, amount, payment_method, payment_date, reference_number, notes } = req.body;
 

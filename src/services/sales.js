@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("sales");
 
 /**
  * Get all sales for a branch
@@ -24,7 +27,7 @@ export const getSales = async (branchId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting sales:", error);
+		log.error("Error getting sales:", error);
 		throw error;
 	}
 };
@@ -40,7 +43,7 @@ export const getSale = async (saleId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting sale:", error);
+		log.error("Error getting sale:", error);
 		throw error;
 	}
 };
@@ -88,7 +91,7 @@ export const createSale = async (saleData) => {
 		const sale = response.data;
 		return { id: sale.id, saleNumber: sale.sale_number || saleNumber };
 	} catch (error) {
-		console.error("Error creating sale:", error);
+		log.error("Error creating sale:", error);
 		throw error;
 	}
 };
@@ -113,7 +116,7 @@ export const getSalesSummary = async (branchId, startDate, endDate) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting sales summary:", error);
+		log.error("Error getting sales summary:", error);
 		throw error;
 	}
 };
@@ -148,7 +151,7 @@ export const voidSale = async (
 		await api.put(`/sales/${saleId}/void`, { reason });
 		return true;
 	} catch (error) {
-		console.error("Error voiding sale:", error);
+		log.error("Error voiding sale:", error);
 		throw error;
 	}
 };
@@ -161,7 +164,7 @@ export const getSaleItems = async (saleId) => {
 		const response = await api.get(`/sales/${saleId}/items`);
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting sale items:", error);
+		log.error("Error getting sale items:", error);
 		throw error;
 	}
 };
@@ -174,7 +177,7 @@ export const generateSaleNumber = async (branchId) => {
 		const response = await api.get("/sales/next-number");
 		return response.data?.sale_number || `SL-${Date.now()}`;
 	} catch (error) {
-		console.error("Error generating sale number:", error);
+		log.error("Error generating sale number:", error);
 		return `SL-${Date.now()}`;
 	}
 };

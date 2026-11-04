@@ -7,6 +7,9 @@
 
 import db from '../config/database.js';
 import { generateId, now } from './helpers.js';
+import { createLogger } from './logger.js';
+
+const log = createLogger('syncManager');
 
 // Global sync version counter (in-memory, persisted to DB)
 let globalSyncVersion = 0;
@@ -63,9 +66,9 @@ export async function initSyncManager() {
     globalSyncVersion = maxVersion;
     initialized = true;
 
-    console.log(`Sync manager initialized with version: ${globalSyncVersion}`);
+    log.info({ version: globalSyncVersion }, 'Sync manager initialized');
   } catch (error) {
-    console.error('Failed to initialize sync manager:', error);
+    log.error({ err: error }, 'Failed to initialize sync manager');
   }
 }
 
@@ -114,7 +117,7 @@ export async function recordSyncOperation(options) {
     });
   } catch (e) {
     // Sync log table might not exist yet
-    console.warn('Could not log sync operation:', e.message);
+    log.warn({ err: e }, 'Could not log sync operation');
   }
 
   return syncVersion;
@@ -223,7 +226,7 @@ export async function getChangesSince(organizationId, sinceVersion, options = {}
       }
     } catch (e) {
       // Table might not have sync_version column
-      console.warn(`Could not get changes for ${table}:`, e.message);
+      log.warn({ table, err: e }, 'Could not get changes for table');
     }
   }
 
@@ -267,10 +270,10 @@ export async function cleanupSyncLogs(daysToKeep = 7) {
       .where('created_at', '<', cutoffDate.toISOString())
       .delete();
 
-    console.log(`Cleaned up ${deleted} old sync log entries`);
+    log.info({ deleted }, 'Cleaned up old sync log entries');
     return deleted;
   } catch (e) {
-    console.warn('Could not clean up sync logs:', e.message);
+    log.warn({ err: e }, 'Could not clean up sync logs');
     return 0;
   }
 }
@@ -332,7 +335,7 @@ export async function updateSyncStatus(organizationId, clientId, syncVersion) {
       });
     }
   } catch (e) {
-    console.warn('Could not update sync status:', e.message);
+    log.warn({ err: e }, 'Could not update sync status');
   }
 }
 

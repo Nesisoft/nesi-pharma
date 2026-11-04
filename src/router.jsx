@@ -1,5 +1,6 @@
 import React from 'react';
 import { createHashRouter, Navigate } from 'react-router-dom';
+import { Loader2 } from 'lucide-react';
 import { MainLayout } from './components/layout';
 import { Dashboard } from './pages/Dashboard';
 import { POS } from './pages/POS';
@@ -24,15 +25,35 @@ import { PrivacyPolicy } from './pages/PrivacyPolicy';
 import { PurchaseOrders } from './pages/PurchaseOrders';
 import { GoodsReceiving } from './pages/GoodsReceiving';
 import { SupplierInvoices } from './pages/SupplierInvoices';
+import { useAuth } from './hooks/useAuth';
+import appIcon from '/icon.png';
 
-// Protected Route wrapper
+// Protected Route wrapper - validates auth state, not just token presence
 const ProtectedRoute = ({ children }) => {
-  const token = localStorage.getItem('auth_token');
-  
-  if (!token) {
+  const { user, loading } = useAuth();
+
+  // While auth is being verified, show a loading indicator
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-blue-50 to-slate-100 flex items-center justify-center">
+        <div className="text-center">
+          <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center overflow-hidden mx-auto mb-4">
+            <img src={appIcon} alt="Adurofie PMS" className="w-12 h-12 object-contain" />
+          </div>
+          <div className="flex items-center justify-center space-x-2">
+            <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+            <span className="text-slate-600">Verifying session...</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // No valid user (token missing, expired, or invalid) - redirect to login
+  if (!user) {
     return <Navigate to="/login" replace />;
   }
-  
+
   return <MainLayout>{children}</MainLayout>;
 };
 

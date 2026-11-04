@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("customers");
 
 /**
  * Get all customers for an organization
@@ -24,7 +27,7 @@ export const getCustomers = async (organizationId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting customers:", error);
+		log.error("Error getting customers:", error);
 		throw error;
 	}
 };
@@ -40,7 +43,7 @@ export const getCustomer = async (customerId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting customer:", error);
+		log.error("Error getting customer:", error);
 		throw error;
 	}
 };
@@ -59,7 +62,7 @@ export const createCustomer = async (
 		const response = await api.customers.create(customerData);
 		return response.data;
 	} catch (error) {
-		console.error("Error creating customer:", error);
+		log.error("Error creating customer:", error);
 		throw error;
 	}
 };
@@ -77,7 +80,7 @@ export const updateCustomer = async (
 		const response = await api.customers.update(customerId, customerData);
 		return response.data;
 	} catch (error) {
-		console.error("Error updating customer:", error);
+		log.error("Error updating customer:", error);
 		throw error;
 	}
 };
@@ -94,7 +97,7 @@ export const deleteCustomer = async (
 		await api.customers.delete(customerId);
 		return true;
 	} catch (error) {
-		console.error("Error deleting customer:", error);
+		log.error("Error deleting customer:", error);
 		throw error;
 	}
 };
@@ -107,7 +110,7 @@ export const getCustomerPurchaseHistory = async (customerId, branchId) => {
 		const response = await api.get(`/customers/${customerId}/purchases`);
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting customer purchase history:", error);
+		log.error("Error getting customer purchase history:", error);
 		throw error;
 	}
 };
@@ -127,7 +130,7 @@ export const getCustomerStats = async (customerId, branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting customer stats:", error);
+		log.error("Error getting customer stats:", error);
 		throw error;
 	}
 };
@@ -147,7 +150,7 @@ export const searchCustomers = async (organizationId, searchTerm) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error searching customers:", error);
+		log.error("Error searching customers:", error);
 		throw error;
 	}
 };

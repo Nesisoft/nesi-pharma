@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Input, Button, Alert } from '@/components/common';
+import appIcon from '/icon.png';
 import {
-  Package,
   Building,
   User,
   Lock,
@@ -524,14 +524,14 @@ export const Setup = ({ onSetupComplete }) => {
         <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl p-8">
           {/* Logo */}
           <div className="flex justify-center mb-6">
-            <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center">
-              <Package className="w-10 h-10 text-white" />
+            <div className="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center overflow-hidden">
+              <img src={appIcon} alt="Adurofie PMS" className="w-12 h-12 object-contain" />
             </div>
           </div>
 
           {/* Title */}
           <div className="text-center mb-6">
-            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Welcome to PharmaPMS</h1>
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Welcome to Adurofie PMS</h1>
             <p className="text-slate-600 dark:text-slate-300 mt-1">Let's set up your pharmacy management system</p>
           </div>
 

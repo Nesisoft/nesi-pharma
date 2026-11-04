@@ -1,0 +1,271 @@
+/**
+ * Permission Constants
+ * Mirrors frontend permissions for backend validation and enforcement
+ */
+
+// All available permissions grouped by module
+export const PERMISSIONS = {
+  // Dashboard
+  DASHBOARD: {
+    VIEW: 'dashboard.view',
+    VIEW_ANALYTICS: 'dashboard.view_analytics',
+  },
+
+  // Point of Sale
+  POS: {
+    ACCESS: 'pos.access',
+    PROCESS_SALE: 'pos.process_sale',
+    APPLY_DISCOUNT: 'pos.apply_discount',
+    HOLD_CART: 'pos.hold_cart',
+  },
+
+  // Sales
+  SALES: {
+    VIEW: 'sales.view',
+    VIEW_ALL: 'sales.view_all',
+    EXPORT: 'sales.export',
+    PROCESS_REFUND: 'sales.process_refund',
+  },
+
+  // Products
+  PRODUCTS: {
+    VIEW: 'products.view',
+    CREATE: 'products.create',
+    EDIT: 'products.edit',
+    DELETE: 'products.delete',
+    MANAGE_CATEGORIES: 'products.manage_categories',
+  },
+
+  // Inventory
+  INVENTORY: {
+    VIEW: 'inventory.view',
+    ADD_STOCK: 'inventory.add_stock',
+    ADJUST_STOCK: 'inventory.adjust_stock',
+    VIEW_COST_PRICES: 'inventory.view_cost_prices',
+    MANAGE_BATCHES: 'inventory.manage_batches',
+  },
+
+  // Suppliers
+  SUPPLIERS: {
+    VIEW: 'suppliers.view',
+    CREATE: 'suppliers.create',
+    EDIT: 'suppliers.edit',
+    DELETE: 'suppliers.delete',
+  },
+
+  // Customers
+  CUSTOMERS: {
+    VIEW: 'customers.view',
+    CREATE: 'customers.create',
+    EDIT: 'customers.edit',
+    DELETE: 'customers.delete',
+    VIEW_PURCHASE_HISTORY: 'customers.view_purchase_history',
+  },
+
+  // Prescriptions
+  PRESCRIPTIONS: {
+    VIEW: 'prescriptions.view',
+    CREATE: 'prescriptions.create',
+    EDIT: 'prescriptions.edit',
+    DELETE: 'prescriptions.delete',
+    DISPENSE: 'prescriptions.dispense',
+  },
+
+  // Reports
+  REPORTS: {
+    VIEW_BASIC: 'reports.view_basic',
+    VIEW_ADVANCED: 'reports.view_advanced',
+    VIEW_FINANCIAL: 'reports.view_financial',
+    EXPORT: 'reports.export',
+  },
+
+  // Users
+  USERS: {
+    VIEW: 'users.view',
+    CREATE: 'users.create',
+    EDIT: 'users.edit',
+    DELETE: 'users.delete',
+    RESET_PASSWORD: 'users.reset_password',
+    MANAGE_PERMISSIONS: 'users.manage_permissions',
+  },
+
+  // Settings
+  SETTINGS: {
+    VIEW: 'settings.view',
+    EDIT_GENERAL: 'settings.edit_general',
+    EDIT_RECEIPT: 'settings.edit_receipt',
+    MANAGE_FEATURES: 'settings.manage_features',
+  },
+
+  // Audit
+  AUDIT: {
+    VIEW_LOGS: 'audit.view_logs',
+  },
+};
+
+// Flatten permissions for easy lookup
+export const ALL_PERMISSIONS = Object.values(PERMISSIONS).flatMap((module) =>
+  Object.values(module)
+);
+
+// Default permissions for each role
+export const ROLE_DEFAULT_PERMISSIONS = {
+  admin: ALL_PERMISSIONS, // Admin has all permissions
+
+  pharmacist: [
+    // Dashboard
+    'dashboard.view',
+    'dashboard.view_analytics',
+    // POS
+    'pos.access',
+    'pos.process_sale',
+    'pos.apply_discount',
+    'pos.hold_cart',
+    // Sales
+    'sales.view',
+    'sales.view_all',
+    'sales.export',
+    'sales.process_refund',
+    // Products
+    'products.view',
+    'products.create',
+    'products.edit',
+    // Inventory
+    'inventory.view',
+    'inventory.add_stock',
+    'inventory.adjust_stock',
+    'inventory.view_cost_prices',
+    'inventory.manage_batches',
+    // Suppliers
+    'suppliers.view',
+    // Customers
+    'customers.view',
+    'customers.create',
+    'customers.edit',
+    'customers.view_purchase_history',
+    // Prescriptions
+    'prescriptions.view',
+    'prescriptions.create',
+    'prescriptions.edit',
+    'prescriptions.dispense',
+    // Reports
+    'reports.view_basic',
+    'reports.view_advanced',
+    'reports.export',
+    // Settings
+    'settings.view',
+  ],
+
+  technician: [
+    // Dashboard
+    'dashboard.view',
+    // Products
+    'products.view',
+    'products.create',
+    'products.edit',
+    // Inventory
+    'inventory.view',
+    'inventory.add_stock',
+    'inventory.adjust_stock',
+    'inventory.manage_batches',
+    // Suppliers
+    'suppliers.view',
+    // Reports
+    'reports.view_basic',
+    // Settings
+    'settings.view',
+  ],
+
+  cashier: [
+    // Dashboard
+    'dashboard.view',
+    // POS
+    'pos.access',
+    'pos.process_sale',
+    'pos.hold_cart',
+    // Sales
+    'sales.view',
+    // Products
+    'products.view',
+    // Inventory (view only)
+    'inventory.view',
+    // Customers
+    'customers.view',
+    'customers.create',
+  ],
+};
+
+/**
+ * Get effective permissions for a user based on role and custom permissions
+ * @param {string} role - User's role
+ * @param {Array} customPermissions - Array of {permission, granted} objects from DB
+ * @returns {Array} - Array of effective permission strings
+ */
+export const getEffectivePermissions = (role, customPermissions = []) => {
+  // Start with role defaults
+  const roleDefaults = ROLE_DEFAULT_PERMISSIONS[role] || [];
+  const effectiveSet = new Set(roleDefaults);
+
+  // Apply custom permissions (diff from defaults)
+  for (const custom of customPermissions) {
+    if (custom.granted) {
+      // Add permission beyond defaults
+      effectiveSet.add(custom.permission);
+    } else {
+      // Remove permission from defaults
+      effectiveSet.delete(custom.permission);
+    }
+  }
+
+  return Array.from(effectiveSet);
+};
+
+/**
+ * Compute the diff between desired permissions and role defaults
+ * @param {string} role - User's role
+ * @param {Array} desiredPermissions - Array of permission strings user should have
+ * @returns {Array} - Array of {permission, granted} objects to store
+ */
+export const computePermissionsDiff = (role, desiredPermissions) => {
+  const roleDefaults = new Set(ROLE_DEFAULT_PERMISSIONS[role] || []);
+  const desired = new Set(desiredPermissions);
+  const diff = [];
+
+  // Find permissions added beyond defaults
+  for (const permission of desired) {
+    if (!roleDefaults.has(permission)) {
+      diff.push({ permission, granted: true });
+    }
+  }
+
+  // Find permissions removed from defaults
+  for (const permission of roleDefaults) {
+    if (!desired.has(permission)) {
+      diff.push({ permission, granted: false });
+    }
+  }
+
+  return diff;
+};
+
+/**
+ * Validate that all permissions in the array are valid
+ * @param {Array} permissions - Array of permission strings
+ * @returns {Object} - { valid: boolean, invalid: Array }
+ */
+export const validatePermissions = (permissions) => {
+  const invalid = permissions.filter(p => !ALL_PERMISSIONS.includes(p));
+  return {
+    valid: invalid.length === 0,
+    invalid,
+  };
+};
+
+export default {
+  PERMISSIONS,
+  ALL_PERMISSIONS,
+  ROLE_DEFAULT_PERMISSIONS,
+  getEffectivePermissions,
+  computePermissionsDiff,
+  validatePermissions,
+};

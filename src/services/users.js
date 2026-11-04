@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("users");
 
 // Available roles
 export const USER_ROLES = {
@@ -43,7 +46,7 @@ export const getUsers = async (organizationId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting users:", error);
+		log.error("Error getting users:", error);
 		throw error;
 	}
 };
@@ -59,7 +62,7 @@ export const getUser = async (userId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting user:", error);
+		log.error("Error getting user:", error);
 		throw error;
 	}
 };
@@ -75,7 +78,7 @@ export const isUsernameAvailable = async (username, excludeUserId = null) => {
 		});
 		return response.data?.available ?? true;
 	} catch (error) {
-		console.error("Error checking username:", error);
+		log.error("Error checking username:", error);
 		return true;
 	}
 };
@@ -93,7 +96,7 @@ export const isEmailAvailable = async (email, excludeUserId = null) => {
 		});
 		return response.data?.available ?? true;
 	} catch (error) {
-		console.error("Error checking email:", error);
+		log.error("Error checking email:", error);
 		return true;
 	}
 };
@@ -112,17 +115,24 @@ export const createUser = async (
 			throw new Error("Username and password are required");
 		}
 
-		const response = await api.users.create({
+		const payload = {
 			username: userData.username.toLowerCase().trim(),
 			email: userData.email?.toLowerCase().trim() || null,
 			password: userData.password,
 			full_name: userData.full_name?.trim() || null,
 			role: userData.role || USER_ROLES.CASHIER,
-		});
+		};
+
+		// Include custom permissions if provided
+		if (userData.permissions && Array.isArray(userData.permissions)) {
+			payload.permissions = userData.permissions;
+		}
+
+		const response = await api.users.create(payload);
 
 		return response.data;
 	} catch (error) {
-		console.error("Error creating user:", error);
+		log.error("Error creating user:", error);
 		throw error;
 	}
 };
@@ -153,7 +163,7 @@ export const updateUser = async (userId, userData, currentUserId = null) => {
 		const response = await api.users.update(userId, updates);
 		return response.data;
 	} catch (error) {
-		console.error("Error updating user:", error);
+		log.error("Error updating user:", error);
 		throw error;
 	}
 };
@@ -174,7 +184,7 @@ export const resetUserPassword = async (
 		await api.users.update(userId, { password: newPassword });
 		return true;
 	} catch (error) {
-		console.error("Error resetting password:", error);
+		log.error("Error resetting password:", error);
 		throw error;
 	}
 };
@@ -187,7 +197,7 @@ export const toggleUserStatus = async (userId, currentUserId = null) => {
 		const response = await api.put(`/users/${userId}/toggle-status`);
 		return response.data?.is_active;
 	} catch (error) {
-		console.error("Error toggling user status:", error);
+		log.error("Error toggling user status:", error);
 		throw error;
 	}
 };
@@ -200,7 +210,7 @@ export const activateUser = async (userId, currentUserId = null) => {
 		await api.put(`/users/${userId}/activate`);
 		return true;
 	} catch (error) {
-		console.error("Error activating user:", error);
+		log.error("Error activating user:", error);
 		throw error;
 	}
 };
@@ -213,7 +223,7 @@ export const deactivateUser = async (userId, currentUserId = null) => {
 		await api.put(`/users/${userId}/deactivate`);
 		return true;
 	} catch (error) {
-		console.error("Error deactivating user:", error);
+		log.error("Error deactivating user:", error);
 		throw error;
 	}
 };
@@ -230,7 +240,7 @@ export const deleteUser = async (userId, currentUserId) => {
 		await api.users.delete(userId);
 		return true;
 	} catch (error) {
-		console.error("Error deleting user:", error);
+		log.error("Error deleting user:", error);
 		throw error;
 	}
 };
@@ -251,7 +261,7 @@ export const getUserStats = async (userId, branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting user stats:", error);
+		log.error("Error getting user stats:", error);
 		throw error;
 	}
 };
@@ -264,7 +274,7 @@ export const countActiveUsers = async (organizationId) => {
 		const response = await api.get("/users/count", { is_active: 1 });
 		return response.data?.count || 0;
 	} catch (error) {
-		console.error("Error counting users:", error);
+		log.error("Error counting users:", error);
 		throw error;
 	}
 };
@@ -288,7 +298,7 @@ export const updateUserPassword = async (
 		await api.auth.changePassword(currentPassword, newPassword);
 		return true;
 	} catch (error) {
-		console.error("Error updating password:", error);
+		log.error("Error updating password:", error);
 		throw error;
 	}
 };

@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("auditTrail");
 
 // Entity types for audit logging
 export const ENTITY_TYPES = {
@@ -118,7 +121,7 @@ export const logAuditEvent = async (eventData) => {
 
 		return true;
 	} catch (error) {
-		console.error("Error logging audit event:", error);
+		log.error("Error logging audit event:", error);
 		// Don't throw - audit logging should not break main operations
 		return null;
 	}
@@ -168,7 +171,7 @@ export const getAuditLogs = async (organizationId, options = {}) => {
 			hasMore: offset + limit < totalCount,
 		};
 	} catch (error) {
-		console.error("Error getting audit logs:", error);
+		log.error("Error getting audit logs:", error);
 		throw error;
 	}
 };
@@ -188,7 +191,7 @@ export const getAuditSummary = async (organizationId, period = "today") => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting audit summary:", error);
+		log.error("Error getting audit summary:", error);
 		throw error;
 	}
 };
@@ -203,7 +206,7 @@ export const getEntityAuditHistory = async (entityType, entityId) => {
 		);
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting entity audit history:", error);
+		log.error("Error getting entity audit history:", error);
 		throw error;
 	}
 };

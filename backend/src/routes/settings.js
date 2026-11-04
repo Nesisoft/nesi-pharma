@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, errorResponse } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -10,7 +11,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // GET /api/v1/settings/receipt - Get receipt settings
-router.get('/receipt', async (req, res, next) => {
+router.get('/receipt', requirePermission('settings.view'), async (req, res, next) => {
   try {
     // Get organization details
     const organization = await db('organizations')
@@ -58,7 +59,7 @@ router.get('/receipt', async (req, res, next) => {
 });
 
 // GET /api/v1/settings/organization - Get organization settings
-router.get('/organization', async (req, res, next) => {
+router.get('/organization', requirePermission('settings.view'), async (req, res, next) => {
   try {
     const organization = await db('organizations')
       .where('id', req.organizationId)
@@ -75,7 +76,7 @@ router.get('/organization', async (req, res, next) => {
 });
 
 // GET /api/v1/settings/branch - Get current branch settings
-router.get('/branch', async (req, res, next) => {
+router.get('/branch', requirePermission('settings.view'), async (req, res, next) => {
   try {
     const branch = await db('branches')
       .where('id', req.branchId)

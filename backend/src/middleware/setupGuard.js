@@ -6,6 +6,9 @@
  */
 
 import db from '../config/database.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('setupGuard');
 
 // Cache the initialization status to avoid repeated DB queries
 let cachedStatus = null;
@@ -30,7 +33,7 @@ export async function isSystemInitialized() {
     return cachedStatus;
   } catch (error) {
     // If users table doesn't exist yet (migrations not run), system is uninitialized
-    console.error('Setup check error:', error.message);
+    log.warn({ err: error }, 'Setup check error');
     return false;
   }
 }

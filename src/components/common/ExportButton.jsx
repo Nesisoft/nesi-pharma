@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Download, FileSpreadsheet, FileText, ChevronDown } from 'lucide-react';
-import { downloadCSV, downloadExcel } from '@/services/export';
+import { saveCSVNative, saveExcelNative, isNativeSaveAvailable } from '@/services/export';
 import toast from 'react-hot-toast';
 
 export const ExportButton = ({
@@ -17,6 +17,7 @@ export const ExportButton = ({
   const [isOpen, setIsOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const dropdownRef = useRef(null);
+  const isNative = isNativeSaveAvailable();
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -42,12 +43,22 @@ export const ExportButton = ({
     try {
       let result;
       if (format === 'csv') {
-        result = downloadCSV(data, columns, filename);
+        result = await saveCSVNative(data, columns, filename);
       } else {
-        result = downloadExcel(data, columns, filename, sheetName);
+        result = await saveExcelNative(data, columns, filename, sheetName);
       }
 
-      toast.success(`Exported ${data.length} records to ${format.toUpperCase()}`);
+      // Check if user canceled the native save dialog
+      if (result.canceled) {
+        return; // Don't show any message on cancel
+      }
+
+      // Show success with file path if native, or generic message for browser
+      if (result.filePath) {
+        toast.success(`Saved to: ${result.filePath.split(/[\\/]/).pop()}`);
+      } else {
+        toast.success(`Exported ${data.length} records to ${format.toUpperCase()}`);
+      }
     } catch (error) {
       console.error('Export failed:', error);
       toast.error('Failed to export data');

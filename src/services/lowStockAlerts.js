@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("lowStockAlerts");
 
 // Stock status categories
 export const STOCK_STATUS = {
@@ -36,7 +39,7 @@ export const getLowStockAlerts = async (branchId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting low stock alerts:", error);
+		log.error("Error getting low stock alerts:", error);
 		throw error;
 	}
 };
@@ -56,7 +59,7 @@ export const getLowStockSummary = async (branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting low stock summary:", error);
+		log.error("Error getting low stock summary:", error);
 		throw error;
 	}
 };
@@ -69,7 +72,7 @@ export const generateReorderList = async (branchId) => {
 		const response = await api.get("/alerts/stock/reorder-list");
 		return response.data || [];
 	} catch (error) {
-		console.error("Error generating reorder list:", error);
+		log.error("Error generating reorder list:", error);
 		throw error;
 	}
 };

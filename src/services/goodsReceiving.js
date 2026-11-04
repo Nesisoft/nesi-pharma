@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("goodsReceiving");
 
 // GRN Status constants
 export const GRN_STATUS = {
@@ -34,7 +37,7 @@ export const generateGRNNumber = async (organizationId) => {
 		const response = await api.get("/goods-receipts/next-number");
 		return response.data?.grn_number || `GRN-${Date.now()}`;
 	} catch (error) {
-		console.error("Error generating GRN number:", error);
+		log.error("Error generating GRN number:", error);
 		return `GRN-${Date.now()}`;
 	}
 };
@@ -81,7 +84,7 @@ export const createGoodsReceiptDraft = async (
 
 		return { id: response.data.id, grn_number: response.data.grn_number };
 	} catch (error) {
-		console.error("Error creating goods receipt draft:", error);
+		log.error("Error creating goods receipt draft:", error);
 		throw error;
 	}
 };
@@ -94,7 +97,7 @@ export const postGoodsReceipt = async (grnId, userId, branchId) => {
 		const response = await api.put(`/goods-receipts/${grnId}/post`);
 		return response.data;
 	} catch (error) {
-		console.error("Error posting goods receipt:", error);
+		log.error("Error posting goods receipt:", error);
 		throw error;
 	}
 };
@@ -112,7 +115,7 @@ export const quickReceive = async (receiveData, items, userId, branchId) => {
 		);
 		return await postGoodsReceipt(draft.id, userId, branchId);
 	} catch (error) {
-		console.error("Error in quick receive:", error);
+		log.error("Error in quick receive:", error);
 		throw error;
 	}
 };
@@ -144,7 +147,7 @@ export const getGoodsReceipts = async (organizationId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting goods receipts:", error);
+		log.error("Error getting goods receipts:", error);
 		throw error;
 	}
 };
@@ -160,7 +163,7 @@ export const getGoodsReceipt = async (grnId) => {
 		if (error.status === 404) {
 			throw new Error("Goods receipt not found");
 		}
-		console.error("Error getting goods receipt:", error);
+		log.error("Error getting goods receipt:", error);
 		throw error;
 	}
 };
@@ -197,7 +200,7 @@ export const updateGoodsReceiptDraft = async (
 
 		return response.data;
 	} catch (error) {
-		console.error("Error updating goods receipt draft:", error);
+		log.error("Error updating goods receipt draft:", error);
 		throw error;
 	}
 };
@@ -217,7 +220,7 @@ export const cancelGoodsReceiptDraft = async (
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error cancelling goods receipt draft:", error);
+		log.error("Error cancelling goods receipt draft:", error);
 		throw error;
 	}
 };
@@ -230,7 +233,7 @@ export const getGoodsReceiptsForPO = async (poId) => {
 		const response = await api.get(`/purchase-orders/${poId}/goods-receipts`);
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting goods receipts for PO:", error);
+		log.error("Error getting goods receipts for PO:", error);
 		throw error;
 	}
 };
@@ -260,7 +263,7 @@ export const getGRNStatistics = async (
 			}
 		);
 	} catch (error) {
-		console.error("Error getting GRN statistics:", error);
+		log.error("Error getting GRN statistics:", error);
 		throw error;
 	}
 };
@@ -280,7 +283,7 @@ export const getVarianceReport = async (organizationId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting variance report:", error);
+		log.error("Error getting variance report:", error);
 		throw error;
 	}
 };

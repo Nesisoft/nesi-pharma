@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("prescriptions");
 
 /**
  * Get all prescriptions for an organization
@@ -27,7 +30,7 @@ export const getPrescriptions = async (
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting prescriptions:", error);
+		log.error("Error getting prescriptions:", error);
 		throw error;
 	}
 };
@@ -43,7 +46,7 @@ export const getPrescription = async (prescriptionId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting prescription:", error);
+		log.error("Error getting prescription:", error);
 		throw error;
 	}
 };
@@ -74,7 +77,7 @@ export const createPrescription = async (
 
 		return response.data;
 	} catch (error) {
-		console.error("Error creating prescription:", error);
+		log.error("Error creating prescription:", error);
 		throw error;
 	}
 };
@@ -95,7 +98,7 @@ export const updatePrescription = async (prescriptionId, prescriptionData) => {
 		const response = await api.prescriptions.update(prescriptionId, updates);
 		return response.data;
 	} catch (error) {
-		console.error("Error updating prescription:", error);
+		log.error("Error updating prescription:", error);
 		throw error;
 	}
 };
@@ -116,7 +119,7 @@ export const addPrescriptionItem = async (prescriptionId, itemData) => {
 
 		return response.data;
 	} catch (error) {
-		console.error("Error adding prescription item:", error);
+		log.error("Error adding prescription item:", error);
 		throw error;
 	}
 };
@@ -129,7 +132,7 @@ export const updatePrescriptionItem = async (itemId, itemData) => {
 		const response = await api.put(`/prescription-items/${itemId}`, itemData);
 		return response.data;
 	} catch (error) {
-		console.error("Error updating prescription item:", error);
+		log.error("Error updating prescription item:", error);
 		throw error;
 	}
 };
@@ -142,7 +145,7 @@ export const removePrescriptionItem = async (itemId) => {
 		await api.delete(`/prescription-items/${itemId}`);
 		return true;
 	} catch (error) {
-		console.error("Error removing prescription item:", error);
+		log.error("Error removing prescription item:", error);
 		throw error;
 	}
 };
@@ -169,7 +172,7 @@ export const dispensePrescription = async (
 
 		return response.data;
 	} catch (error) {
-		console.error("Error dispensing prescription:", error);
+		log.error("Error dispensing prescription:", error);
 		throw error;
 	}
 };
@@ -184,7 +187,7 @@ export const cancelPrescription = async (prescriptionId, reason) => {
 		});
 		return response.data;
 	} catch (error) {
-		console.error("Error cancelling prescription:", error);
+		log.error("Error cancelling prescription:", error);
 		throw error;
 	}
 };
@@ -209,7 +212,7 @@ export const getPrescriptionStats = async (organizationId, branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting prescription stats:", error);
+		log.error("Error getting prescription stats:", error);
 		throw error;
 	}
 };
@@ -222,7 +225,7 @@ export const getPrescriptionSales = async (prescriptionId) => {
 		const response = await api.get(`/prescriptions/${prescriptionId}/sales`);
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting prescription sales:", error);
+		log.error("Error getting prescription sales:", error);
 		throw error;
 	}
 };

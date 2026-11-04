@@ -1,7 +1,10 @@
 import jwt from 'jsonwebtoken';
 import db from '../config/database.js';
+import { createLogger } from '../utils/logger.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'pharmacy-pms-secret-key-change-in-production';
+const log = createLogger('auth');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'adurofie-pms-secret-key-change-in-production';
 
 /**
  * Middleware to verify JWT token and attach user to request
@@ -79,7 +82,7 @@ export const authenticate = async (req, res, next) => {
       throw jwtError;
     }
   } catch (error) {
-    console.error('Auth middleware error:', error);
+    log.error({ err: error }, 'Auth middleware error');
     return res.status(401).json({
       success: false,
       error: {

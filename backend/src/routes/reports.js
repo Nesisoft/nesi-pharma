@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, errorResponse } from '../utils/helpers.js';
 
 const router = express.Router();
@@ -43,7 +44,7 @@ const getDateRange = (period) => {
 };
 
 // GET /api/v1/reports/dashboard-stats
-router.get('/dashboard-stats', async (req, res, next) => {
+router.get('/dashboard-stats', requirePermission('reports.view_basic', 'dashboard.view_analytics'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -143,7 +144,7 @@ router.get('/dashboard-stats', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/daily-trend
-router.get('/daily-trend', async (req, res, next) => {
+router.get('/daily-trend', requirePermission('reports.view_basic'), async (req, res, next) => {
   try {
     const { days = 7, branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -207,7 +208,7 @@ router.get('/daily-trend', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/profit-analysis
-router.get('/profit-analysis', async (req, res, next) => {
+router.get('/profit-analysis', requirePermission('reports.view_financial'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -297,7 +298,7 @@ router.get('/profit-analysis', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/category-breakdown
-router.get('/category-breakdown', async (req, res, next) => {
+router.get('/category-breakdown', requirePermission('reports.view_basic'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -340,7 +341,7 @@ router.get('/category-breakdown', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/sales-summary
-router.get('/sales-summary', async (req, res, next) => {
+router.get('/sales-summary', requirePermission('reports.view_basic'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -407,7 +408,7 @@ router.get('/sales-summary', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/top-products
-router.get('/top-products', async (req, res, next) => {
+router.get('/top-products', requirePermission('reports.view_basic'), async (req, res, next) => {
   try {
     const { period = 'month', limit = 10, branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -454,7 +455,7 @@ router.get('/top-products', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/low-stock
-router.get('/low-stock', async (req, res, next) => {
+router.get('/low-stock', requirePermission('reports.view_basic', 'inventory.view'), async (req, res, next) => {
   try {
     const { threshold = 10, branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -500,7 +501,7 @@ router.get('/low-stock', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/out-of-stock
-router.get('/out-of-stock', async (req, res, next) => {
+router.get('/out-of-stock', requirePermission('reports.view_basic', 'inventory.view'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -534,7 +535,7 @@ router.get('/out-of-stock', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/inventory-value
-router.get('/inventory-value', async (req, res, next) => {
+router.get('/inventory-value', requirePermission('reports.view_financial', 'inventory.view_cost_prices'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -594,7 +595,7 @@ router.get('/inventory-value', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/sales-by-hour
-router.get('/sales-by-hour', async (req, res, next) => {
+router.get('/sales-by-hour', requirePermission('reports.view_advanced'), async (req, res, next) => {
   try {
     const { period = 'week', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -635,7 +636,7 @@ router.get('/sales-by-hour', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/profit-margin
-router.get('/profit-margin', async (req, res, next) => {
+router.get('/profit-margin', requirePermission('reports.view_financial'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -675,7 +676,7 @@ router.get('/profit-margin', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/sales-by-category
-router.get('/sales-by-category', async (req, res, next) => {
+router.get('/sales-by-category', requirePermission('reports.view_basic'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -762,7 +763,7 @@ router.get('/sales-by-category', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/batch-stock
-router.get('/batch-stock', async (req, res, next) => {
+router.get('/batch-stock', requirePermission('reports.view_basic', 'inventory.view'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -846,7 +847,7 @@ router.get('/batch-stock', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/expiring
-router.get('/expiring', async (req, res, next) => {
+router.get('/expiring', requirePermission('reports.view_basic', 'inventory.view'), async (req, res, next) => {
   try {
     const { days = 90, branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -913,7 +914,7 @@ router.get('/expiring', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/fefo-recommendations
-router.get('/fefo-recommendations', async (req, res, next) => {
+router.get('/fefo-recommendations', requirePermission('reports.view_advanced', 'inventory.view'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -974,7 +975,7 @@ router.get('/fefo-recommendations', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/product-performance - Product performance metrics
-router.get('/product-performance', async (req, res, next) => {
+router.get('/product-performance', requirePermission('reports.view_advanced'), async (req, res, next) => {
   try {
     const { period = 'month', branch_id, limit = 50 } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -1052,7 +1053,7 @@ router.get('/product-performance', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/sales (original)
-router.get('/sales', async (req, res, next) => {
+router.get('/sales', requirePermission('reports.view_basic', 'sales.view'), async (req, res, next) => {
   try {
     const { branch_id, date_from, date_to } = req.query;
 
@@ -1111,7 +1112,7 @@ router.get('/sales', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/inventory (original)
-router.get('/inventory', async (req, res, next) => {
+router.get('/inventory', requirePermission('reports.view_basic', 'inventory.view'), async (req, res, next) => {
   try {
     const { branch_id } = req.query;
 
@@ -1157,7 +1158,7 @@ router.get('/inventory', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/expiry (original - keeping for backwards compatibility)
-router.get('/expiry-details', async (req, res, next) => {
+router.get('/expiry-details', requirePermission('reports.view_basic', 'inventory.view'), async (req, res, next) => {
   try {
     const { branch_id, days } = req.query;
     const daysAhead = parseInt(days) || 30;
@@ -1202,7 +1203,7 @@ router.get('/expiry-details', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/dead-stock - Items with no sales in specified period
-router.get('/dead-stock', async (req, res, next) => {
+router.get('/dead-stock', requirePermission('reports.view_advanced', 'inventory.view'), async (req, res, next) => {
   try {
     const { days = 90, branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;
@@ -1324,7 +1325,7 @@ router.get('/dead-stock', async (req, res, next) => {
 });
 
 // GET /api/v1/reports/period-comparison - Compare two periods
-router.get('/period-comparison', async (req, res, next) => {
+router.get('/period-comparison', requirePermission('reports.view_advanced'), async (req, res, next) => {
   try {
     const { period1 = 'week', period2 = 'month', branch_id } = req.query;
     const branchFilter = branch_id || req.branchId;

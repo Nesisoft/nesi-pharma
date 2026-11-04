@@ -161,9 +161,9 @@ async function startBackend() {
           console.error(error.message, nodeError);
           dialog.showErrorBox(
             'Node.js Required',
-            'PharmaPMS requires Node.js to be installed on your system.\n\n' +
+            'Adurofie PMS requires Node.js to be installed on your system.\n\n' +
             'Please download and install Node.js from:\nhttps://nodejs.org/\n\n' +
-            'After installing Node.js, restart PharmaPMS.'
+            'After installing Node.js, restart Adurofie PMS.'
           );
           reject(error);
           return;
@@ -412,6 +412,142 @@ function setupIpcHandlers() {
     return pdfData;
   });
 
+  // Get list of available printers
+  ipcMain.handle('print:getPrinters', async () => {
+    try {
+      const printers = await mainWindow.webContents.getPrintersAsync();
+      return {
+        success: true,
+        printers: printers.map(p => ({
+          name: p.name,
+          displayName: p.displayName || p.name,
+          description: p.description,
+          status: p.status,
+          isDefault: p.isDefault,
+        })),
+      };
+    } catch (error) {
+      console.error('Failed to get printers:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  // Print silently to a specific printer (for thermal receipt printers)
+  ipcMain.handle('print:silent', async (event, options = {}) => {
+    try {
+      const { printerName, html, pageSize } = options;
+
+      // Create a hidden window for printing
+      const printWindow = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+        },
+      });
+
+      // Load the HTML content
+      await printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+
+      // Wait for content to be ready
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      // Print options for thermal receipt printer
+      const printOptions = {
+        silent: true,
+        printBackground: true,
+        deviceName: printerName,
+        ...(pageSize && {
+          pageSize: pageSize, // e.g., { width: 80000, height: 297000 } in microns for 80mm
+        }),
+      };
+
+      // Execute print
+      const success = await new Promise((resolve) => {
+        printWindow.webContents.print(printOptions, (success, failureReason) => {
+          resolve({ success, failureReason });
+        });
+      });
+
+      // Close the hidden print window
+      printWindow.close();
+
+      return success;
+    } catch (error) {
+      console.error('Silent print failed:', error);
+      return { success: false, failureReason: error.message };
+    }
+  });
+
+  // Save file to disk with native dialog
+  ipcMain.handle('file:save', async (event, options = {}) => {
+    try {
+      const { data, filename, filters, title, defaultPath } = options;
+
+      // Show save dialog
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: title || 'Save File',
+        defaultPath: defaultPath || filename,
+        filters: filters || [
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      });
+
+      if (result.canceled || !result.filePath) {
+        return { success: false, canceled: true };
+      }
+
+      // Convert data to buffer if it's a base64 string
+      let fileData = data;
+      if (typeof data === 'string' && data.startsWith('data:')) {
+        // Handle data URL (base64)
+        const base64Data = data.split(',')[1];
+        fileData = Buffer.from(base64Data, 'base64');
+      } else if (typeof data === 'string') {
+        // Plain string content
+        fileData = Buffer.from(data, 'utf-8');
+      } else if (Array.isArray(data)) {
+        // Uint8Array from PDF
+        fileData = Buffer.from(data);
+      }
+
+      // Write file to disk
+      fs.writeFileSync(result.filePath, fileData);
+
+      return {
+        success: true,
+        filePath: result.filePath,
+      };
+    } catch (error) {
+      console.error('File save failed:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  // Save file directly without dialog (for auto-save/temp files)
+  ipcMain.handle('file:write', async (event, options = {}) => {
+    try {
+      const { filePath, data } = options;
+
+      let fileData = data;
+      if (typeof data === 'string' && data.startsWith('data:')) {
+        const base64Data = data.split(',')[1];
+        fileData = Buffer.from(base64Data, 'base64');
+      } else if (typeof data === 'string') {
+        fileData = Buffer.from(data, 'utf-8');
+      } else if (Array.isArray(data)) {
+        fileData = Buffer.from(data);
+      }
+
+      fs.writeFileSync(filePath, fileData);
+
+      return { success: true, filePath };
+    } catch (error) {
+      console.error('File write failed:', error);
+      return { success: false, error: error.message };
+    }
+  });
+
   // Check for updates
   ipcMain.handle('updater:check', async () => {
     if (!isDev) {
@@ -430,7 +566,7 @@ function setupIpcHandlers() {
 
     try {
       const notification = new Notification({
-        title: options.title || 'PharmaPMS',
+        title: options.title || 'Adurofie PMS',
         body: options.body || '',
         icon: options.icon || path.join(__dirname, '..', 'public', 'icon.png'),
         silent: options.silent || false,
@@ -484,7 +620,7 @@ function createTray() {
 
   const icon = nativeImage.createFromPath(iconPath);
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip('PharmaPMS');
+  tray.setToolTip('Adurofie PMS');
 
   tray.on('click', () => {
     if (mainWindow) {
@@ -501,7 +637,7 @@ function createTray() {
  * App lifecycle events
  */
 app.whenReady().then(async () => {
-  console.log('PharmaPMS Desktop starting...');
+  console.log('Adurofie PMS Desktop starting...');
 
   // Setup IPC handlers
   setupIpcHandlers();

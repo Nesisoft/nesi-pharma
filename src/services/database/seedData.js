@@ -1,4 +1,7 @@
 import db, { generateId, now } from './db';
+import { createLogger } from '../../utils/logger';
+
+const log = createLogger('seedData');
 
 /**
  * Database Seed Script
@@ -31,12 +34,12 @@ const hashPassword = (password) => {
 
 export const seedDatabase = async () => {
   try {
-    console.log('Starting database seed...');
+    log.info('Starting database seed...');
 
     // Check if data already exists
     const existingOrgs = await db.organizations.count();
     if (existingOrgs > 0) {
-      console.log('Database already has data. Skipping seed.');
+      log.info('Database already has data. Skipping seed.');
       return { success: false, message: 'Database already seeded' };
     }
 
@@ -477,13 +480,13 @@ export const seedDatabase = async () => {
       created_at: daysAgo(365),
     });
 
-    console.log('Database seed completed successfully!');
-    console.log('-----------------------------------');
-    console.log('Login Credentials:');
-    console.log('  Admin: admin / admin123');
-    console.log('  Pharmacist: pharmacist / pharm123');
-    console.log('  Cashier: cashier / cash123');
-    console.log('-----------------------------------');
+    log.info('Database seed completed successfully!');
+    log.info('-----------------------------------');
+    log.info('Login Credentials:');
+    log.info('  Admin: admin / admin123');
+    log.info('  Pharmacist: pharmacist / pharm123');
+    log.info('  Cashier: cashier / cash123');
+    log.info('-----------------------------------');
 
     return {
       success: true,
@@ -499,7 +502,7 @@ export const seedDatabase = async () => {
       },
     };
   } catch (error) {
-    console.error('Error seeding database:', error);
+    log.error('Error seeding database:', error);
     throw error;
   }
 };
@@ -507,7 +510,7 @@ export const seedDatabase = async () => {
 // Function to clear all data and reseed
 export const resetAndSeedDatabase = async () => {
   try {
-    console.log('Clearing all database tables...');
+    log.info('Clearing all database tables...');
 
     // Clear all tables
     await Promise.all([
@@ -547,11 +550,11 @@ export const resetAndSeedDatabase = async () => {
       db.supplier_payments.clear(),
     ]);
 
-    console.log('All tables cleared. Starting seed...');
+    log.info('All tables cleared. Starting seed...');
 
     return await seedDatabase();
   } catch (error) {
-    console.error('Error resetting database:', error);
+    log.error('Error resetting database:', error);
     throw error;
   }
 };

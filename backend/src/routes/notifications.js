@@ -1,12 +1,14 @@
 import express from 'express';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { loadPermissions } from '../middleware/permissions.js';
 import { successResponse } from '../utils/helpers.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+router.use(loadPermissions);
 
 // Note: Notifications table doesn't exist yet.
 // These are stub endpoints that return empty results to prevent frontend errors.

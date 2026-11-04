@@ -3,6 +3,9 @@ import knexConfig from '../../knexfile.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('database');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,7 +20,7 @@ const db = Knex(config);
 let dbRead = null;
 if (tier === 'enterprise' && knexConfig.enterprise_read && process.env.DB_READ_HOST) {
   dbRead = Knex(knexConfig.enterprise_read);
-  console.log('Enterprise read replica configured');
+  log.info('Enterprise read replica configured');
 }
 
 // Ensure data directory exists for SQLite
@@ -33,15 +36,15 @@ export async function initializeDatabase() {
 
   if (dataDir && !fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
-    console.log(`Created data directory: ${dataDir}`);
+    log.info({ dataDir }, 'Created data directory');
   }
 
   // Run migrations
   try {
     await db.migrate.latest();
-    console.log('Migrations completed successfully');
+    log.info('Migrations completed successfully');
   } catch (error) {
-    console.error('Migration failed:', error);
+    log.error({ err: error }, 'Migration failed');
     throw error;
   }
 

@@ -6,6 +6,9 @@
  */
 
 import { api } from "../api/client";
+import { createLogger } from "../utils/logger";
+
+const log = createLogger("suppliers");
 
 /**
  * Get all suppliers for an organization
@@ -23,7 +26,7 @@ export const getSuppliers = async (organizationId, options = {}) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting suppliers:", error);
+		log.error("Error getting suppliers:", error);
 		throw error;
 	}
 };
@@ -39,7 +42,7 @@ export const getSupplier = async (supplierId) => {
 		if (error.status === 404) {
 			return null;
 		}
-		console.error("Error getting supplier:", error);
+		log.error("Error getting supplier:", error);
 		throw error;
 	}
 };
@@ -59,7 +62,7 @@ export const isSupplierNameAvailable = async (
 		});
 		return response.data?.available ?? true;
 	} catch (error) {
-		console.error("Error checking supplier name:", error);
+		log.error("Error checking supplier name:", error);
 		return true; // Allow creation on error
 	}
 };
@@ -91,7 +94,7 @@ export const createSupplier = async (
 
 		return response.data;
 	} catch (error) {
-		console.error("Error creating supplier:", error);
+		log.error("Error creating supplier:", error);
 		throw error;
 	}
 };
@@ -122,7 +125,7 @@ export const updateSupplier = async (
 
 		return response.data;
 	} catch (error) {
-		console.error("Error updating supplier:", error);
+		log.error("Error updating supplier:", error);
 		throw error;
 	}
 };
@@ -139,7 +142,7 @@ export const toggleSupplierStatus = async (
 		const response = await api.put(`/suppliers/${supplierId}/toggle-status`);
 		return response.data?.is_active;
 	} catch (error) {
-		console.error("Error toggling supplier status:", error);
+		log.error("Error toggling supplier status:", error);
 		throw error;
 	}
 };
@@ -160,7 +163,7 @@ export const deleteSupplier = async (
 		await api.suppliers.delete(supplierId);
 		return true;
 	} catch (error) {
-		console.error("Error deleting supplier:", error);
+		log.error("Error deleting supplier:", error);
 		throw error;
 	}
 };
@@ -179,7 +182,7 @@ export const getSupplierPurchaseHistory = async (
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting supplier purchase history:", error);
+		log.error("Error getting supplier purchase history:", error);
 		throw error;
 	}
 };
@@ -200,7 +203,7 @@ export const getSupplierStats = async (supplierId, branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting supplier stats:", error);
+		log.error("Error getting supplier stats:", error);
 		throw error;
 	}
 };
@@ -220,7 +223,7 @@ export const searchSuppliers = async (organizationId, searchTerm) => {
 
 		return response.data || [];
 	} catch (error) {
-		console.error("Error searching suppliers:", error);
+		log.error("Error searching suppliers:", error);
 		throw error;
 	}
 };
@@ -233,7 +236,7 @@ export const countActiveSuppliers = async (organizationId) => {
 		const response = await api.get("/suppliers/count", { is_active: 1 });
 		return response.data?.count || 0;
 	} catch (error) {
-		console.error("Error counting suppliers:", error);
+		log.error("Error counting suppliers:", error);
 		throw error;
 	}
 };
@@ -260,7 +263,7 @@ export const getSupplierPerformance = async (supplierId, branchId) => {
 			}
 		);
 	} catch (error) {
-		console.error("Error getting supplier performance:", error);
+		log.error("Error getting supplier performance:", error);
 		throw error;
 	}
 };
@@ -279,7 +282,7 @@ export const getSupplierPurchaseOrders = async (
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting supplier purchase orders:", error);
+		log.error("Error getting supplier purchase orders:", error);
 		throw error;
 	}
 };
@@ -298,7 +301,7 @@ export const getSupplierGoodsReceipts = async (
 		});
 		return response.data || [];
 	} catch (error) {
-		console.error("Error getting supplier goods receipts:", error);
+		log.error("Error getting supplier goods receipts:", error);
 		throw error;
 	}
 };
