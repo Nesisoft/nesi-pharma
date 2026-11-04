@@ -125,8 +125,9 @@ supplier returns with credit notes, reorder-to-PO.
 - Select the database with `DB_CLIENT`/`DATABASE_URL`, not `NODE_ENV`; delete the unused
   MySQL knex profiles until a server edition exists.
 - Backend API tests (`backend/test`, `cd backend && npm test`) cover sales, returns, GRN,
-  supplier invoices/payments and stock changes; add cash sessions and reports, and run
-  both suites in CI.
+  supplier invoices/payments and stock changes; add cash sessions and reports. CI
+  (`.github/workflows/ci.yml`) runs them, the Vitest suite and the Vite build on every PR;
+  make those checks required on `main` and add lint once the problems below are fixed.
 - One shared request/response schema (zod) for frontend and backend + contract tests;
   many query parameters are silently ignored today.
 - 272 real lint problems remain (mostly unused variables); split Settings.jsx (2,476

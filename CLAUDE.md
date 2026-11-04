@@ -16,6 +16,9 @@ npm run electron:dist:win                # installer -> release/
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 ```
 
+CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs the backend tests, the Vitest
+suite and `npm run build` on every pull request and push to `main`. Lint is not in CI yet.
+
 ## Architecture
 
 - `electron/main.js` - main process. Single-instance lock; spawns `backend/src/index.js`
