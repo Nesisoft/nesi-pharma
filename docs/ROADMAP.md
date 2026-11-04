@@ -54,11 +54,8 @@ These produce wrong numbers or lost data today. Do them before new features.
 
 ## 2. Counter (POS) UX
 
-Now: barcode scans use a stale cart (second scan replaces the cart) - use functional
-state updates; batch modal keeps only the last selected batch; receipt printing fails in
-the packaged app (`window.open` is denied) - route through `printSilent` with the saved
-printer and 58/80 mm settings; paging: Products, Inventory, Sales and pickers silently
-stop at 50/100 rows - server-side search and paging everywhere.
+Now: paging: Products, Inventory, Sales and pickers silently stop at 50/100 rows -
+server-side search and paging everywhere.
 
 Next: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
 Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone with
@@ -77,7 +74,7 @@ receipts, customer-facing display.
 
 Now: searchable product combobox for PO/GRN/invoices; GRN row validation (no silent
 skipping); settings that do nothing (receipt header, TIN, tax rate, alert thresholds) -
-wire or hide; plain `href="/..."` links replaced with router links.
+wire or hide.
 
 Next: Accounts Payable page (balances, aging 30/60/90, statements, bulk payments);
 report layout with date-range picker, Export (CSV/real XLSX/PDF) and Print on every

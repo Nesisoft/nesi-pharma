@@ -33,7 +33,7 @@ import {
   getDeadStockReport,
 } from '@/services/reports';
 import { formatCurrency } from '@/services/receipt';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 
 export const Reports = () => {
@@ -281,12 +281,12 @@ export const Reports = () => {
                 <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
                   Unlock comprehensive sales analytics to understand your business performance better.
                 </p>
-                <a
-                  href="/settings"
+                <Link
+                  to="/settings"
                   className="inline-flex items-center px-6 py-3 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors"
                 >
                   Upgrade to Standard or Higher
-                </a>
+                </Link>
               </div>
             </Card>
           ) : (
@@ -540,12 +540,12 @@ export const Reports = () => {
                 <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
                   Get detailed insights into your inventory levels, values, and stock health.
                 </p>
-                <a
-                  href="/settings"
+                <Link
+                  to="/settings"
                   className="inline-flex items-center px-6 py-3 bg-green-600 text-white font-medium rounded-lg hover:bg-green-700 transition-colors"
                 >
                   Upgrade to Standard or Higher
-                </a>
+                </Link>
               </div>
             </Card>
           ) : (
@@ -929,12 +929,12 @@ export const Reports = () => {
                 <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
                   Identify trends and patterns by comparing different periods side by side.
                 </p>
-                <a
-                  href="/settings"
+                <Link
+                  to="/settings"
                   className="inline-flex items-center px-6 py-3 bg-purple-600 text-white font-medium rounded-lg hover:bg-purple-700 transition-colors"
                 >
                   Upgrade to Standard or Higher
-                </a>
+                </Link>
               </div>
             </Card>
           ) : (

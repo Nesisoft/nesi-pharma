@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, Input, Button, Modal, Select, Badge } from '@/components/common';
 import { POSCart, Receipt, HeldCartsDrawer, OpenCashSessionModal, BatchSelectionModal } from '@/components/features';
-import { Search, Scan, CreditCard, Banknote, ScanLine, Volume2, VolumeX, Printer, X, CheckCircle, User, Phone, Plus, Trash2, Split, Download } from 'lucide-react';
+import { Search, Scan, CreditCard, Banknote, ScanLine, Volume2, VolumeX, Printer, X, CheckCircle, User, Phone, Plus, Trash2, Split, Download, Loader2 } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
@@ -12,6 +12,8 @@ import { generateReceiptData, printReceipt, downloadReceiptPDF } from '@/service
 import { holdCart, getHeldCartsCount, cleanupExpiredCarts } from '@/services/heldCarts';
 import { getCurrentSession } from '@/services/cashReconciliation';
 import { createSale } from '@/services/sales';
+import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals } from '@/utils/cart';
+import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
 
 // Simple unique ID generator for payment splits
@@ -36,6 +38,11 @@ export const POS = () => {
     const [receiptData, setReceiptData] = useState(null);
     const [isPrinting, setIsPrinting] = useState(false);
     const [isDownloading, setIsDownloading] = useState(false);
+    // Complete Sale in flight: the ref blocks a second call before the re-render disables the button
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const submittingRef = useRef(false);
+    // One key per checkout, so retrying Complete Sale can't record the sale twice
+    const checkoutKeyRef = useRef(null);
     const searchInputRef = useRef(null);
 
     // Hold cart states
@@ -64,8 +71,9 @@ export const POS = () => {
     const [showBatchModal, setShowBatchModal] = useState(false);
     const [selectedProductForBatch, setSelectedProductForBatch] = useState(null);
 
-    // Barcode scanner handler
-    const handleBarcodeScanned = useCallback((barcode) => {
+    // Barcode scanner handler. The scanner hook always calls the latest version of this
+    // function, and the cart itself only changes through setCartItems(prev => ...).
+    const handleBarcodeScanned = (barcode) => {
         // Play beep sound if enabled
         if (soundEnabled) {
             playBeepSound();
@@ -79,30 +87,26 @@ export const POS = () => {
 
         if (product) {
             addToCartByBarcode(product);
-            toast.success(`Scanned: ${product.name}`, {
-                icon: '📦',
-                duration: 2000,
-            });
         } else {
             // Try to find in product_barcodes table (alternative barcodes)
             findProductByAlternativeBarcode(barcode);
         }
-    }, [products, soundEnabled]);
+    };
 
     // Initialize barcode scanner (only if feature is enabled)
-    // USB barcode scanners type quickly (10-100ms per char) and end with Enter
+    // USB barcode scanners type quickly (10-100ms per char) and end with Enter.
+    // Paused while paying or typing a code by hand, so a scan can't change the cart then.
     const {
         isScanning,
         scannerEnabled,
-        lastScannedCode,
         toggleScanner,
         manualScan
     } = useBarcodeScanner({
         onScan: handleBarcodeScanned,
         minLength: 3,
         maxDelay: 100, // Allow up to 100ms between characters for slower scanners
-        enabled: barcodeScanningEnabled,
-        preventDefault: true, // Prevent Enter from submitting forms
+        enabled: barcodeScanningEnabled && !showPaymentModal && !showManualBarcodeModal,
+        preventDefault: true, // The scan's Enter must not also reach the search box or a form
     });
 
     // Play beep sound for successful scan
@@ -126,70 +130,34 @@ export const POS = () => {
         }
     };
 
-    // Find product by alternative barcode
+    // Find product by alternative barcode (not on the loaded product itself)
     const findProductByAlternativeBarcode = async (barcode) => {
         try {
-            // First check if product with this barcode exists in our loaded products
-            const product = products.find(p =>
-                p.barcode === barcode ||
-                p.barcode?.toLowerCase() === barcode.toLowerCase()
-            );
-
-            if (product) {
-                addToCartByBarcode(product);
-                toast.success(`Scanned: ${product.name}`, {
-                    icon: '📦',
-                    duration: 2000,
-                });
-                return;
-            }
-
-            // If not found in loaded products, try API search
             const response = await api.get('/products', { barcode, is_active: 1 });
             if (response.success && response.data?.length > 0) {
-                const apiProduct = response.data[0];
-                // Try to find in our loaded products by ID
-                const matchedProduct = products.find(p => p.id === apiProduct.id);
+                // Only sell products loaded for the POS (they carry stock and batches)
+                const matchedProduct = products.find(p => p.id === response.data[0].id);
                 if (matchedProduct) {
                     addToCartByBarcode(matchedProduct);
-                    toast.success(`Scanned: ${matchedProduct.name}`, {
-                        icon: '📦',
-                        duration: 2000,
-                    });
                     return;
                 }
             }
-
-            toast.error(`Product not found for barcode: ${barcode}`, {
-                icon: '❌',
-                duration: 3000,
-            });
         } catch (error) {
-            toast.error(`Product not found for barcode: ${barcode}`);
+            console.error('Error looking up barcode:', error);
         }
+        toast.error(`Product not found for barcode: ${barcode}`, {
+            icon: '❌',
+            duration: 3000,
+        });
     };
 
-    // Add to cart (used by barcode scanner) - auto-selects FEFO batch
+    // Add to cart (used by barcode scanner) - auto-selects FEFO batch (no batch modal)
     const addToCartByBarcode = (product) => {
-        // For barcode scanning, auto-select FEFO batch (don't show modal)
-        const batch = getFEFOBatch(product);
-        if (batch) {
-            addItemWithBatch(product, batch, 1);
-        } else {
-            // Fallback for products without batch info
-            const existingIndex = cartItems.findIndex(item => item.id === product.id);
-            if (existingIndex >= 0) {
-                const newItems = [...cartItems];
-                if (newItems[existingIndex].quantity < product.stock) {
-                    newItems[existingIndex].quantity += 1;
-                    setCartItems(newItems);
-                } else {
-                    toast.error('Insufficient stock');
-                }
-            } else {
-                setCartItems(prev => [...prev, { ...product, quantity: 1 }]);
-            }
+        // A scan while the search box has focus also typed the code into it
+        if (document.activeElement === searchInputRef.current) {
+            setSearchTerm('');
         }
+        addItemWithBatch(product, getFEFOBatch(product), 1);
     };
 
     // Handle manual barcode entry
@@ -324,24 +292,9 @@ export const POS = () => {
         }
     };
 
-    // Handle restoring a cart
+    // Handle restoring a cart: merge into the current cart or replace it
     const handleRestoreCart = (items, merge = false) => {
-        if (merge && cartItems.length > 0) {
-            // Merge items with existing cart
-            const mergedItems = [...cartItems];
-            items.forEach(newItem => {
-                const existingIndex = mergedItems.findIndex(item => item.id === newItem.id);
-                if (existingIndex >= 0) {
-                    mergedItems[existingIndex].quantity += newItem.quantity;
-                } else {
-                    mergedItems.push(newItem);
-                }
-            });
-            setCartItems(mergedItems);
-        } else {
-            // Replace current cart
-            setCartItems(items);
-        }
+        setCartItems(prev => (merge ? mergeCartLines(prev, items) : items));
         loadHeldCartsCount();
     };
 
@@ -386,47 +339,30 @@ export const POS = () => {
         return product.batches[0];
     };
 
-    // Add item with specific batch to cart
+    // Add a product from a batch (or the product itself when batch is null) to the cart.
+    // cartItems only picks the message; the update itself runs on the latest cart.
     const addItemWithBatch = (product, batch, quantity = 1) => {
-        // Create a unique cart item key using product ID and batch
-        const cartItemKey = `${product.id}-${batch.batch_number}`;
-        const existingIndex = cartItems.findIndex(
-            item => item.id === product.id && item.batch_number === batch.batch_number
-        );
-
-        if (existingIndex >= 0) {
-            const newItems = [...cartItems];
-            const newQty = newItems[existingIndex].quantity + quantity;
-            if (newQty <= batch.stock) {
-                newItems[existingIndex].quantity = newQty;
-                setCartItems(newItems);
-                toast.success(`Increased ${product.name} quantity`);
-            } else {
-                toast.error('Insufficient stock in this batch');
-            }
-        } else {
-            const cartItem = {
-                ...product,
-                quantity,
-                // Batch-specific info
-                batch_number: batch.batch_number,
-                expiry_date: batch.expiry_date,
-                inventory_id: batch.inventory_id,
-                price: batch.price,
-                cost_price: batch.cost_price,
-                stock: batch.stock, // Stock for this specific batch
-            };
-            setCartItems([...cartItems, cartItem]);
-            toast.success(`Added ${product.name} to cart`);
+        const { status } = addCartLine(cartItems, product, batch, quantity);
+        if (status === 'insufficient_stock') {
+            toast.error(batch ? 'Insufficient stock in this batch' : 'Insufficient stock');
+            return;
         }
+        setCartItems(prev => addCartLine(prev, product, batch, quantity).items);
+        toast.success(status === 'increased' ? `Increased ${product.name} quantity` : `Added ${product.name} to cart`);
     };
 
-    // Handle batch selection from modal
+    // Handle batch selection from modal: add every selected batch in one update
     const handleBatchSelect = (selectedBatches) => {
-        if (!selectedProductForBatch || selectedBatches.length === 0) return;
+        const product = selectedProductForBatch;
+        if (!product || selectedBatches.length === 0) return;
 
-        for (const batch of selectedBatches) {
-            addItemWithBatch(selectedProductForBatch, batch, batch.quantity || 1);
+        const { added, rejected } = addCartBatches(cartItems, product, selectedBatches);
+        setCartItems(prev => addCartBatches(prev, product, selectedBatches).items);
+        if (added.length > 0) {
+            toast.success(`Added ${product.name} to cart${added.length > 1 ? ` (${added.length} batches)` : ''}`);
+        }
+        if (rejected.length > 0) {
+            toast.error(`Insufficient stock in batch ${rejected.map(b => b.batch_number).join(', ')}`);
         }
         setSelectedProductForBatch(null);
     };
@@ -441,46 +377,23 @@ export const POS = () => {
         }
 
         // Single batch or no batch info - use FEFO batch or product directly
-        const batch = getFEFOBatch(product);
-        if (batch) {
-            addItemWithBatch(product, batch, 1);
-        } else {
-            // Fallback for products without batch info (shouldn't happen normally)
-            const existingIndex = cartItems.findIndex(item => item.id === product.id);
-            if (existingIndex >= 0) {
-                const newItems = [...cartItems];
-                if (newItems[existingIndex].quantity < product.stock) {
-                    newItems[existingIndex].quantity += 1;
-                    setCartItems(newItems);
-                    toast.success(`Increased ${product.name} quantity`);
-                } else {
-                    toast.error('Insufficient stock');
-                }
-            } else {
-                setCartItems([...cartItems, { ...product, quantity: 1 }]);
-                toast.success(`Added ${product.name} to cart`);
-            }
-        }
+        addItemWithBatch(product, getFEFOBatch(product), 1);
     };
 
     const updateQuantity = (index, newQuantity) => {
-        if (newQuantity < 1) {
-        removeItem(index);
-        return;
+        const { status } = setCartLineQuantity(cartItems, index, newQuantity);
+        if (status === 'insufficient_stock') {
+            toast.error('Insufficient stock');
+            return;
         }
-        
-        const newItems = [...cartItems];
-        if (newQuantity <= newItems[index].stock) {
-        newItems[index].quantity = newQuantity;
-        setCartItems(newItems);
-        } else {
-        toast.error('Insufficient stock');
+        setCartItems(prev => setCartLineQuantity(prev, index, newQuantity).items);
+        if (status === 'removed') {
+            toast.success('Item removed from cart');
         }
     };
 
     const removeItem = (index) => {
-        const newItems = cartItems.filter((_, i) => i !== index);
-        setCartItems(newItems);
+        setCartItems(prev => removeCartLine(prev, index));
         toast.success('Item removed from cart');
     };
 
@@ -493,6 +406,7 @@ export const POS = () => {
         setPaymentMethod('Cash');
         setAmountTendered('');
         setPaymentSplits([]);
+        checkoutKeyRef.current = globalThis.crypto?.randomUUID?.() ?? generateId();
         setShowPaymentModal(true);
     };
 
@@ -522,60 +436,33 @@ export const POS = () => {
         ));
     };
 
-    const getTotalSplitAmount = () => {
-        return paymentSplits.reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
-    };
-
-    const getCartSubtotal = () => {
-        return cartItems.reduce((sum, item) => sum + (item.quantity * item.price), 0);
-    };
-
-    const getCartDiscountAmount = () => {
-        const subtotal = getCartSubtotal();
-        const discountValue = parseFloat(cartDiscount) || 0;
-
-        if (cartDiscountType === 'percentage') {
-            return (subtotal * discountValue) / 100;
-        }
-        return discountValue;
-    };
-
-    const getCartTotal = () => {
-        const subtotal = getCartSubtotal();
-        const discountAmount = getCartDiscountAmount();
-        return Math.max(0, subtotal - discountAmount); // Ensure total doesn't go below 0
-    };
-
-    const getRemainingAmount = () => {
-        const total = getCartTotal();
-        return total - getTotalSplitAmount();
-    };
-
-    const isMixedPaymentValid = () => {
-        if (paymentSplits.length < 2) return false;
-        const total = getCartTotal();
-        const splitTotal = getTotalSplitAmount();
-        // Allow small rounding difference (0.01)
-        return Math.abs(total - splitTotal) < 0.01 && paymentSplits.every(s => parseFloat(s.amount) > 0);
-    };
+    // Totals, change and tender checks are all to the pesewa (see utils/money)
+    const { subtotal, discountAmount, total } = getCartTotals(cartItems, cartDiscount, cartDiscountType);
+    const change = changeDue(amountTendered, total); // null until the tender covers the total
+    const splitTotal = sumMoney(paymentSplits.map(s => s.amount));
+    const remainingAmount = roundMoney(total - splitTotal);
+    const splitsBalanced = compareMoney(splitTotal, total) === 0;
+    const isMixedPaymentValid = paymentSplits.length >= 2 && splitsBalanced &&
+        paymentSplits.every(s => parseFloat(s.amount) > 0);
 
     const processPayment = async () => {
-        try {
-            const subtotal = getCartSubtotal();
-            const discountAmount = getCartDiscountAmount();
-            const total = getCartTotal();
+        // A second click (or Enter) while the sale is being saved must not create another sale
+        if (submittingRef.current) return;
 
-            // Validate based on payment type
-            if (paymentMethod === 'Mixed') {
-                if (!isMixedPaymentValid()) {
-                    toast.error('Split payments must add up to the total amount');
-                    return;
-                }
-            } else if (paymentMethod === 'Cash' && parseFloat(amountTendered) < total) {
-                toast.error('Amount tendered is less than total');
+        // Validate based on payment type
+        if (paymentMethod === 'Mixed') {
+            if (!isMixedPaymentValid) {
+                toast.error('Split payments must add up to the total amount');
                 return;
             }
+        } else if (paymentMethod === 'Cash' && change === null) {
+            toast.error('Amount tendered is less than total');
+            return;
+        }
 
+        submittingRef.current = true;
+        setIsSubmitting(true);
+        try {
             // Create sale
             const saleNumber = `SALE-${Date.now()}`;
 
@@ -589,10 +476,10 @@ export const POS = () => {
             let changeAmount = 0;
             if (paymentMethod === 'Mixed') {
                 const cashSplit = paymentSplits.find(s => s.method === 'Cash');
-                cashTendered = cashSplit ? parseFloat(cashSplit.amount) : 0;
+                cashTendered = cashSplit ? roundMoney(cashSplit.amount) : 0;
             } else if (paymentMethod === 'Cash') {
-                cashTendered = parseFloat(amountTendered);
-                changeAmount = cashTendered - total;
+                cashTendered = roundMoney(amountTendered);
+                changeAmount = change;
             }
 
             // Create sale using service (includes audit logging)
@@ -609,7 +496,8 @@ export const POS = () => {
                 amountTendered: cashTendered || total,
                 changeAmount,
                 items: cartItems,
-                paymentSplits,
+                paymentSplits: paymentSplits.map(s => ({ ...s, amount: roundMoney(s.amount) })),
+                idempotencyKey: checkoutKeyRef.current,
             });
 
             // Generate receipt data
@@ -632,17 +520,23 @@ export const POS = () => {
         } catch (error) {
             console.error('Error processing payment:', error);
             toast.error('Failed to process payment');
+        } finally {
+            submittingRef.current = false;
+            setIsSubmitting(false);
         }
     };
 
-    // Handle print receipt
-    const handlePrintReceipt = () => {
+    // Handle print receipt: saved receipt printer, else the print dialog
+    const handlePrintReceipt = async () => {
+        if (!receiptData) return;
         setIsPrinting(true);
         try {
-            const success = printReceipt('receipt-content');
-            if (success) {
-                toast.success('Receipt sent to printer');
-            } else {
+            const result = await printReceipt(receiptData);
+            if (result.method === 'silent') {
+                toast.success(`Receipt sent to ${result.printerName}`);
+            } else if (result.silentError) {
+                toast.error(`Could not print to ${result.printerName}: ${result.silentError}. Choose a printer in the dialog.`);
+            } else if (!result.success) {
                 toast.error('Failed to print receipt');
             }
         } catch (error) {
@@ -673,11 +567,6 @@ export const POS = () => {
         setShowReceiptModal(false);
         setReceiptData(null);
     };
-
-    const subtotal = getCartSubtotal();
-    const discountAmount = getCartDiscountAmount();
-    const total = getCartTotal();
-    const change = paymentMethod === 'Cash' && amountTendered ? parseFloat(amountTendered) - total : 0;
 
     return (
         <div>
@@ -856,7 +745,7 @@ export const POS = () => {
             {/* Payment Modal */}
             <Modal
                 isOpen={showPaymentModal}
-                onClose={() => setShowPaymentModal(false)}
+                onClose={() => !isSubmitting && setShowPaymentModal(false)}
                 title="Process Payment"
                 size="md"
             >
@@ -940,7 +829,7 @@ export const POS = () => {
                         onChange={(e) => setAmountTendered(e.target.value)}
                         icon={Banknote}
                     />
-                    {amountTendered && change >= 0 && (
+                    {change !== null && (
                         <div className="bg-green-50 p-4 rounded-lg border border-green-200">
                         <div className="flex justify-between items-center">
                             <span className="font-medium text-green-900">Change:</span>
@@ -1009,29 +898,29 @@ export const POS = () => {
 
                         {/* Split Summary */}
                         <div className={`p-3 rounded-lg border ${
-                            Math.abs(getRemainingAmount()) < 0.01
+                            splitsBalanced
                                 ? 'bg-green-50 border-green-200'
-                                : getRemainingAmount() > 0
+                                : remainingAmount > 0
                                     ? 'bg-yellow-50 border-yellow-200'
                                     : 'bg-red-50 border-red-200'
                         }`}>
                             <div className="flex justify-between text-sm mb-1">
                                 <span>Total Entered:</span>
-                                <span className="font-medium">GHS {getTotalSplitAmount().toFixed(2)}</span>
+                                <span className="font-medium">GHS {splitTotal.toFixed(2)}</span>
                             </div>
                             <div className="flex justify-between text-sm">
-                                <span>{getRemainingAmount() > 0 ? 'Remaining:' : 'Overpaid:'}</span>
+                                <span>{remainingAmount > 0 ? 'Remaining:' : 'Overpaid:'}</span>
                                 <span className={`font-bold ${
-                                    Math.abs(getRemainingAmount()) < 0.01
+                                    splitsBalanced
                                         ? 'text-green-600'
-                                        : getRemainingAmount() > 0
+                                        : remainingAmount > 0
                                             ? 'text-yellow-600'
                                             : 'text-red-600'
                                 }`}>
-                                    GHS {Math.abs(getRemainingAmount()).toFixed(2)}
+                                    GHS {Math.abs(remainingAmount).toFixed(2)}
                                 </span>
                             </div>
-                            {Math.abs(getRemainingAmount()) < 0.01 && (
+                            {splitsBalanced && (
                                 <div className="flex items-center gap-1 mt-2 text-green-700 text-sm">
                                     <CheckCircle className="w-4 h-4" />
                                     <span>Amounts balanced</span>
@@ -1042,19 +931,25 @@ export const POS = () => {
                 )}
 
                 <div className="flex justify-end space-x-3 pt-4">
-                    <Button variant="ghost" onClick={() => setShowPaymentModal(false)}>
+                    <Button variant="ghost" onClick={() => setShowPaymentModal(false)} disabled={isSubmitting}>
                     Cancel
                     </Button>
                     <Button
                     variant="primary"
-                    icon={paymentMethod === 'Mixed' ? Split : CreditCard}
+                    icon={isSubmitting ? undefined : paymentMethod === 'Mixed' ? Split : CreditCard}
                     onClick={processPayment}
                     disabled={
-                        (paymentMethod === 'Cash' && (!amountTendered || change < 0)) ||
-                        (paymentMethod === 'Mixed' && !isMixedPaymentValid())
+                        isSubmitting ||
+                        (paymentMethod === 'Cash' && change === null) ||
+                        (paymentMethod === 'Mixed' && !isMixedPaymentValid)
                     }
                     >
-                    Complete Sale
+                    {isSubmitting ? (
+                        <>
+                            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                            Processing...
+                        </>
+                    ) : 'Complete Sale'}
                     </Button>
                 </div>
                 </div>
@@ -1189,7 +1084,7 @@ export const POS = () => {
                         <div className="flex justify-between items-center mt-2">
                             <span className="text-slate-600 dark:text-slate-300">Total</span>
                             <span className="font-bold text-blue-600">
-                                GHS {cartItems.reduce((sum, item) => sum + (item.quantity * item.price), 0).toFixed(2)}
+                                GHS {subtotal.toFixed(2)}
                             </span>
                         </div>
                     </div>

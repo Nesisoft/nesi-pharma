@@ -1,4 +1,5 @@
 import { useState, useEffect, createContext, useContext } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from './useAuth';
 import { getFeatureConfig, FEATURES } from '@/config/features';
 
@@ -107,12 +108,12 @@ export function UpgradePrompt({ feature, title, className = '' }) {
       <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
         This feature is available in Standard, Professional, and Enterprise plans.
       </p>
-      <a
-        href="/settings"
+      <Link
+        to="/settings"
         className="inline-flex items-center px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors"
       >
         Upgrade Plan
-      </a>
+      </Link>
     </div>
   );
 }

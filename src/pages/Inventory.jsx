@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
 import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock } from 'lucide-react';
 import api from '@/api/client';
@@ -425,12 +426,12 @@ export const Inventory = () => {
             <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
               First Expiry First Out recommendations help minimize waste by prioritizing products nearing expiry.
             </p>
-            <a
-              href="/settings"
+            <Link
+              to="/settings"
               className="inline-flex items-center px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-700 transition-colors"
             >
               Upgrade to Standard or Higher
-            </a>
+            </Link>
           </div>
         </Card>
       )}

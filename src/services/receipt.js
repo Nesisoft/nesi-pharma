@@ -125,149 +125,207 @@ export const formatReceiptDate = (dateString) => {
 	};
 };
 
-// Print receipt using browser print dialog
-export const printReceipt = (receiptElementId = "receipt-content") => {
-	const receiptContent = document.getElementById(receiptElementId);
-	if (!receiptContent) {
-		log.error("Receipt element not found");
-		return false;
+// Receipt printer for this PC (Settings > Printer). Printers are per machine, so these
+// live in localStorage rather than in the organization settings.
+export const RECEIPT_PRINTER_KEY = "defaultReceiptPrinter";
+export const RECEIPT_PAPER_WIDTH_KEY = "receiptPaperWidth";
+export const RECEIPT_PAPER_WIDTHS = [80, 58]; // mm
+
+export const getReceiptPrinterSettings = () => {
+	try {
+		const width = Number(localStorage.getItem(RECEIPT_PAPER_WIDTH_KEY));
+		return {
+			printerName: localStorage.getItem(RECEIPT_PRINTER_KEY) || "",
+			paperWidth: RECEIPT_PAPER_WIDTHS.includes(width) ? width : 80,
+		};
+	} catch {
+		return { printerName: "", paperWidth: 80 };
+	}
+};
+
+const HTML_ESCAPES = {
+	"&": "&amp;",
+	"<": "&lt;",
+	">": "&gt;",
+	'"': "&quot;",
+	"'": "&#39;",
+};
+
+// Escape a value for insertion into receipt HTML (product names, settings, ...)
+export const escapeHtml = (value) =>
+	String(value ?? "").replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]);
+
+/**
+ * Standalone HTML for a receipt on 80 mm or 58 mm thermal paper. Shows the same
+ * content as the on-screen Receipt component, including partial refunds. Every value
+ * from the sale or the settings is HTML-escaped.
+ */
+export const buildReceiptHtml = (receiptData, { paperWidth = 80 } = {}) => {
+	const { settings, sale } = receiptData;
+	const { date, time } = formatReceiptDate(sale.sale_date);
+	const money = (amount) => escapeHtml(formatCurrency(amount || 0, settings.currency));
+	const row = (label, value, className = "") =>
+		`<div class="row ${className}"><span>${label}</span><span>${value}</span></div>`;
+
+	const hasRefunds = sale.hasRefunds || sale.refund_total > 0;
+	const displayTotal = sale.net_total ?? sale.total_amount;
+	const items = (sale.activeItems || sale.items || [])
+		.map((item) => ({
+			...item,
+			qty: item.net_quantity ?? item.quantity,
+			amount: item.net_subtotal ?? item.subtotal,
+		}))
+		.filter((item) => item.qty > 0);
+	const narrow = paperWidth < 80;
+
+	return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Receipt ${escapeHtml(sale.sale_number)}</title>
+<style>
+	@page { margin: 0; }
+	* { margin: 0; padding: 0; box-sizing: border-box; }
+	body {
+		font-family: 'Courier New', monospace;
+		font-size: ${narrow ? 11 : 12}px;
+		line-height: 1.3;
+		width: ${paperWidth}mm;
+		padding: 4mm 5mm;
+		color: #000;
+	}
+	.center { text-align: center; }
+	.bold { font-weight: bold; }
+	.header { text-align: center; border-bottom: 1px dashed #000; padding-bottom: 2mm; margin-bottom: 2mm; }
+	.pharmacy-name { font-size: ${narrow ? 13 : 14}px; font-weight: bold; text-transform: uppercase; }
+	.divider { border-top: 1px dashed #000; margin: 2mm 0; }
+	.double-divider { border-top: 2px solid #000; margin: 2mm 0; }
+	.row { display: flex; justify-content: space-between; gap: 2mm; margin: 1mm 0; }
+	.row span:last-child { text-align: right; white-space: nowrap; }
+	.item { margin-bottom: 1.5mm; }
+	.item-name { font-weight: bold; }
+	.item-details { padding-left: 2mm; }
+	.muted { font-size: ${narrow ? 10 : 11}px; }
+	.total-row { font-weight: bold; font-size: ${narrow ? 12 : 14}px; }
+	.footer { text-align: center; margin-top: 3mm; font-size: ${narrow ? 10 : 11}px; }
+</style>
+</head>
+<body>
+	<div class="header">
+		<div class="pharmacy-name">${escapeHtml(settings.pharmacyName)}</div>
+		${settings.address ? `<div>${escapeHtml(settings.address)}</div>` : ""}
+		${settings.phone ? `<div>Tel: ${escapeHtml(settings.phone)}</div>` : ""}
+		${settings.email ? `<div>${escapeHtml(settings.email)}</div>` : ""}
+		${settings.taxNumber ? `<div>Tax ID: ${escapeHtml(settings.taxNumber)}</div>` : ""}
+	</div>
+	${settings.receiptHeader ? `<div class="center">${escapeHtml(settings.receiptHeader)}</div><div class="divider"></div>` : ""}
+	${hasRefunds ? `<div class="center bold">MODIFIED - Partial Refund Applied</div><div class="divider"></div>` : ""}
+
+	${row("Receipt No:", escapeHtml(sale.sale_number))}
+	${row("Date:", escapeHtml(date))}
+	${row("Time:", escapeHtml(time))}
+	${row("Cashier:", escapeHtml(sale.cashierName || "Staff"))}
+
+	<div class="divider"></div>
+	${row("ITEM", "AMOUNT", "bold")}
+	<div class="divider"></div>
+
+	${items
+		.map(
+			(item) => `<div class="item">
+		<div class="item-name">${escapeHtml(item.productName)}</div>
+		${item.genericName ? `<div class="muted">${escapeHtml(item.genericName)}</div>` : ""}
+		${row(`${escapeHtml(item.qty)} x ${money(item.unit_price)}`, money(item.amount), "item-details")}
+		${item.quantity_refunded > 0 ? `<div class="muted">(${escapeHtml(item.quantity_refunded)} returned)</div>` : ""}
+	</div>`
+		)
+		.join("")}
+
+	<div class="divider"></div>
+	${row("Subtotal:", money(sale.subtotal))}
+	${hasRefunds && sale.refund_total > 0 ? row("Refunds:", `-${money(sale.refund_total)}`) : ""}
+	${sale.discount_amount > 0 ? row("Discount:", `-${money(sale.discount_amount)}`) : ""}
+	${sale.tax_amount > 0 ? row("Tax:", money(sale.tax_amount)) : ""}
+	<div class="double-divider"></div>
+	${row(hasRefunds ? "NET TOTAL:" : "TOTAL:", money(displayTotal), "total-row")}
+	<div class="double-divider"></div>
+
+	${row("Payment:", escapeHtml(sale.payment_method))}
+	${
+		sale.payment_method === "Cash" && !hasRefunds
+			? row("Tendered:", money(sale.amount_tendered)) + row("Change:", money(sale.change_amount))
+			: ""
 	}
 
-	const printWindow = window.open("", "_blank", "width=400,height=600");
-	if (!printWindow) {
-		log.error("Could not open print window");
+	<div class="divider"></div>
+	<div class="footer">
+		${escapeHtml(settings.receiptFooter || "Thank you for your patronage!")}
+		<br>
+		${escapeHtml(new Date().toLocaleString("en-GB"))}
+	</div>
+</body>
+</html>`;
+};
+
+// The frame used by the last print dialog; removed when the next print starts
+let dialogFrame = null;
+
+// Open the system print dialog for a standalone HTML document. Uses a hidden iframe
+// because the desktop app blocks window.open.
+const printWithDialog = (html) => {
+	dialogFrame?.remove();
+	const frame = document.createElement("iframe");
+	frame.setAttribute("aria-hidden", "true");
+	frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+	document.body.appendChild(frame);
+	dialogFrame = frame;
+
+	try {
+		const frameWindow = frame.contentWindow;
+		frameWindow.document.open();
+		frameWindow.document.write(html);
+		frameWindow.document.close();
+		frameWindow.addEventListener("afterprint", () => {
+			setTimeout(() => {
+				frame.remove();
+				if (dialogFrame === frame) dialogFrame = null;
+			}, 0);
+		});
+		frameWindow.focus();
+		frameWindow.print();
+		return true;
+	} catch (error) {
+		log.error("Print dialog failed:", error);
+		frame.remove();
+		dialogFrame = null;
 		return false;
 	}
+};
 
-	printWindow.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <title>Receipt</title>
-      <style>
-        @media print {
-          @page {
-            size: 80mm auto;
-            margin: 0;
-          }
-        }
+/**
+ * Print a receipt. In the desktop app it goes silently to the receipt printer saved in
+ * Settings > Printer, at the saved paper width. Without a saved printer, outside the
+ * desktop app, or when the saved printer fails, the print dialog opens instead.
+ *
+ * @returns {Promise<{ success: boolean, method: 'silent' | 'dialog', printerName: string,
+ *   silentError?: string }>} `silentError` is set when the saved printer failed and the
+ *   dialog was opened as a fallback
+ */
+export const printReceipt = async (receiptData) => {
+	const { printerName, paperWidth } = getReceiptPrinterSettings();
+	let silentError;
 
-        * {
-          margin: 0;
-          padding: 0;
-          box-sizing: border-box;
-        }
+	if (printerName && window.electronAPI?.printSilent) {
+		const result = await printToThermalPrinter(receiptData, printerName, { paperWidth });
+		if (result.success) {
+			return { success: true, method: "silent", printerName };
+		}
+		silentError = result.error || "the printer did not respond";
+		log.warn(`Silent print to ${printerName} failed: ${silentError}`);
+	}
 
-        body {
-          font-family: 'Courier New', monospace;
-          font-size: 12px;
-          line-height: 1.4;
-          padding: 10px;
-          max-width: 80mm;
-          margin: 0 auto;
-        }
-
-        .receipt-header {
-          text-align: center;
-          border-bottom: 1px dashed #000;
-          padding-bottom: 10px;
-          margin-bottom: 10px;
-        }
-
-        .pharmacy-name {
-          font-size: 16px;
-          font-weight: bold;
-          text-transform: uppercase;
-        }
-
-        .receipt-info {
-          margin-bottom: 10px;
-          padding-bottom: 10px;
-          border-bottom: 1px dashed #000;
-        }
-
-        .receipt-row {
-          display: flex;
-          justify-content: space-between;
-          margin-bottom: 4px;
-        }
-
-        .items-header {
-          border-bottom: 1px solid #000;
-          padding-bottom: 5px;
-          margin-bottom: 5px;
-          font-weight: bold;
-        }
-
-        .item {
-          margin-bottom: 8px;
-          padding-bottom: 8px;
-          border-bottom: 1px dotted #ccc;
-        }
-
-        .item-name {
-          font-weight: bold;
-        }
-
-        .item-details {
-          display: flex;
-          justify-content: space-between;
-          font-size: 11px;
-          color: #555;
-        }
-
-        .totals {
-          border-top: 1px dashed #000;
-          padding-top: 10px;
-          margin-top: 10px;
-        }
-
-        .total-row {
-          display: flex;
-          justify-content: space-between;
-          margin-bottom: 5px;
-        }
-
-        .grand-total {
-          font-size: 14px;
-          font-weight: bold;
-          border-top: 2px solid #000;
-          padding-top: 5px;
-          margin-top: 5px;
-        }
-
-        .receipt-footer {
-          text-align: center;
-          margin-top: 15px;
-          padding-top: 10px;
-          border-top: 1px dashed #000;
-          font-style: italic;
-        }
-
-        .barcode {
-          text-align: center;
-          font-family: 'Libre Barcode 39', monospace;
-          font-size: 28px;
-          margin-top: 10px;
-        }
-      </style>
-    </head>
-    <body>
-      ${receiptContent.innerHTML}
-    </body>
-    </html>
-  `);
-
-	printWindow.document.close();
-	printWindow.focus();
-
-	// Wait for content to load before printing
-	setTimeout(() => {
-		printWindow.print();
-		printWindow.close();
-	}, 250);
-
-	return true;
+	const success = printWithDialog(buildReceiptHtml(receiptData, { paperWidth }));
+	return { success, method: "dialog", printerName, silentError };
 };
 
 // Generate thermal printer friendly text receipt
@@ -837,162 +895,23 @@ export const downloadReceiptPDF = async (
 /**
  * Print receipt directly to a thermal printer (Electron only)
  * Uses silent printing without dialog
+ *
+ * @returns {Promise<{ success: boolean, error?: string }>}
  */
-export const printToThermalPrinter = async (receiptData, printerName) => {
+export const printToThermalPrinter = async (receiptData, printerName, { paperWidth = 80 } = {}) => {
 	// Check if running in Electron
 	if (!window.electronAPI?.printSilent) {
 		log.warn("Thermal printing requires Electron desktop app");
 		return { success: false, error: "Thermal printing requires desktop app" };
 	}
 
-	const { settings, sale } = receiptData;
-	const { date, time } = formatReceiptDate(sale.sale_date);
-
-	// Generate thermal-optimized HTML for 80mm receipt paper
-	const receiptHtml = `
-		<!DOCTYPE html>
-		<html>
-		<head>
-			<meta charset="utf-8">
-			<style>
-				@page {
-					size: 80mm auto;
-					margin: 0;
-				}
-				* {
-					margin: 0;
-					padding: 0;
-					box-sizing: border-box;
-				}
-				body {
-					font-family: 'Courier New', monospace;
-					font-size: 12px;
-					line-height: 1.3;
-					padding: 5mm;
-					width: 80mm;
-				}
-				.center { text-align: center; }
-				.bold { font-weight: bold; }
-				.header {
-					text-align: center;
-					border-bottom: 1px dashed #000;
-					padding-bottom: 3mm;
-					margin-bottom: 3mm;
-				}
-				.pharmacy-name {
-					font-size: 14px;
-					font-weight: bold;
-					text-transform: uppercase;
-				}
-				.divider {
-					border-top: 1px dashed #000;
-					margin: 2mm 0;
-				}
-				.double-divider {
-					border-top: 2px solid #000;
-					margin: 2mm 0;
-				}
-				.row {
-					display: flex;
-					justify-content: space-between;
-					margin: 1mm 0;
-				}
-				.item-name {
-					font-weight: bold;
-				}
-				.item-details {
-					padding-left: 3mm;
-				}
-				.total-row {
-					font-weight: bold;
-					font-size: 14px;
-				}
-				.footer {
-					text-align: center;
-					margin-top: 3mm;
-					font-size: 11px;
-				}
-			</style>
-		</head>
-		<body>
-			<div class="header">
-				<div class="pharmacy-name">${settings.pharmacyName}</div>
-				${settings.address ? `<div>${settings.address}</div>` : ""}
-				${settings.phone ? `<div>Tel: ${settings.phone}</div>` : ""}
-				${settings.email ? `<div>${settings.email}</div>` : ""}
-			</div>
-
-			${settings.receiptHeader ? `<div class="center">${settings.receiptHeader}</div>` : ""}
-
-			<div class="row"><span>Receipt No:</span><span>${sale.sale_number}</span></div>
-			<div class="row"><span>Date:</span><span>${date}</span></div>
-			<div class="row"><span>Time:</span><span>${time}</span></div>
-			<div class="row"><span>Cashier:</span><span>${sale.cashierName || "Staff"}</span></div>
-
-			<div class="divider"></div>
-
-			<div class="row bold"><span>ITEM</span><span>AMOUNT</span></div>
-			<div class="divider"></div>
-
-			${sale.items
-				.map(
-					(item) => `
-				<div class="item-name">${item.productName}</div>
-				<div class="row item-details">
-					<span>${item.quantity} x ${formatCurrency(item.unit_price, settings.currency)}</span>
-					<span>${formatCurrency(item.subtotal, settings.currency)}</span>
-				</div>
-			`
-				)
-				.join("")}
-
-			<div class="divider"></div>
-
-			<div class="row"><span>Subtotal:</span><span>${formatCurrency(sale.subtotal, settings.currency)}</span></div>
-			${
-				sale.discount_amount > 0
-					? `<div class="row"><span>Discount:</span><span>-${formatCurrency(sale.discount_amount, settings.currency)}</span></div>`
-					: ""
-			}
-			${
-				sale.tax_amount > 0
-					? `<div class="row"><span>Tax:</span><span>${formatCurrency(sale.tax_amount, settings.currency)}</span></div>`
-					: ""
-			}
-
-			<div class="double-divider"></div>
-			<div class="row total-row"><span>TOTAL:</span><span>${formatCurrency(sale.total_amount, settings.currency)}</span></div>
-			<div class="double-divider"></div>
-
-			<div class="row"><span>Payment:</span><span>${sale.payment_method}</span></div>
-			${
-				sale.payment_method === "Cash"
-					? `
-				<div class="row"><span>Tendered:</span><span>${formatCurrency(sale.amount_tendered, settings.currency)}</span></div>
-				<div class="row"><span>Change:</span><span>${formatCurrency(sale.change_amount, settings.currency)}</span></div>
-			`
-					: ""
-			}
-
-			<div class="divider"></div>
-
-			<div class="footer">
-				${settings.receiptFooter || "Thank you for your patronage!"}
-				<br>
-				${new Date().toLocaleDateString()}
-			</div>
-		</body>
-		</html>
-	`;
-
 	try {
 		const result = await window.electronAPI.printSilent({
 			printerName,
-			html: receiptHtml,
-			pageSize: { width: 80000, height: 297000 }, // 80mm width in microns
+			html: buildReceiptHtml(receiptData, { paperWidth }),
+			pageSize: { width: paperWidth * 1000, height: 297000 }, // microns
 		});
-
-		return result;
+		return { success: !!result?.success, error: result?.failureReason || result?.error };
 	} catch (error) {
 		log.error("Thermal printing failed:", error);
 		return { success: false, error: error.message };
