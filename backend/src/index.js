@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -73,6 +74,31 @@ if (LOOPBACK_HOSTNAMES.has(HOST)) {
 			error: {
 				code: "FORBIDDEN_HOST",
 				message: "This service only accepts requests from this computer",
+			},
+		});
+	});
+}
+
+// Desktop mode: Electron passes a random per-launch token that its renderer
+// sends on every request. Web pages in a browser on this PC (which could
+// otherwise call the API from a sandboxed "null" origin) don't know it.
+const CLIENT_TOKEN = process.env.BACKEND_CLIENT_TOKEN
+	? Buffer.from(process.env.BACKEND_CLIENT_TOKEN)
+	: null;
+if (CLIENT_TOKEN) {
+	app.use((req, res, next) => {
+		if (req.method === "OPTIONS" || req.path === "/api/v1/health") {
+			return next();
+		}
+		const sent = Buffer.from(String(req.headers["x-client-token"] || ""));
+		if (sent.length === CLIENT_TOKEN.length && crypto.timingSafeEqual(sent, CLIENT_TOKEN)) {
+			return next();
+		}
+		res.status(403).json({
+			success: false,
+			error: {
+				code: "FORBIDDEN_CLIENT",
+				message: "Requests must come from the Adurofie PMS app",
 			},
 		});
 	});
@@ -248,8 +274,9 @@ async function shutdown(reason) {
 	shuttingDown = true;
 	log.info({ reason }, "Shutting down");
 
-	// Never hang on exit, e.g. because of a slow request
-	setTimeout(() => process.exit(0), 3000).unref();
+	// Never hang on exit, e.g. because of a slow request (and stay well inside
+	// the desktop app's 2s stop timeout)
+	setTimeout(() => process.exit(0), 1500).unref();
 
 	try {
 		if (server) {

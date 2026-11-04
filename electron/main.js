@@ -35,22 +35,29 @@ const FRONTEND_PORT = process.env.FRONTEND_PORT || 5173;
  * The backend is a private child process of this app:
  * - it only listens on the loopback interface, so it is never reachable from
  *   the network (and never triggers a Windows Firewall prompt);
- * - BACKEND_PORT is only a preference. If another program already uses that
- *   port, the OS picks a free one instead;
+ * - the OS picks a free port at every launch (BACKEND_PORT can request a
+ *   specific one; if it is busy, the OS picks one instead);
  * - the renderer asks for the actual URL at runtime (see preload.js), so no
  *   port is baked into the frontend build;
  * - a random instance id proves we are talking to the backend we spawned,
- *   never to another program or a stale backend from an older install.
+ *   never to another program or a stale backend from an older install;
+ * - a random client token is required on every API request, so web pages
+ *   open in a browser on this PC cannot use the API.
  */
 const BACKEND_HOST = '127.0.0.1';
-const PREFERRED_BACKEND_PORT = parsePort(process.env.BACKEND_PORT, 3001);
+const PREFERRED_BACKEND_PORT = parsePort(process.env.BACKEND_PORT, 0);
 // Development only: use a backend you started yourself (e.g. `npm run dev`
 // in backend/) instead of spawning one, e.g. BACKEND_URL=http://127.0.0.1:3001
 const EXTERNAL_BACKEND_URL = isDev ? process.env.BACKEND_URL : undefined;
 const BACKEND_INSTANCE_ID = crypto.randomUUID();
+const BACKEND_CLIENT_TOKEN = crypto.randomBytes(32).toString('hex');
 const BACKEND_READY_TIMEOUT_MS = 60000;
-const BACKEND_STOP_TIMEOUT_MS = 5000;
-const MAX_BACKEND_RESTARTS_PER_MINUTE = 3;
+// Short, so the backend is gone before the NSIS updater force-closes the app
+const BACKEND_STOP_TIMEOUT_MS = 2000;
+// Give up (and ask the user) after this many restarts without the backend
+// staying up for BACKEND_STABLE_AFTER_MS
+const MAX_CONSECUTIVE_BACKEND_RESTARTS = 3;
+const BACKEND_STABLE_AFTER_MS = 2 * 60 * 1000;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 // Failures that mean "this port won't work" - retry on a port the OS picks.
 // EACCES happens on Windows when Hyper-V/WSL/Docker reserve a port range.
@@ -59,8 +66,10 @@ const PORT_ERROR_CODES = new Set(['EADDRINUSE', 'EACCES', 'BACKEND_UNREACHABLE']
 let backendPort = null;
 let backendBaseUrl = null;
 let backendStopping = false;
-let backendRestartTimes = [];
+let backendReadyAt = 0;
+let backendRestartCount = 0;
 let backendLogStream = null;
+let backendLogFailed = false;
 let isQuitting = false;
 
 function parsePort(value, fallback) {
@@ -111,6 +120,9 @@ function writeBackendLog(text) {
     process.stdout.write(text);
   }
 
+  if (backendLogFailed) {
+    return;
+  }
   try {
     if (!backendLogStream) {
       const logFile = getBackendLogFile();
@@ -119,10 +131,16 @@ function writeBackendLog(text) {
         fs.renameSync(logFile, path.join(path.dirname(logFile), 'backend.old.log'));
       }
       backendLogStream = fs.createWriteStream(logFile, { flags: 'a' });
+      // e.g. disk full or file locked - never let logging crash the app
+      backendLogStream.on('error', (error) => {
+        console.error('Backend log disabled:', error);
+        backendLogFailed = true;
+      });
     }
     backendLogStream.write(text);
   } catch (error) {
     console.error('Could not write backend log:', error);
+    backendLogFailed = true;
   }
 }
 
@@ -218,6 +236,7 @@ function spawnBackend(nodeExecutable, port) {
       HOST: BACKEND_HOST,
       PORT: String(port),
       BACKEND_INSTANCE_ID,
+      BACKEND_CLIENT_TOKEN,
       DB_PATH: path.join(dataPath, 'pharmacy.db'),
       DATA_DIR: dataPath,
     };
@@ -326,7 +345,7 @@ async function startBackend() {
 
   const nodeExecutable = getNodeExecutable();
   let port = PREFERRED_BACKEND_PORT;
-  if (!(await isPortAvailable(port))) {
+  if (port !== 0 && !(await isPortAvailable(port))) {
     writeBackendLog(`Port ${port} is used by another program - using a free port instead\n`);
     port = 0;
   }
@@ -343,6 +362,7 @@ async function startBackend() {
   }
 
   backendBaseUrl = `http://${BACKEND_HOST}:${backendPort}`;
+  backendReadyAt = Date.now();
   console.log(`Backend ready at ${backendBaseUrl}`);
 }
 
@@ -354,47 +374,59 @@ async function handleUnexpectedBackendExit(nodeExecutable, code) {
     return;
   }
 
-  const now = Date.now();
-  backendRestartTimes = backendRestartTimes.filter((time) => now - time < 60000);
-  if (backendRestartTimes.length >= MAX_BACKEND_RESTARTS_PER_MINUTE) {
-    sendToRenderer('backend:status', { state: 'failed' });
-    showBackendErrorDialog(new Error(`The backend keeps stopping unexpectedly (last exit code: ${code}).`), mainWindow)
-      .then((choice) => {
-        if (choice === 'retry') {
-          backendRestartTimes = [];
-          handleUnexpectedBackendExit(nodeExecutable, code);
-        } else {
-          app.quit();
-        }
-      });
-    return;
+  // A backend that ran for a while before dying gets a fresh set of retries
+  if (Date.now() - backendReadyAt > BACKEND_STABLE_AFTER_MS) {
+    backendRestartCount = 0;
   }
-  backendRestartTimes.push(now);
-
   sendToRenderer('backend:status', { state: 'restarting' });
-  try {
-    // Reuse the same port so the URL the renderer already has stays valid
-    let port;
-    try {
-      port = await spawnBackend(nodeExecutable, backendPort);
-    } catch (error) {
-      if (!PORT_ERROR_CODES.has(error.code)) {
-        throw error;
+
+  for (;;) {
+    if (backendRestartCount >= MAX_CONSECUTIVE_BACKEND_RESTARTS) {
+      sendToRenderer('backend:status', { state: 'failed' });
+      const choice = await showBackendErrorDialog(
+        new Error(`The backend keeps stopping unexpectedly (last exit code: ${code}).`),
+        mainWindow
+      );
+      if (choice !== 'retry') {
+        app.quit();
+        return;
       }
-      port = await spawnBackend(nodeExecutable, 0);
+      backendRestartCount = 0;
+      sendToRenderer('backend:status', { state: 'restarting' });
     }
 
-    const portChanged = port !== backendPort;
-    backendPort = port;
-    backendBaseUrl = `http://${BACKEND_HOST}:${backendPort}`;
-    sendToRenderer('backend:status', { state: 'ready' });
-    if (portChanged && mainWindow && !mainWindow.isDestroyed()) {
-      // The preload reads the backend URL when the page loads
-      mainWindow.webContents.reload();
+    // Back off 1s, 2s, 4s... so a crash loop doesn't spin the CPU
+    backendRestartCount += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (backendRestartCount - 1)));
+    if (isQuitting) {
+      return;
     }
-  } catch (error) {
-    writeBackendLog(`Backend restart failed: ${error.message}\n`);
-    handleUnexpectedBackendExit(nodeExecutable, code);
+
+    try {
+      // Reuse the same port so the URL the renderer already has stays valid
+      let port;
+      try {
+        port = await spawnBackend(nodeExecutable, backendPort);
+      } catch (error) {
+        if (!PORT_ERROR_CODES.has(error.code)) {
+          throw error;
+        }
+        port = await spawnBackend(nodeExecutable, 0);
+      }
+
+      const portChanged = port !== backendPort;
+      backendPort = port;
+      backendBaseUrl = `http://${BACKEND_HOST}:${backendPort}`;
+      backendReadyAt = Date.now();
+      sendToRenderer('backend:status', { state: 'ready' });
+      if (portChanged && mainWindow && !mainWindow.isDestroyed()) {
+        // The preload reads the backend URL when the page loads
+        mainWindow.webContents.reload();
+      }
+      return;
+    } catch (error) {
+      writeBackendLog(`Backend restart failed: ${error.message}\n`);
+    }
   }
 }
 
@@ -487,6 +519,20 @@ async function startBackendWithRetry() {
         return false;
       }
     }
+  }
+}
+
+/**
+ * Open web/mail links in the user's browser or mail app. Anything else
+ * (file:, custom protocols) is ignored - shell.openExternal would run it.
+ */
+function openExternalSafely(url) {
+  try {
+    if (['https:', 'http:', 'mailto:', 'tel:'].includes(new URL(url).protocol)) {
+      shell.openExternal(url);
+    }
+  } catch {
+    // Not a valid URL
   }
 }
 
@@ -615,8 +661,23 @@ function createWindow() {
 
   // Handle external links
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openExternalSafely(url);
     return { action: 'deny' };
+  });
+
+  // Never let the window leave the app: a plain <a href="/page"> or a file
+  // dropped on the window would otherwise replace it with a blank page.
+  // Web links open in the system browser instead.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const current = mainWindow.webContents.getURL();
+    const target = new URL(url);
+    const isSamePage = target.origin === new URL(current).origin &&
+      target.pathname === new URL(current).pathname;
+    if (isSamePage) {
+      return; // hash-route changes and reloads
+    }
+    event.preventDefault();
+    openExternalSafely(url);
   });
 
   // Handle window close
@@ -629,10 +690,13 @@ function createWindow() {
  * IPC Handlers
  */
 function setupIpcHandlers() {
-  // Backend API URL - read synchronously by the preload script before the
-  // page's own scripts run (the port is only known at runtime)
-  ipcMain.on('backend:getApiUrl', (event) => {
-    event.returnValue = backendBaseUrl ? `${backendBaseUrl}/api/v1` : null;
+  // Backend API URL and client token - read synchronously by the preload
+  // script before the page's own scripts run (the port is only known at runtime)
+  ipcMain.on('backend:getConnection', (event) => {
+    event.returnValue = {
+      apiUrl: backendBaseUrl ? `${backendBaseUrl}/api/v1` : null,
+      clientToken: EXTERNAL_BACKEND_URL ? null : BACKEND_CLIENT_TOKEN,
+    };
   });
 
   // Backend connection details (for diagnostics / support screens)

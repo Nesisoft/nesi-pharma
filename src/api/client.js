@@ -27,6 +27,11 @@ async function request(endpoint, options = {}) {
 		headers.Authorization = `Bearer ${token}`;
 	}
 
+	// Desktop app: per-launch secret proving the request comes from this app
+	if (typeof window !== "undefined" && window.electronAPI?.apiClientToken) {
+		headers["X-Client-Token"] = window.electronAPI.apiClientToken;
+	}
+
 	const config = {
 		...options,
 		headers,

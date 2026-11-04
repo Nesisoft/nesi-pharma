@@ -11,13 +11,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 // The backend port is chosen by the main process at startup, so the API URL
-// is resolved here (once per page load) instead of being baked into the build
-const apiUrl = ipcRenderer.sendSync('backend:getApiUrl');
+// is resolved here (once per page load) instead of being baked into the build.
+// The client token must accompany every API request (see backend/src/index.js).
+const { apiUrl, clientToken } = ipcRenderer.sendSync('backend:getConnection');
 
 // Expose protected methods to the renderer process
 contextBridge.exposeInMainWorld('electronAPI', {
   // Backend connection
   apiUrl,
+  apiClientToken: clientToken,
   getBackendInfo: () => ipcRenderer.invoke('backend:info'),
   onBackendStatus: (callback) => {
     ipcRenderer.on('backend:status', (event, status) => callback(status));
