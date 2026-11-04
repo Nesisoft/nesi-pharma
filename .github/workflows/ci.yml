@@ -31,7 +31,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
-      - run: npm test --if-present # main has no backend tests yet (they come with PR #7)
+      - run: npm test
 
   frontend:
     name: Frontend tests and build

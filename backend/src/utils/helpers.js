@@ -18,6 +18,64 @@ export function now() {
 }
 
 /**
+ * Get today's date on this computer as YYYY-MM-DD (the format expiry dates are stored in)
+ */
+export function today() {
+  const date = new Date();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * Round a money amount to 2 decimal places. Money is still stored as REAL
+ * (see docs/ROADMAP.md), so round every amount the server computes with this.
+ */
+export function roundMoney(value) {
+  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Read a number sent in a request body (a number or a numeric string).
+ * Returns null for anything else, including NaN and Infinity.
+ */
+export function parseNumber(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  }
+  return null;
+}
+
+/**
+ * An error that becomes an API error response. Throwing it inside a
+ * db.transaction() callback rolls the whole transaction back; the route's
+ * catch block then answers with handleRouteError().
+ */
+export class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * Answer with an ApiError's status and errorResponse(); pass any other error
+ * on to the error-handling middleware
+ */
+export function handleRouteError(error, res, next) {
+  if (error instanceof ApiError) {
+    return res.status(error.status).json(errorResponse(error.code, error.message));
+  }
+  next(error);
+}
+
+/**
  * Format a successful response
  */
 export function successResponse(data, timestamp = null) {

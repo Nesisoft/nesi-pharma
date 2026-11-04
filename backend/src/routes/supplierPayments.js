@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -46,101 +46,114 @@ router.get('/next-reference', requirePermission('supplier_payments.create'), asy
 });
 
 // POST /api/v1/supplier-payments
+// The supplier comes from the invoice. The payment, the invoice balance and
+// the supplier account are updated in one transaction.
 router.post('/', requirePermission('supplier_payments.create'), async (req, res, next) => {
   try {
-    const { supplier_id, invoice_id, amount, payment_method, payment_date, reference_number, notes } = req.body;
+    const { invoice_id, payment_method, payment_date, reference_number, notes } = req.body;
+    const amount = parseNumber(req.body.amount);
 
-    if (!supplier_id || !invoice_id || !amount || !payment_method) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Supplier, invoice, amount, and payment method are required'));
+    if (!invoice_id || !payment_method) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invoice, amount, and payment method are required'));
     }
-
-    // Get invoice
-    const invoice = await db('supplier_invoices')
-      .where('id', invoice_id)
-      .where('organization_id', req.organizationId)
-      .first();
-
-    if (!invoice) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Invoice not found'));
+    if (amount === null || amount <= 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Payment amount must be a number above zero'));
     }
+    const paymentAmount = roundMoney(amount);
 
-    if (!['posted', 'partial'].includes(invoice.status)) {
-      return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only pay posted invoices'));
-    }
+    const payment = await db.transaction(async trx => {
+      const invoice = await trx('supplier_invoices')
+        .where('id', invoice_id)
+        .where('organization_id', req.organizationId)
+        .first();
 
-    if (amount > invoice.balance_due) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Payment amount exceeds balance due'));
-    }
+      if (!invoice) {
+        throw new ApiError(404, 'NOT_FOUND', 'Invoice not found');
+      }
 
-    const paymentRef = await generateReferenceNumber(db, 'supplier_payments', 'payment_reference', 'PAY', req.organizationId);
+      if (req.body.supplier_id && req.body.supplier_id !== invoice.supplier_id) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'The invoice belongs to a different supplier');
+      }
 
-    const payment = {
-      id: generateId(),
-      organization_id: req.organizationId,
-      branch_id: req.branchId,
-      supplier_id,
-      invoice_id,
-      payment_reference: paymentRef,
-      amount,
-      payment_method,
-      payment_date: payment_date || new Date().toISOString().split('T')[0],
-      reference_number: reference_number || null,
-      notes: notes || null,
-      created_by: req.user.id,
-      created_at: now()
-    };
+      if (!['posted', 'partial'].includes(invoice.status)) {
+        throw new ApiError(400, 'INVALID_STATUS', 'Can only pay posted invoices');
+      }
 
-    await db('supplier_payments').insert(payment);
+      const balanceDue = roundMoney(invoice.balance_due);
+      if (paymentAmount > balanceDue) {
+        throw new ApiError(400, 'VALIDATION_ERROR', `Payment amount exceeds balance due (${balanceDue.toFixed(2)})`);
+      }
 
-    // Update invoice
-    const newAmountPaid = parseFloat(invoice.amount_paid) + parseFloat(amount);
-    const newBalance = parseFloat(invoice.total_amount) - newAmountPaid;
-    const newStatus = newBalance <= 0 ? 'paid' : 'partial';
+      const newAmountPaid = roundMoney(parseFloat(invoice.amount_paid || 0) + paymentAmount);
+      const newBalance = roundMoney(parseFloat(invoice.total_amount) - newAmountPaid);
 
-    await db('supplier_invoices').where('id', invoice_id).update({
-      amount_paid: newAmountPaid,
-      balance_due: newBalance,
-      status: newStatus,
-      updated_at: now()
-    });
-
-    // Update supplier account
-    const account = await db('supplier_accounts')
-      .where('supplier_id', supplier_id)
-      .where('organization_id', req.organizationId)
-      .first();
-
-    if (account) {
-      await db('supplier_accounts')
-        .where('id', account.id)
+      // Guarded on the balance read above: a payment that raced this one
+      // changes it, and then this one is refused instead of overpaying
+      const updated = await trx('supplier_invoices')
+        .where('id', invoice.id)
+        .where('balance_due', invoice.balance_due)
+        .whereIn('status', ['posted', 'partial'])
         .update({
-          total_paid: parseFloat(account.total_paid) + parseFloat(amount),
-          balance_due: parseFloat(account.balance_due) - parseFloat(amount),
+          amount_paid: newAmountPaid,
+          balance_due: newBalance,
+          status: newBalance <= 0 ? 'paid' : 'partial',
+          updated_at: now()
+        });
+      if (updated === 0) {
+        throw new ApiError(409, 'CONFLICT', 'The invoice was changed by another payment; reload it and try again');
+      }
+
+      const paymentRef = await generateReferenceNumber(trx, 'supplier_payments', 'payment_reference', 'PAY', req.organizationId);
+
+      const payment = {
+        id: generateId(),
+        organization_id: req.organizationId,
+        branch_id: req.branchId || invoice.branch_id,
+        supplier_id: invoice.supplier_id,
+        invoice_id: invoice.id,
+        payment_reference: paymentRef,
+        amount: paymentAmount,
+        payment_method,
+        payment_date: payment_date || new Date().toISOString().split('T')[0],
+        reference_number: reference_number || null,
+        notes: notes || null,
+        created_by: req.user.id,
+        created_at: now()
+      };
+
+      await trx('supplier_payments').insert(payment);
+
+      await trx('supplier_accounts')
+        .where('supplier_id', invoice.supplier_id)
+        .where('organization_id', req.organizationId)
+        .update({
+          total_paid: trx.raw('COALESCE(total_paid, 0) + ?', [paymentAmount]),
+          balance_due: trx.raw('COALESCE(balance_due, 0) - ?', [paymentAmount]),
           last_payment_date: payment.payment_date,
           updated_at: now()
         });
-    }
 
-    // Get supplier name for audit log
-    const supplier = await db('suppliers').where('id', supplier_id).first();
+      const supplier = await trx('suppliers').where('id', invoice.supplier_id).first();
 
-    // Audit log for supplier payment
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: req.branchId,
-      entityType: 'supplier_payment',
-      entityId: payment.id,
-      action: 'create',
-      description: `Recorded payment ${payment.payment_reference} of ${amount.toFixed(2)} to ${supplier?.name || 'supplier'}`,
-      newValues: { payment_reference: payment.payment_reference, amount, payment_method, invoice_number: invoice.invoice_number },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: payment.branch_id,
+        entityType: 'supplier_payment',
+        entityId: payment.id,
+        action: 'create',
+        description: `Recorded payment ${payment.payment_reference} of ${paymentAmount.toFixed(2)} to ${supplier?.name || 'supplier'}`,
+        newValues: { payment_reference: payment.payment_reference, amount: paymentAmount, payment_method, invoice_number: invoice.invoice_number },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return payment;
     });
 
     res.status(201).json(successResponse(payment));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

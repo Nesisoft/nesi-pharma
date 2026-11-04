@@ -1,7 +1,7 @@
 /**
  * Money helpers for GHS amounts.
  *
- * Amounts are still plain numbers in cedis (see docs/ROADMAP.md 1.7), so every total,
+ * Amounts are still plain numbers in cedis (see docs/ROADMAP.md 1.1), so every total,
  * change or tender check goes through these helpers instead of raw float arithmetic:
  * 1.10 * 3 is 3.3000000000000003 in JavaScript, which used to reject exact cash.
  */

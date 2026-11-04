@@ -8,12 +8,16 @@ admin web app). Planned work and known defects: `docs/ROADMAP.md`.
 ```bash
 npm install && npm run backend:install   # root deps + backend/ deps
 npm run electron:dev                     # Vite (5173) + Electron; Electron spawns the backend
-npm run test:run                         # Vitest (frontend only - the backend has no tests yet)
+npm run test:run                         # Vitest (frontend services, mocked API)
+cd backend && npm test                   # API tests: node:test, real migrations, in-memory SQLite (Node 22+)
 npm run lint                             # ESLint (Node globals for electron/, backend/, scripts/)
 npm run build                            # Vite build -> dist/
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 ```
+
+CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs the backend tests, the Vitest
+suite and `npm run build` on every pull request and push to `main`. Lint is not in CI yet.
 
 ## Architecture
 
@@ -87,9 +91,20 @@ cd backend && npm run dev                # backend alone (node --watch), 127.0.0
 - electron-builder never copies the top-level `node_modules` of an `extraResources`
   folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
 - `VITE_LICENSE_API_URL` is baked in at build time (defaults to `http://localhost:3300`).
-- Money is stored and summed as floats and most multi-step writes (sales, returns, goods
-  receipts, payments) are not wrapped in transactions - see `docs/ROADMAP.md` before
-  touching those routes.
+- Multi-step writes run in one `db.transaction(async (trx) => ...)` (sales, returns, goods
+  receipts, supplier invoices/payments, stock changes). Use `trx` for every query and
+  helper inside (`generateReferenceNumber(trx, ...)`, `createAuditLog(trx, ...)`): the
+  SQLite pool has one connection, so a stray `db(...)` waits for its own transaction and
+  hangs the request. Throw `ApiError` to roll back and answer with an error (catch with
+  `handleRouteError`). Change stock with guarded updates (`where quantity_in_stock >= n`)
+  and statuses with conditional ones (`where status = 'draft'`), then check the row count.
+- `POST /sales` prices lines from the selected batch (client prices are ignored), rejects
+  expired batches, and checks the client's `total_amount` and `payments[]` (`method`,
+  `amount`, `reference`; one `sale_payments` row each) against its own total. Discounts
+  need `pos.apply_discount`; `idempotency_key` makes a repeated checkout return the first
+  sale.
+- Money is still stored as floats (REAL): round amounts the server computes with
+  `roundMoney()` and read request numbers with `parseNumber()` (`backend/src/utils/helpers.js`).
 - `src/main.jsx` still initialises the legacy Dexie/IndexedDB database
   (`src/services/database/db.js`); the backend is the real data store.
 - `/api/v1/sync/*` is admin-only raw table access kept for the one-off IndexedDB
