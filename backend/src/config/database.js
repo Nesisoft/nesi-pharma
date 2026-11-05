@@ -13,6 +13,13 @@ const environment = process.env.NODE_ENV || 'development';
 const tier = process.env.TIER || 'starter';
 const config = knexConfig[environment];
 
+// node --test sets NODE_TEST_CONTEXT. A test that imports a backend module
+// before test/harness.js would otherwise open (and seed, and restore over)
+// a real database
+if (process.env.NODE_TEST_CONTEXT && environment !== 'test') {
+  throw new Error('Import test/harness.js before any backend module (NODE_ENV must be "test")');
+}
+
 // Create the primary Knex instance (read-write)
 const db = Knex(config);
 
@@ -54,18 +61,39 @@ export async function initializeDatabase() {
     log.info({ dataDir }, 'Created data directory');
   }
 
+  let backups = null;
+  let interruptedRestore = null;
   if (databaseFile) {
     // Imported here because the backup service itself imports this module
-    const backups = await import('../services/backups.js');
+    backups = await import('../services/backups.js');
     await backups.cleanupPartialFiles();
+    interruptedRestore = await backups.readInterruptedRestore();
     if (fs.existsSync(databaseFile) && fs.statSync(databaseFile).size > 0) {
-      await backups.takePreUpdateSafetyCopy();
+      // Only this process uses the file, so a lock left by a run that was
+      // killed mid-migration is stale; knex would refuse to start otherwise
+      await db.migrate.forceFreeMigrationsLock().catch(() => {});
+      if (!interruptedRestore) {
+        await backups.takePreUpdateSafetyCopy();
+      }
     }
   }
 
   // Run migrations
   try {
-    await db.migrate.latest();
+    try {
+      await db.migrate.latest();
+    } catch (error) {
+      // A restore was cut off and the data it left can't be updated: put the
+      // copy taken just before the restore back, so the app can start
+      if (interruptedRestore && (await backups.undoInterruptedRestore(interruptedRestore))) {
+        await db.migrate.latest();
+      } else {
+        throw error;
+      }
+    }
+    if (interruptedRestore) {
+      await backups.finishInterruptedRestore(interruptedRestore);
+    }
     log.info('Migrations completed successfully');
   } catch (error) {
     log.error({ err: error }, 'Migration failed');

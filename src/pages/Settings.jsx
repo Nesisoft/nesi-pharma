@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
 import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, X, History, Lock, ChevronDown, ChevronRight, Package, Users, FileText, Barcode, ClipboardList, ShoppingCart, DollarSign, TrendingUp, PieChart, BarChart3, Calendar, Truck, Receipt, Layers, Printer } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 import { isElectron } from '@/hooks/useElectron';
 import {
   getAvailablePrinters,
@@ -33,9 +34,11 @@ import toast from 'react-hot-toast';
 
 export const Settings = () => {
   const { user, organizationId, hasPermission } = useAuth();
-  const { hasBackupRestore, hasCashReconciliation, hasNotifications } = useFeatures();
+  const { hasCashReconciliation, hasNotifications } = useFeatures();
   const canManageBackups = hasPermission('settings.manage_backups');
-  const [activeTab, setActiveTab] = useState('pharmacy');
+  // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
+  const location = useLocation();
+  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(location.search).get('tab') || 'pharmacy');
   const [loading, setLoading] = useState(false);
 
   // Pharmacy Settings
@@ -1297,35 +1300,7 @@ export const Settings = () => {
           )}
 
           {activeTab === 'backup' && canManageBackups && (
-            <div className="space-y-6">
-              {!hasBackupRestore ? (
-                <Card>
-                  <div className="bg-gradient-to-r from-teal-50 to-cyan-50 dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center">
-                    <div className="w-16 h-16 bg-teal-100 dark:bg-teal-900 rounded-full flex items-center justify-center mx-auto mb-4">
-                      <Lock className="w-8 h-8 text-teal-600 dark:text-teal-400" />
-                    </div>
-                    <h3 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">
-                      Backup & Restore
-                    </h3>
-                    <p className="text-slate-600 dark:text-slate-300 mb-2">
-                      Automatic backups, a copy on another drive, and one-click restore
-                    </p>
-                    <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-                      Complete, verified backups of all your data: automatic backups, a copy on a USB drive or OneDrive folder, and restore on this or a new PC. Included in the Standard, Professional and Enterprise plans.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('license')}
-                      className="inline-flex items-center px-6 py-3 bg-teal-600 text-white font-medium rounded-lg hover:bg-teal-700 transition-colors"
-                    >
-                      Upgrade Your Plan
-                    </button>
-                  </div>
-                </Card>
-              ) : (
-                <BackupSettings />
-              )}
-            </div>
+            <BackupSettings onShowPlans={() => setActiveTab('license')} />
           )}
 
           {activeTab === 'notifications' && (

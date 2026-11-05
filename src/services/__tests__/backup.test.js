@@ -62,8 +62,8 @@ describe('Backup service', () => {
     await inspectSetupBackup('E:\\b.db');
     expect(api.post).toHaveBeenLastCalledWith('/setup/restore/inspect', { path: 'E:\\b.db' });
 
-    await restoreSetupBackup('E:\\b.db');
-    expect(api.post).toHaveBeenLastCalledWith('/setup/restore', { path: 'E:\\b.db' });
+    await restoreSetupBackup('E:\\b.db', 'owner', 'secret');
+    expect(api.post).toHaveBeenLastCalledWith('/setup/restore', { path: 'E:\\b.db', username: 'owner', password: 'secret' });
   });
 
   it('passes backend errors through for the user to read', async () => {
@@ -76,6 +76,9 @@ describe('Backup service', () => {
 
   it('explains when the backend could not be reached', () => {
     expect(describeBackupError(new TypeError('Failed to fetch'))).toMatch(/couldn't reach its database service/);
+    expect(describeBackupError(new TypeError('Failed to fetch'), 'x', { duringRestore: true })).toMatch(
+      /either finished completely or changed nothing/
+    );
     expect(describeBackupError(null, 'Fallback')).toBe('Fallback');
   });
 
@@ -94,7 +97,7 @@ describe('Backup service', () => {
     expect(showOpenDialog.mock.calls[0][0].properties).toContain('openDirectory');
     expect(await chooseFolder()).toBeNull();
     expect(await chooseBackupFile()).toBe('E:\\Backups\\b.db');
-    expect(showOpenDialog.mock.calls[2][0].filters[0].extensions).toEqual(['db']);
+    expect(showOpenDialog.mock.calls[2][0].filters[0].extensions).toEqual(['db', 'json']);
   });
 
   it('formats file sizes', () => {

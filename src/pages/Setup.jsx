@@ -185,8 +185,8 @@ export const Setup = ({ onSetupComplete }) => {
         <div>
           <p className="font-semibold text-slate-900 dark:text-white">Restore from a backup</p>
           <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
-            Moving to a new PC or reinstalling? Restore a backup made by Adurofie PMS (a .db file, for example on a USB drive
-            or in OneDrive), then sign in with your usual account.
+            Used Adurofie on another PC before? Restore a backup (a .db file, for example on a USB drive or in OneDrive) to
+            bring across your data, users and plan, then sign in with your usual account.
           </p>
         </div>
       </button>
@@ -507,6 +507,11 @@ export const Setup = ({ onSetupComplete }) => {
         <h2 className="text-xl font-semibold text-slate-900 dark:text-white">Review & Confirm</h2>
         <p className="text-slate-600 dark:text-slate-400 mt-1">Review your setup before completing</p>
       </div>
+
+      <Alert
+        type="info"
+        message={'Moving from another PC? Go back and choose "Restore from a backup" instead. After setup, restoring a backup needs your licence key.'}
+      />
 
       {/* Organization Summary */}
       <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4">

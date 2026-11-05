@@ -258,15 +258,19 @@ router.post('/restore/inspect', async (req, res, next) => {
 });
 
 /**
- * POST /api/v1/setup/restore { path }
+ * POST /api/v1/setup/restore { path, username, password }
  * First run on a new PC: restore a backup instead of setting up a new
- * pharmacy. The backup's users sign in afterwards. Only allowed while the
- * PC has no users, so it can never overwrite a pharmacy's data.
+ * pharmacy. The person restoring signs in with an administrator account
+ * from the backup first (so nobody restores data they then can't open).
+ * Only allowed while the PC has no users, so it can never overwrite a
+ * pharmacy's data.
  */
 router.post('/restore', async (req, res, next) => {
   try {
-    const result = await restoreBackup(req.body?.path, {
+    const { path: filePath, username, password } = req.body || {};
+    const result = await restoreBackup(filePath, {
       beforeRestore: assertNotInitialized,
+      setupLogin: { username, password },
       ownRequests: 1,
     });
     clearSetupCache();

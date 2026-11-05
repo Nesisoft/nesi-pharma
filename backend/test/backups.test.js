@@ -7,6 +7,7 @@ import {
   makeTempDir,
   removeDir,
   buildPharmacyDatabase,
+  buildUnupgradableBackup,
   setBackupLicence,
   queryFile,
   editFile,
@@ -21,7 +22,6 @@ describe('Backups', () => {
   let root;
   let dataDir;
   let dbFile;
-  let backups;
 
   before(async () => {
     root = makeTempDir('adurofie-backups-');
@@ -29,7 +29,6 @@ describe('Backups', () => {
     fs.mkdirSync(dataDir);
     dbFile = path.join(dataDir, 'pharmacy.db');
     t = await startTestServer({ dbFile, dataDir });
-    backups = await import('../src/services/backups.js');
     await setBackupLicence(t.db, t.organization.id, true);
   });
 
@@ -78,7 +77,7 @@ describe('Backups', () => {
 
       assert.equal(status, 200, JSON.stringify(body));
       assert.equal(body.data.licensed, true);
-      assert.deepEqual(body.data.settings, { automatic: true, intervalHours: 4, keepDays: 14, mirrorFolder: null });
+      assert.deepEqual(body.data.settings, { automatic: true, intervalHours: 2, keepDays: 14, mirrorFolder: null });
       assert.equal(body.data.folders.backups, path.join(dataDir, 'backups'));
       assert.ok(body.data.backups.length >= 1);
       assert.equal(body.data.lastSuccess.manual.name, body.data.backups[0].name);
@@ -213,7 +212,7 @@ describe('Backups', () => {
       assert.equal(stored.intervalHours, 8);
       assert.match(stored.installId, /^[0-9a-f]{6}$/);
 
-      await t.request('PUT', '/backups/settings', { body: { automatic: true, intervalHours: 4, keepDays: 14 } });
+      await t.request('PUT', '/backups/settings', { body: { automatic: true, intervalHours: 2, keepDays: 14 } });
     });
 
     it('rejects bad values', async () => {
@@ -261,6 +260,24 @@ describe('Backups', () => {
       assert.equal(body.data.file.kind, 'manual');
       assert.ok(body.data.counts.products >= 1);
       assert.ok(body.data.counts.users >= 3);
+      // Who can sign in afterwards, and whether that includes the person restoring
+      assert.deepEqual(body.data.admins.map((a) => a.username), ['admin']);
+      assert.deepEqual(body.data.you, { inBackup: true, isActiveAdmin: true, samePassword: true });
+      assert.equal(body.data.plan.backupsIncluded, true);
+    });
+
+    it('says what restoring would remove', async () => {
+      const product = await t.createProduct();
+      const batch = await t.createBatch(product, { quantity: 5, selling_price: 3 });
+      const sale = await t.request('POST', '/sales', {
+        body: { payment_method: 'Cash', items: [{ product_id: product.id, batch_number: batch.batch_number, quantity: 1 }], total_amount: 3, amount_tendered: 3 },
+      });
+      assert.equal(sale.status, 201, JSON.stringify(sale.body));
+
+      const { body } = await inspect(goodBackup);
+
+      assert.ok(body.data.current.salesAfterBackup >= 1);
+      assert.ok(body.data.current.newestSaleAfterBackup);
     });
 
     it('explains that old .json backups cannot be restored', async () => {
@@ -279,7 +296,10 @@ describe('Backups', () => {
       const otherSqlite = path.join(root, 'other.db');
       editFile(otherSqlite, (connection) => connection.exec('CREATE TABLE things (id TEXT)'));
 
-      for (const file of [text, otherSqlite, dbFile]) {
+      const empty = path.join(root, 'empty.db');
+      fs.writeFileSync(empty, '');
+
+      for (const file of [text, otherSqlite, empty]) {
         const { status, body } = await inspect(file);
         assert.equal(status, 400, file);
         assert.equal(body.error.code, 'NOT_A_BACKUP', file);
@@ -289,16 +309,39 @@ describe('Backups', () => {
       assert.equal(missing.body.error.code, 'BACKUP_NOT_FOUND');
     });
 
-    it('rejects a damaged backup', async () => {
+    it('refuses the live database, however its path is written', async () => {
+      const hardLink = path.join(root, 'same-file.db');
+      fs.linkSync(dbFile, hardLink);
+      const variants = [dbFile, `${dataDir}${path.sep}.${path.sep}pharmacy.db`, hardLink];
+      if (process.platform === 'win32') variants.push(dbFile.toUpperCase());
+      for (const file of variants) {
+        const { status, body } = await inspect(file);
+        assert.equal(status, 400, file);
+        assert.equal(body.error.code, 'IS_LIVE_DATABASE', file);
+      }
+    });
+
+    it('says when a backup did not finish copying', async () => {
+      const file = brokenCopy('half-copied.db', (copy) => fs.truncateSync(copy, Math.floor(fs.statSync(copy).size / 2)));
+
+      const { status, body } = await inspect(file);
+
+      assert.equal(status, 400, JSON.stringify(body));
+      assert.equal(body.error.code, 'BACKUP_INCOMPLETE');
+    });
+
+    it('rejects a damaged backup without showing SQLite errors', async () => {
       const file = brokenCopy('damaged.db', (copy) => {
-        const size = fs.statSync(copy).size;
-        fs.truncateSync(copy, Math.floor(size / 2));
+        const handle = fs.openSync(copy, 'r+');
+        fs.writeSync(handle, Buffer.alloc(4096 * 12, 0xa5), 0, 4096 * 12, 4096 * 4);
+        fs.closeSync(handle);
       });
 
       const { status, body } = await inspect(file);
 
       assert.equal(status, 400, JSON.stringify(body));
       assert.equal(body.error.code, 'BACKUP_CORRUPT');
+      assert.doesNotMatch(body.error.message, /btree|SQLITE|malformed/i);
     });
 
     it('rejects a backup made by a newer version', async () => {
@@ -328,6 +371,26 @@ describe('Backups', () => {
     });
   });
 
+  describe('maintenance mode', () => {
+    it('turns other requests away while a restore runs, and lets them in afterwards', async () => {
+      const { runInMaintenance } = await import('../src/middleware/maintenance.js');
+      let release;
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      const job = runInMaintenance(() => held);
+      try {
+        const blocked = await t.request('GET', '/backups/status');
+        assert.equal(blocked.status, 503);
+        assert.equal(blocked.body.error.code, 'MAINTENANCE');
+      } finally {
+        release();
+        await job;
+      }
+      assert.equal((await t.request('GET', '/backups/status')).status, 200);
+    });
+  });
+
   describe('restoring a backup', () => {
     function restore(filePath, password = TEST_PASSWORD) {
       return t.request('POST', '/backups/restore', { body: { path: filePath, password } });
@@ -340,7 +403,7 @@ describe('Backups', () => {
       const { status, body } = await restore(backup, 'wrong');
 
       assert.equal(status, 401);
-      assert.equal(body.error.code, 'WRONG_PASSWORD');
+      assert.equal(body.error.code, 'INVALID_PASSWORD');
       assert.equal(await t.count('products', { id: product.id }), 1);
     });
 
@@ -403,6 +466,52 @@ describe('Backups', () => {
       assert.ok(fs.existsSync(body.data.safetyCopy.path), 'a new safety copy was made');
     });
 
+    it('puts the previous data back when the backup can\'t be updated', async () => {
+      const product = await t.createProduct({ name: 'Still here' });
+      const file = path.join(root, 'cannot-update.db');
+      await buildUnupgradableBackup(file, { name: 'Broken Pharmacy' });
+
+      const { status, body } = await restore(file);
+
+      assert.equal(status, 500, JSON.stringify(body));
+      assert.equal(body.error.code, 'RESTORE_FAILED');
+      assert.match(body.error.message, /nothing was changed/);
+      assert.equal(await t.count('products', { id: product.id }), 1);
+      assert.deepEqual(await t.db('organizations').pluck('name'), ['Test Pharmacy']);
+      assert.deepEqual([...(await t.db('knex_migrations').pluck('name'))].sort(), migrationFiles());
+      // Nobody was signed out, and nothing is left half-done
+      assert.equal((await t.request('GET', '/backups/status')).status, 200);
+      assert.ok(!fs.existsSync(path.join(dataDir, 'restore-pending.json')));
+    });
+
+    it('can undo a restore of data that has no backup licence', async () => {
+      const keep = await t.createProduct({ name: 'Licensed data' });
+      const file = path.join(root, 'unlicensed.db');
+      const other = await buildPharmacyDatabase(file, { name: 'Basic Pharmacy', password: TEST_PASSWORD });
+
+      const first = await restore(file);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(first.body.data.restored.plan.backupsIncluded, false);
+
+      // Signed in as the restored pharmacy's owner, on a plan without backups
+      const owner = await t.db('users').where('username', other.username).first();
+      const token = await t.tokenFor(owner);
+      const backup = await t.request('POST', '/backups', { token });
+      assert.equal(backup.status, 403);
+      assert.equal(backup.body.error.code, 'FEATURE_NOT_LICENSED');
+
+      // ...but the safety copy taken just before is still restorable
+      const overview = await t.request('GET', '/backups/status', { token });
+      assert.equal(overview.body.data.lastRestore.safetyCopy.path, first.body.data.safetyCopy.path);
+      const undo = await t.request('POST', '/backups/restore', {
+        token,
+        body: { path: first.body.data.safetyCopy.path, password: TEST_PASSWORD },
+      });
+      assert.equal(undo.status, 200, JSON.stringify(undo.body));
+      assert.equal(await t.count('products', { id: keep.id }), 1);
+      await signInAgain();
+    });
+
     it('updates a backup made by an older version', async () => {
       const file = path.join(root, 'older-version.db');
       const older = await buildPharmacyDatabase(file, { name: 'Older Pharmacy', skipLastMigrations: 1, password: TEST_PASSWORD });
@@ -436,7 +545,7 @@ describe('Backup retention', () => {
   const entry = (kind, date, n = 0) => ({ kind, name: `${kind}-${date.toISOString()}-${n}`, createdAt: date.toISOString() });
   const hoursAgo = (h) => new Date(now.getTime() - h * 3600 * 1000);
 
-  it('keeps every automatic backup from two days and one a day for keepDays', () => {
+  it('keeps every automatic backup from a day and one a day for keepDays', () => {
     // One every 4 hours for 30 days
     const entries = Array.from({ length: 30 * 6 }, (_, i) => entry('auto', hoursAgo(i * 4)));
 
@@ -445,7 +554,7 @@ describe('Backup retention', () => {
 
     for (const e of entries) {
       const age = now - new Date(e.createdAt);
-      if (age <= 48 * 3600 * 1000) assert.ok(!deleted.has(e.name), 'recent backups are kept');
+      if (age <= 24 * 3600 * 1000) assert.ok(!deleted.has(e.name), 'recent backups are kept');
     }
     const days = new Set(kept.map((e) => new Date(e.createdAt).toDateString()));
     assert.equal(days.size, 14);
@@ -466,6 +575,83 @@ describe('Backup retention', () => {
     const deleted = selectBackupsToDelete([...manual, ...preUpdate, ...preRestore], { keepDays: 14, now });
 
     assert.deepEqual(deleted.map((e) => e.name).sort(), [...manual.slice(10), ...preUpdate.slice(5)].map((e) => e.name).sort());
+  });
+
+  it('keeps every copy from before a restore for two weeks, so trying several backups loses nothing', () => {
+    const recent = Array.from({ length: 8 }, (_, i) => entry('pre-restore', hoursAgo(i)));
+    const old = Array.from({ length: 3 }, (_, i) => entry('pre-restore', hoursAgo(24 * 20 + i)));
+
+    const deleted = selectBackupsToDelete([...recent, ...old], { keepDays: 14, now });
+
+    assert.deepEqual(deleted.map((e) => e.name).sort(), old.map((e) => e.name).sort());
+  });
+
+  it('treats a backup dated in the future (wrong clock) as made now', () => {
+    const future = entry('manual', new Date(now.getTime() + 365 * 24 * 3600 * 1000));
+    const others = Array.from({ length: 10 }, (_, i) => entry('manual', hoursAgo(i + 1)));
+
+    const deleted = selectBackupsToDelete([future, ...others], { keepDays: 14, now });
+
+    assert.deepEqual(deleted.map((e) => e.name), [others[9].name]);
+  });
+});
+
+describe('Backup health', () => {
+  let computeHealth;
+
+  before(async () => {
+    ({ computeHealth } = await import('../src/services/backups.js'));
+  });
+
+  const now = new Date('2026-11-05T12:00:00Z');
+  const base = {
+    licensed: true,
+    settings: { automatic: true, intervalHours: 2, keepDays: 14, mirrorFolder: null },
+    status: { lastAttempt: {}, lastMirror: null, lastMirrorSuccessAt: null },
+    backups: [{ kind: 'auto', createdAt: '2026-11-05T11:00:00Z' }],
+    mirrorEntriesNewest: null,
+    freeBytesOnDrive: 100 * 1024 ** 3,
+    databaseSize: 50 * 1024 ** 2,
+    uptimeSeconds: 3600,
+    now,
+  };
+  const health = (changes) => computeHealth({ ...base, ...changes });
+
+  it('is ok when a recent backup worked', () => {
+    assert.deepEqual(health({}).state, 'ok');
+  });
+
+  it('reports a failed automatic backup, and a damaged database separately', () => {
+    const failed = health({ status: { ...base.status, lastAttempt: { auto: { at: '2026-11-05T11:30:00Z', ok: false, code: 'NOT_ENOUGH_SPACE', message: 'Full' } } } });
+    const damaged = health({ status: { ...base.status, lastAttempt: { auto: { at: '2026-11-05T11:30:00Z', ok: false, code: 'DATABASE_DAMAGED', message: 'x' } } } });
+
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.reasons[0].code, 'NOT_ENOUGH_SPACE');
+    assert.equal(damaged.state, 'damaged');
+  });
+
+  it('a later success clears a failure', () => {
+    const result = health({
+      status: { ...base.status, lastAttempt: { auto: { at: '2026-11-05T10:00:00Z', ok: false, code: 'X' }, manual: { at: '2026-11-05T11:00:00Z', ok: true } } },
+    });
+    assert.equal(result.state, 'ok');
+  });
+
+  it('warns when backups are off, old, behind on the extra copy, short of space or the clock is wrong', () => {
+    assert.equal(health({ settings: { ...base.settings, automatic: false } }).state, 'off');
+    assert.equal(health({ backups: [{ kind: 'auto', createdAt: '2026-11-03T08:00:00Z' }] }).reasons[0].code, 'STALE');
+    // ...but not right after the app opened in the morning
+    assert.equal(health({ backups: [{ kind: 'auto', createdAt: '2026-11-03T08:00:00Z' }], uptimeSeconds: 60 }).state, 'ok');
+    assert.equal(
+      health({ settings: { ...base.settings, mirrorFolder: 'E:\\Backups' }, mirrorEntriesNewest: '2026-11-01T10:00:00Z' }).reasons[0].code,
+      'MIRROR_BEHIND'
+    );
+    assert.equal(health({ freeBytesOnDrive: 500 * 1024 ** 2 }).reasons[0].code, 'LOW_DISK_SPACE');
+    assert.equal(health({ backups: [{ kind: 'auto', createdAt: '2027-11-05T11:00:00Z' }] }).reasons[0].code, 'CLOCK_WRONG');
+  });
+
+  it('is "unlicensed" on a plan without backups', () => {
+    assert.equal(health({ licensed: false }).state, 'unlicensed');
   });
 });
 
@@ -488,4 +674,10 @@ describe('Automatic backup schedule', () => {
     assert.equal(isBackupDue({ newestAutoAt: null, intervalHours: 4, lastFailureAt: '2026-11-05T11:45:00Z', now }), false);
     assert.equal(isBackupDue({ newestAutoAt: null, intervalHours: 4, lastFailureAt: '2026-11-05T11:00:00Z', now }), true);
   });
+
+  it('backs up when the newest backup is dated in the future (the PC clock went back)', () => {
+    assert.equal(isBackupDue({ newestAutoAt: '2027-11-05T10:00:00Z', intervalHours: 4, now }), true);
+    assert.equal(isBackupDue({ newestAutoAt: '2026-11-05T12:30:00Z', intervalHours: 4, now }), false);
+  });
 });
+

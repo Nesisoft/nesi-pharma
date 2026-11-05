@@ -58,4 +58,20 @@ describe('Safety copy before a database update', () => {
 
     assert.equal(fs.readdirSync(path.join(dataDir, 'safety-copies')).length, 1);
   });
+
+  it('skips the copy, and still starts, if the last start was killed while copying', async () => {
+    // e.g. a slow PC hit the desktop app's startup timeout during the copy
+    await t.db.migrate.down();
+    const statusFile = path.join(dataDir, 'backup-status.json');
+    const status = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+    fs.writeFileSync(statusFile, JSON.stringify({ ...status, preUpdate: { startedAt: new Date().toISOString() } }));
+
+    await initializeDatabase();
+
+    assert.equal(fs.readdirSync(path.join(dataDir, 'safety-copies')).length, 1, 'no new copy');
+    assert.deepEqual([...(await t.db('knex_migrations').pluck('name'))].sort(), migrationFiles());
+    const after = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+    assert.equal(after.preUpdate, null);
+    assert.equal(after.notices[0].code, 'PRE_UPDATE_SKIPPED');
+  });
 });

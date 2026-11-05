@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import { startTestServer } from './harness.js';
-import { makeTempDir, removeDir, buildPharmacyDatabase } from './backupFixtures.js';
+import { makeTempDir, removeDir, buildPharmacyDatabase, buildUnupgradableBackup } from './backupFixtures.js';
 
 // A new PC: an empty, migrated database and the first-run setup routes
 describe('Restoring a backup in the first-run setup', () => {
@@ -30,11 +30,18 @@ describe('Restoring a backup in the first-run setup', () => {
     removeDir(root);
   });
 
+  function restore(file, credentials = { username: owner.username, password: owner.password }) {
+    return t.request('POST', '/setup/restore', { body: { path: file, ...credentials } });
+  }
+
+  async function setupStatus() {
+    return (await t.request('GET', '/setup/status')).body.data.status;
+  }
+
   it('starts uninitialized, with everything else behind the setup guard', async () => {
-    const status = await t.request('GET', '/setup/status');
     const guarded = await t.request('POST', '/auth/login', { body: { username: owner.username, password: owner.password } });
 
-    assert.equal(status.body.data.status, 'UNINITIALIZED');
+    assert.equal(await setupStatus(), 'UNINITIALIZED');
     assert.equal(guarded.status, 503);
     assert.equal(guarded.body.error.code, 'SETUP_REQUIRED');
   });
@@ -46,34 +53,62 @@ describe('Restoring a backup in the first-run setup', () => {
     assert.equal(body.data.organization.name, 'Old PC Pharmacy');
     assert.equal(body.data.counts.products, 3);
     assert.equal(body.data.file.kind, 'auto');
+    assert.deepEqual(body.data.admins.map((a) => a.username), [owner.username]);
   });
 
   it('rejects an old .json backup with an explanation', async () => {
     const file = path.join(root, 'pharmacy-backup-2026-01-01.json');
     fs.writeFileSync(file, '{}');
 
-    const { status, body } = await t.request('POST', '/setup/restore', { body: { path: file } });
+    const { status, body } = await restore(file);
 
     assert.equal(status, 400);
     assert.equal(body.error.code, 'LEGACY_JSON_BACKUP');
-    assert.equal((await t.request('GET', '/setup/status')).body.data.status, 'UNINITIALIZED');
+    assert.equal(await setupStatus(), 'UNINITIALIZED');
+  });
+
+  it('needs an administrator\'s sign-in from the backup, so nobody restores data they can\'t open', async () => {
+    const wrong = await restore(backupFile, { username: owner.username, password: 'not-the-password' });
+    const missing = await restore(backupFile, {});
+
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.error.code, 'BACKUP_LOGIN_FAILED');
+    assert.equal(missing.status, 401);
+    assert.equal(await setupStatus(), 'UNINITIALIZED');
+  });
+
+  it('leaves the PC ready for setup when a restore fails', async () => {
+    const file = path.join(root, 'cannot-update.db');
+    const broken = await buildUnupgradableBackup(file, { name: 'Broken Pharmacy' });
+
+    const { status, body } = await restore(file, { username: broken.username, password: broken.password });
+
+    assert.equal(status, 500, JSON.stringify(body));
+    assert.equal(body.error.code, 'RESTORE_FAILED');
+    assert.equal(await setupStatus(), 'UNINITIALIZED');
+    assert.equal(await t.count('organizations'), 0);
   });
 
   it('restores the backup, and the backup\'s users can sign in', async () => {
-    const { status, body } = await t.request('POST', '/setup/restore', { body: { path: backupFile } });
+    const { status, body } = await restore(backupFile);
 
     assert.equal(status, 200, JSON.stringify(body));
-    assert.equal(body.data.safetyCopy, null, 'nothing to keep on a new PC');
-    assert.equal((await t.request('GET', '/setup/status')).body.data.status, 'READY');
+    // A copy of the (empty) database is kept even on a new PC
+    assert.equal(body.data.safetyCopy.kind, 'pre-restore');
+    assert.equal(await setupStatus(), 'READY');
 
     const login = await t.request('POST', '/auth/login', { body: { username: owner.username, password: owner.password } });
     assert.equal(login.status, 200, JSON.stringify(login.body));
     assert.deepEqual(await t.db('organizations').pluck('name'), ['Old PC Pharmacy']);
     assert.equal(await t.count('products'), 3);
+
+    const [audit] = await t.db('audit_logs').where({ entity_type: 'backup', action: 'restore' });
+    assert.match(audit.description, /during first-run setup/);
+    assert.equal(audit.user_id, owner.userId);
   });
 
   it('cannot run again, and setup cannot run on top of the restored data', async () => {
-    const again = await t.request('POST', '/setup/restore', { body: { path: backupFile } });
+    const again = await restore(backupFile);
     const initialize = await t.request('POST', '/setup/initialize', {
       body: {
         organization: { name: 'Second' },

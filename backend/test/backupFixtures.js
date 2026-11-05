@@ -89,6 +89,16 @@ export async function buildPharmacyDatabase(file, {
 }
 
 /**
+ * A backup from an older version whose update will fail: one migration
+ * behind, with the column the last migration adds already there by hand
+ */
+export async function buildUnupgradableBackup(file, options = {}) {
+  const owner = await buildPharmacyDatabase(file, { ...options, skipLastMigrations: 1 });
+  editFile(file, (connection) => connection.exec('ALTER TABLE sales ADD COLUMN idempotency_key varchar(100)'));
+  return owner;
+}
+
+/**
  * Turn the paid backupRestore feature on or off (the licence's feature_config)
  */
 export async function setBackupLicence(db, organizationId, enabled) {

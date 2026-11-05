@@ -2,8 +2,10 @@
  * Backup and restore routes (Settings > Backup & Restore)
  *
  * The work is done by services/backups.js. Every route needs
- * settings.manage_backups; everything except the status needs the paid-tier
- * backupRestore feature.
+ * settings.manage_backups. Making backups, changing settings and restoring
+ * need the paid-tier backupRestore feature, except restoring one of this
+ * PC's safety copies: that is the undo for a restore, and the restored data
+ * may not be licensed.
  */
 import express from 'express';
 import bcrypt from 'bcryptjs';
@@ -19,6 +21,7 @@ import {
   inspectBackup,
   restoreBackup,
   isBackupLicensed,
+  isSafetyCopyPath,
 } from '../services/backups.js';
 
 const router = express.Router();
@@ -27,18 +30,14 @@ router.use(authenticate);
 router.use(tenantIsolation);
 router.use(requirePermission('settings.manage_backups'));
 
-async function requireBackupLicence(req, res, next) {
-  try {
-    if (!(await isBackupLicensed())) {
-      throw new ApiError(
-        403,
-        'FEATURE_NOT_LICENSED',
-        'Backups are included in the Standard, Professional and Enterprise plans.'
-      );
-    }
-    next();
-  } catch (error) {
-    handleRouteError(error, res, next);
+const NOT_LICENSED = () => new ApiError(403, 'FEATURE_NOT_LICENSED', 'Backups aren\'t included in your current plan.');
+
+async function assertLicensed(filePath = null) {
+  if (filePath && isSafetyCopyPath(filePath)) {
+    return;
+  }
+  if (!(await isBackupLicensed())) {
+    throw NOT_LICENSED();
   }
 }
 
@@ -52,9 +51,14 @@ function auditContext(req) {
   };
 }
 
+async function signedInUser(req) {
+  const row = await db('users').where('id', req.user.id).first('username', 'password_hash');
+  return row ? { username: row.username, passwordHash: row.password_hash } : null;
+}
+
 /**
  * GET /api/v1/backups/status
- * Settings, folders, the last results and the list of backups on this PC
+ * Health, settings, folders, the last results and the backups on this PC
  */
 router.get('/status', async (req, res, next) => {
   try {
@@ -68,8 +72,9 @@ router.get('/status', async (req, res, next) => {
  * POST /api/v1/backups
  * Back up now
  */
-router.post('/', requireBackupLicence, async (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
+    await assertLicensed();
     const result = await createBackup('manual');
     await createAuditLog(db, {
       ...auditContext(req),
@@ -88,8 +93,9 @@ router.post('/', requireBackupLicence, async (req, res, next) => {
  * PUT /api/v1/backups/settings
  * { automatic?, intervalHours?, keepDays?, mirrorFolder? }
  */
-router.put('/settings', requireBackupLicence, async (req, res, next) => {
+router.put('/settings', async (req, res, next) => {
   try {
+    await assertLicensed();
     const { automatic, intervalHours, keepDays, mirrorFolder } = req.body || {};
     const settings = await saveSettings({ automatic, intervalHours, keepDays, mirrorFolder });
     await createAuditLog(db, {
@@ -112,15 +118,29 @@ router.put('/settings', requireBackupLicence, async (req, res, next) => {
 
 /**
  * POST /api/v1/backups/inspect { path }
- * What a backup file contains, before restoring it
+ * What a backup file contains, and what restoring it would remove
  */
-router.post('/inspect', requireBackupLicence, async (req, res, next) => {
+router.post('/inspect', async (req, res, next) => {
   try {
-    const preview = await inspectBackup(req.body?.path);
+    const filePath = req.body?.path;
+    await assertLicensed(filePath);
+    const preview = await inspectBackup(filePath, { user: await signedInUser(req) });
+
     const current = await db('organizations').where('id', req.organizationId).first('id', 'name');
+    const since = preview.dataAsOf || preview.file.createdAt;
+    const newerSales = since
+      ? await db('sales').where('created_at', '>', since).count('id as count').max('created_at as newest').first()
+      : null;
+    const openCashSessions = await db('cash_sessions').where('status', 'open').count('id as count').first();
+
     res.json(successResponse({
       ...preview,
-      current: { organizationName: current?.name || null },
+      current: {
+        organizationName: current?.name || null,
+        salesAfterBackup: Number(newerSales?.count || 0),
+        newestSaleAfterBackup: newerSales?.newest || null,
+        openCashSessions: Number(openCashSessions?.count || 0),
+      },
       sameOrganization: Boolean(preview.organization && current && preview.organization.id === current.id),
     }));
   } catch (error) {
@@ -133,32 +153,25 @@ router.post('/inspect', requireBackupLicence, async (req, res, next) => {
  * Replace all data on this PC with the backup. The signed-in user confirms
  * with their password; afterwards everyone signs in again.
  */
-router.post('/restore', requireBackupLicence, async (req, res, next) => {
+router.post('/restore', async (req, res, next) => {
   try {
     const { path: filePath, password } = req.body || {};
+    await assertLicensed(filePath);
     if (typeof password !== 'string' || !password) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'Enter your password to confirm the restore.');
     }
-    const user = await db('users').where('id', req.user.id).first('password_hash');
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-      throw new ApiError(401, 'WRONG_PASSWORD', 'That password is not correct.');
+    const user = await signedInUser(req);
+    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+      throw new ApiError(401, 'INVALID_PASSWORD', 'That password isn\'t correct.');
     }
 
     // ownRequests: this request is itself in flight while the restore waits
     // for every other request to finish
-    const result = await restoreBackup(filePath, { ownRequests: 1 });
-
-    // Recorded in the restored database, so it shows in its audit trail
-    await createAuditLog(db, {
-      ...auditContext(req),
-      organizationId: result.restored.organization?.id || req.organizationId,
-      branchId: null,
-      entityType: 'backup',
-      action: 'restore',
-      description: `Data restored from backup ${result.restored.file.name} by ${req.user.username}`,
-      metadata: { file: result.restored.file.path, safetyCopy: result.safetyCopy?.path || null },
+    const result = await restoreBackup(filePath, {
+      actor: { id: req.user.id, username: req.user.username },
+      user,
+      ownRequests: 1,
     });
-
     res.json(successResponse(result));
   } catch (error) {
     handleRouteError(error, res, next);

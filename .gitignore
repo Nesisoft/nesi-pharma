@@ -31,6 +31,15 @@ dist-ssr
 *.db-shm
 *.db-wal
 
+# Backups made by a standalone dev backend (cd backend && npm run dev)
+backend/data/backups/
+backend/data/safety-copies/
+backend/data/restore-staging/
+backend/data/backup-*.json
+backend/data/restore-pending.json
+*.partial
+*.partial-journal
+
 # Electron build artifacts
 release
 resources

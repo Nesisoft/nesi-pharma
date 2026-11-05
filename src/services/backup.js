@@ -14,6 +14,16 @@ export const BACKUP_KIND_LABELS = {
 	"pre-restore": "Before a restore",
 };
 
+// Sent on window when the Backup tab has fresh status, so the banner above
+// every page updates at once (detail: the status's health)
+export const BACKUP_HEALTH_EVENT = "adurofie:backup-health";
+
+// What a safety copy holds, in words
+export const SAFETY_COPY_DESCRIPTIONS = {
+	"pre-update": "Your data just before an update of Adurofie",
+	"pre-restore": "Your data just before a restore",
+};
+
 export async function getBackupStatus() {
 	const response = await api.get("/backups/status");
 	return response.data;
@@ -51,8 +61,12 @@ export async function inspectSetupBackup(path) {
 	return response.data;
 }
 
-export async function restoreSetupBackup(path) {
-	const response = await api.post("/setup/restore", { path });
+/**
+ * username/password: an administrator account in the backup, so nobody
+ * restores data they then can't open
+ */
+export async function restoreSetupBackup(path, username, password) {
+	const response = await api.post("/setup/restore", { path, username, password });
 	return response.data;
 }
 
@@ -80,8 +94,9 @@ export async function chooseBackupFile({ defaultPath } = {}) {
 		title: "Choose a backup to restore",
 		defaultPath,
 		properties: ["openFile"],
+		// .json too: old-style backups then get an explanation, not an empty folder
 		filters: [
-			{ name: "Adurofie PMS backups", extensions: ["db"] },
+			{ name: "Adurofie PMS backups", extensions: ["db", "json"] },
 			{ name: "All files", extensions: ["*"] },
 		],
 	});
@@ -98,10 +113,12 @@ export async function openFolder(folder) {
  * A message for the user. The backend's messages are written for people;
  * only failures that never reached it need wording here.
  */
-export function describeBackupError(error, fallback = "Something went wrong. Please try again.") {
+export function describeBackupError(error, fallback = "Something went wrong. Please try again.", { duringRestore = false } = {}) {
 	if (!error) return fallback;
 	if (error instanceof TypeError || /fetch|network/i.test(error.message || "")) {
-		return "Adurofie PMS couldn't reach its database service. Close the app, open it again, and try again.";
+		return duringRestore
+			? "Adurofie lost contact with its data service during the restore. Close Adurofie and open it again: the restore either finished completely or changed nothing."
+			: "Adurofie PMS couldn't reach its database service. Close the app, open it again, and try again.";
 	}
 	return error.message || fallback;
 }
