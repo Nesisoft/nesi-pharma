@@ -119,6 +119,23 @@ suite and `npm run build` on every pull request and push to `main`. Lint is not 
   sale.
 - Money is still stored as floats (REAL): round amounts the server computes with
   `roundMoney()` and read request numbers with `parseNumber()` (`backend/src/utils/helpers.js`).
+- Backups (`backend/src/services/backups.js`, routes `/api/v1/backups`, first-run restore
+  under `/api/v1/setup/restore`): complete `.db` copies made with better-sqlite3
+  `backup()` on the app's own connection, verified (`integrity_check` + row counts) and
+  rotated. Per-PC files under the data folder, outside pharmacy.db so a restore never
+  rewrites them: `backups/`, `safety-copies/`, `backup-settings.json`, `backup-status.json`.
+  - A snapshot holds the single pooled connection (`db.client.acquireConnection()`); never
+    run `db(...)` while holding it (it waits for itself).
+  - Restore copies the backup INTO the live file with the same API: one SQLite
+    transaction, so a crash leaves the old data. Never rename or replace pharmacy.db while
+    the backend runs (Windows locks open files). `maintenanceGate` turns other requests
+    away with 503 meanwhile; afterwards sessions are deleted and caches cleared.
+  - `initializeDatabase()` takes a safety copy before migrations change an existing
+    database, so every release with a new migration writes one at startup.
+  - Paid tier only: the backend reads `system_settings.feature_config.backupRestore`, the
+    same flag as the UI. The pre-update safety copy runs on every tier.
+  - Tests needing a real file: `startTestServer({ dbFile, dataDir })` (the knex test profile
+    uses `TEST_DB_PATH`); see `backend/test/backupFixtures.js`.
 - `src/main.jsx` still initialises the legacy Dexie/IndexedDB database
   (`src/services/database/db.js`); the backend is the real data store.
 - `/api/v1/sync/*` is admin-only raw table access kept for the one-off IndexedDB

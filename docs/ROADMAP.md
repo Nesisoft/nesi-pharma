@@ -25,16 +25,25 @@ These produce wrong numbers or lost data today. Do them before new features.
    Store pesewas (integers). Until then the backend rounds with `roundMoney()`
    (`backend/src/utils/helpers.js`) and the POS with `src/utils/money.js`; other pages
    (reports, returns, supplier invoices) don't use these helpers yet.
-2. **Backups**: scheduled backups record "success" but write nothing; restore has no
-   confirmation and half-restores; a backup can't be restored on a new PC (setup makes
-   a new organization id). Use better-sqlite3 `db.backup()` from the backend/main
-   process to a chosen folder with rotation, verify each copy, take a safety copy before
-   migrations and restores, and offer "Restore from backup" in the first-run wizard.
+2. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,
+   safety copies before migrations and restores, and restore in Settings and in the
+   first-run wizard shipped (`backend/src/services/backups.js`). Still to do:
+   - "Restore from a backup" in Electron's startup error dialog, for a database that can't
+     open or comes from a newer version (today: copy a safety copy over pharmacy.db by
+     hand while the app is closed).
+   - After a restore on a new PC the licence row comes with the data, but the device-bound
+     key in localStorage doesn't, so Settings > License can't deactivate it there (see 1.6).
+   - Encrypt backups: they hold password hashes and customer/prescription data.
+   - Verification (`PRAGMA integrity_check`) blocks the backend while it runs; move it to a
+     worker thread if databases reach hundreds of MB.
+   - Drop the unused `backup_history` / `backup_schedules` tables.
+   - `npm run electron:dev` uses the same `%APPDATA%\Adurofie PMS` as an installed copy;
+     give dev runs their own userData before testing restores on a PC with real data.
 3. **Reports**: revenue excludes partially refunded sales, refunds always 0, low-stock is
    per batch instead of per product, cash expected-balance preview and close disagree.
 4. **Document numbers** repeat after 9999 per year and can collide; add a counter table
-   and UNIQUE constraints. Turn on SQLite `foreign_keys`, `journal_mode=WAL`,
-   `busy_timeout`.
+   and UNIQUE constraints. Turn on `journal_mode=WAL` (better-sqlite3 already sets
+   `foreign_keys=ON` and a 5 s `busy_timeout`, but the schema declares no FOREIGN KEYs).
 5. **CSV product import** posts to `/products/bulk`, which doesn't exist.
 6. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
    DB. Have the admin server return a signed licence (Ed25519/JWS) and verify it with an
@@ -118,7 +127,8 @@ supplier returns with credit notes, reorder-to-PO.
 - Select the database with `DB_CLIENT`/`DATABASE_URL`, not `NODE_ENV`; delete the unused
   MySQL knex profiles until a server edition exists.
 - Backend API tests (`backend/test`, `cd backend && npm test`) cover sales, returns, GRN,
-  supplier invoices/payments and stock changes; add cash sessions and reports. CI
+  supplier invoices/payments, stock changes, backups and restore; add cash sessions and
+  reports. CI
   (`.github/workflows/ci.yml`) runs them, the Vitest suite and the Vite build on every PR;
   make those checks required on `main` and add lint once the problems below are fixed.
 - One shared request/response schema (zod) for frontend and backend + contract tests;
@@ -159,7 +169,7 @@ and unlocked by the licence tier - not three separate products. Growth then mean
 - Moving between editions: IDs are already UUIDs, so SQLite -> PostgreSQL is a table copy.
   Build a `pms-migrate` tool that runs migrations on the target, streams tables in
   foreign-key order normalising types, verifies row counts and money/stock checksums, and
-  writes a manifest. The same format replaces the JSON backup.
+  writes a manifest. Its source can be a `.db` backup from the desktop app.
 - Prerequisites, in order: section 1 (pesewas), `DB_CLIENT` config and a
   small SQL dialect helper (today: `strftime`, camelCase aliases, LIKE case-sensitivity,
   numeric strings), CI running the API tests on SQLite and PostgreSQL, then server/client

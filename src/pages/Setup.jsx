@@ -14,9 +14,11 @@ import {
   Check,
   Loader2,
   Shield,
-  Store
+  Store,
+  ArchiveRestore
 } from 'lucide-react';
 import { initializeSystem, validateSetupData } from '@/services/setup';
+import RestoreBackupDialog from '@/components/backup/RestoreBackupDialog';
 import toast from 'react-hot-toast';
 
 const STEPS = [
@@ -28,6 +30,8 @@ const STEPS = [
 ];
 
 export const Setup = ({ onSetupComplete }) => {
+  // null: choose; 'new': the setup steps; 'restore': restore a backup instead
+  const [mode, setMode] = useState(null);
   const [currentStep, setCurrentStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -138,8 +142,56 @@ export const Setup = ({ onSetupComplete }) => {
   };
 
   const prevStep = () => {
+    if (currentStep === 0) {
+      setMode(null);
+      return;
+    }
     setCurrentStep(prev => Math.max(prev - 1, 0));
   };
+
+  const handleRestored = () => {
+    toast.success('Backup restored. Sign in with your usual user name and password.', { duration: 8000 });
+    onSetupComplete?.();
+  };
+
+  const renderModeChoice = () => (
+    <div className="space-y-4">
+      <div className="text-center mb-2">
+        <h2 className="text-xl font-semibold text-slate-900 dark:text-white">How do you want to start?</h2>
+      </div>
+      <button
+        type="button"
+        onClick={() => setMode('new')}
+        className="w-full flex items-start gap-4 p-5 text-left border-2 border-slate-200 dark:border-slate-700 rounded-xl hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+      >
+        <div className="w-12 h-12 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0">
+          <Store className="w-6 h-6" />
+        </div>
+        <div>
+          <p className="font-semibold text-slate-900 dark:text-white">Set up a new pharmacy</p>
+          <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
+            First time using Adurofie PMS. Enter your pharmacy's details and create the administrator account.
+          </p>
+        </div>
+      </button>
+      <button
+        type="button"
+        onClick={() => setMode('restore')}
+        className="w-full flex items-start gap-4 p-5 text-left border-2 border-slate-200 dark:border-slate-700 rounded-xl hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+      >
+        <div className="w-12 h-12 rounded-lg bg-teal-100 text-teal-600 flex items-center justify-center flex-shrink-0">
+          <ArchiveRestore className="w-6 h-6" />
+        </div>
+        <div>
+          <p className="font-semibold text-slate-900 dark:text-white">Restore from a backup</p>
+          <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
+            Moving to a new PC or reinstalling? Restore a backup made by Adurofie PMS (a .db file, for example on a USB drive
+            or in OneDrive), then sign in with your usual account.
+          </p>
+        </div>
+      </button>
+    </div>
+  );
 
   const handleSubmit = async () => {
     setError('');
@@ -535,6 +587,10 @@ export const Setup = ({ onSetupComplete }) => {
             <p className="text-slate-600 dark:text-slate-300 mt-1">Let's set up your pharmacy management system</p>
           </div>
 
+          {mode !== 'new' ? (
+            renderModeChoice()
+          ) : (
+          <>
           {/* Step Indicator */}
           {renderStepIndicator()}
 
@@ -556,7 +612,7 @@ export const Setup = ({ onSetupComplete }) => {
               variant="secondary"
               icon={ChevronLeft}
               onClick={prevStep}
-              disabled={currentStep === 0 || loading}
+              disabled={loading}
             >
               Back
             </Button>
@@ -581,13 +637,24 @@ export const Setup = ({ onSetupComplete }) => {
               </Button>
             )}
           </div>
+          </>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="text-center mt-4 text-sm text-slate-500">
-          This setup can only be run once. Make sure your information is correct.
-        </div>
+        {mode === 'new' && (
+          <div className="text-center mt-4 text-sm text-slate-500">
+            This setup can only be run once. Make sure your information is correct.
+          </div>
+        )}
       </div>
+
+      <RestoreBackupDialog
+        isOpen={mode === 'restore'}
+        mode="setup"
+        onClose={() => setMode(null)}
+        onRestored={handleRestored}
+      />
     </div>
   );
 };

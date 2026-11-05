@@ -1,0 +1,134 @@
+/**
+ * Helpers for the backup and restore tests: temporary folders, and pharmacy
+ * databases built outside the app under test (as if made on another PC, or
+ * by an older version of the app).
+ */
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import knex from 'knex';
+import bcrypt from 'bcryptjs';
+import Database from 'better-sqlite3';
+
+export const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'db', 'migrations');
+
+export function migrationFiles() {
+  return fs.readdirSync(MIGRATIONS_DIR).filter((name) => name.endsWith('.js')).sort();
+}
+
+export function makeTempDir(prefix = 'adurofie-test-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+export function removeDir(dir) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+/**
+ * Build a pharmacy database in file: migrations (all of them, or all but the
+ * last skipLastMigrations), one organization, branch, admin and products
+ */
+export async function buildPharmacyDatabase(file, {
+  name = 'Other Pharmacy',
+  username = 'owner',
+  password = 'Owner-password-1',
+  skipLastMigrations = 0,
+  products = 2,
+} = {}) {
+  const other = knex({
+    client: 'better-sqlite3',
+    connection: { filename: file },
+    useNullAsDefault: true,
+    migrations: { directory: MIGRATIONS_DIR },
+  });
+  try {
+    const steps = migrationFiles().length - skipLastMigrations;
+    for (let i = 0; i < steps; i += 1) {
+      await other.migrate.up();
+    }
+    const now = new Date().toISOString();
+    const organizationId = crypto.randomUUID();
+    const branchId = crypto.randomUUID();
+    const userId = crypto.randomUUID();
+    await other('organizations').insert({ id: organizationId, name, created_at: now, updated_at: now });
+    await other('branches').insert({
+      id: branchId,
+      organization_id: organizationId,
+      name: 'Main',
+      is_main: 1,
+      created_at: now,
+    });
+    await other('users').insert({
+      id: userId,
+      organization_id: organizationId,
+      branch_id: branchId,
+      username,
+      password_hash: await bcrypt.hash(password, 4),
+      full_name: 'Owner',
+      role: 'admin',
+      is_active: 1,
+      created_at: now,
+      updated_at: now,
+    });
+    for (let i = 0; i < products; i += 1) {
+      await other('products').insert({
+        id: crypto.randomUUID(),
+        organization_id: organizationId,
+        name: `${name} product ${i + 1}`,
+        is_active: 1,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    return { organizationId, userId, username, password };
+  } finally {
+    await other.destroy();
+  }
+}
+
+/**
+ * Turn the paid backupRestore feature on or off (the licence's feature_config)
+ */
+export async function setBackupLicence(db, organizationId, enabled) {
+  await db('system_settings').where('setting_key', 'feature_config').delete();
+  const now = new Date().toISOString();
+  await db('system_settings').insert({
+    id: crypto.randomUUID(),
+    organization_id: organizationId,
+    setting_key: 'feature_config',
+    setting_value: JSON.stringify({ backupRestore: enabled }),
+    setting_type: 'json',
+    created_at: now,
+    updated_at: now,
+  });
+}
+
+/**
+ * Run a query against a database file, read-only
+ */
+export function queryFile(file, sql, ...params) {
+  const connection = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    return connection.prepare(sql).all(...params);
+  } finally {
+    connection.close();
+  }
+}
+
+/**
+ * Change (or create) a database file, e.g. to build broken or newer backups
+ */
+export function editFile(file, edit) {
+  const connection = new Database(file);
+  try {
+    edit(connection);
+  } finally {
+    connection.close();
+  }
+}
+
+export function sha256(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}

@@ -105,6 +105,7 @@ export const PERMISSION_LABELS = {
 	"settings.edit_general": "Edit General Settings",
 	"settings.edit_receipt": "Edit Receipt Settings",
 	"settings.manage_features": "Manage Feature Flags",
+	"settings.manage_backups": "Manage Backups & Restore",
 
 	// Audit
 	"audit.view_logs": "View Audit Logs",
@@ -193,6 +194,7 @@ export const PERMISSION_GROUPS = {
 		"settings.edit_general",
 		"settings.edit_receipt",
 		"settings.manage_features",
+		"settings.manage_backups",
 	],
 	Audit: ["audit.view_logs"],
 };

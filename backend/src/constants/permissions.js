@@ -126,6 +126,7 @@ export const PERMISSIONS = {
     EDIT_GENERAL: 'settings.edit_general',
     EDIT_RECEIPT: 'settings.edit_receipt',
     MANAGE_FEATURES: 'settings.manage_features',
+    MANAGE_BACKUPS: 'settings.manage_backups',
   },
 
   // Audit

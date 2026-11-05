@@ -23,14 +23,29 @@ if (tier === 'enterprise' && knexConfig.enterprise_read && process.env.DB_READ_H
   log.info('Enterprise read replica configured');
 }
 
-// Ensure data directory exists for SQLite
+/**
+ * The SQLite file the app actually opened (null for an in-memory database or
+ * a non-SQLite client). Backups and restores must use this, never a path
+ * guessed from environment variables.
+ */
+export function getDatabaseFile() {
+  const filename = db.client.connectionSettings?.filename;
+  if (!filename || filename === ':memory:' || filename.startsWith('file::memory:')) {
+    return null;
+  }
+  return path.resolve(filename);
+}
+
+/**
+ * Create the data folder, take a safety copy if migrations are about to
+ * change an existing database, then run the migrations
+ */
 export async function initializeDatabase() {
-  // Determine data directory from DB_PATH or default location
-  let dataDir;
-  if (process.env.DB_PATH) {
-    // Use the directory containing the DB file
+  const databaseFile = getDatabaseFile();
+  let dataDir = databaseFile ? path.dirname(databaseFile) : null;
+  if (!dataDir && process.env.DB_PATH) {
     dataDir = path.dirname(process.env.DB_PATH);
-  } else if (environment === 'development' || environment === 'test') {
+  } else if (!dataDir && environment === 'development') {
     dataDir = path.join(__dirname, '..', '..', 'data');
   }
 
@@ -39,16 +54,46 @@ export async function initializeDatabase() {
     log.info({ dataDir }, 'Created data directory');
   }
 
+  if (databaseFile) {
+    // Imported here because the backup service itself imports this module
+    const backups = await import('../services/backups.js');
+    await backups.cleanupPartialFiles();
+    if (fs.existsSync(databaseFile) && fs.statSync(databaseFile).size > 0) {
+      await backups.takePreUpdateSafetyCopy();
+    }
+  }
+
   // Run migrations
   try {
     await db.migrate.latest();
     log.info('Migrations completed successfully');
   } catch (error) {
     log.error({ err: error }, 'Migration failed');
+    // knex refuses to run when the database lists migrations this version
+    // doesn't have, i.e. it was last opened by a newer version of the app
+    if (String(error.message).includes('migration directory is corrupt')) {
+      const friendly = new Error(
+        'This database was last used by a newer version of Adurofie PMS. ' +
+          'Install the latest version, or restore a backup made with this version.'
+      );
+      friendly.code = 'DATABASE_TOO_NEW';
+      throw friendly;
+    }
     throw error;
   }
 
   return db;
+}
+
+/**
+ * Names of the migration files this version of the app ships
+ */
+export function getMigrationNames() {
+  const directory = db.client.config.migrations?.directory;
+  if (!directory || !fs.existsSync(directory)) {
+    return [];
+  }
+  return fs.readdirSync(directory).filter((name) => /\.(c|m)?js$/.test(name)).sort();
 }
 
 // Health check for database connections

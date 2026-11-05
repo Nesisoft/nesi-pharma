@@ -42,7 +42,9 @@ import settingsRoutes from "./routes/settings.js";
 import alertsRoutes from "./routes/alerts.js";
 import notificationsRoutes from "./routes/notifications.js";
 import feedbackRoutes from "./routes/feedback.js";
-import backupRoutes from "./routes/backup.js";
+import backupsRoutes from "./routes/backups.js";
+import { maintenanceGate } from "./middleware/maintenance.js";
+import { startBackupScheduler, stopBackupScheduler } from "./services/backups.js";
 
 const app = express();
 
@@ -151,6 +153,8 @@ app.use(
 );
 app.use(express.json({ limit: "10mb" }));
 app.use(requestLogger);
+// While a backup is being restored, every other request waits outside
+app.use(maintenanceGate);
 
 // Health check (always accessible)
 app.get("/api/v1/health", (req, res) => {
@@ -196,7 +200,7 @@ app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/v1/alerts", alertsRoutes);
 app.use("/api/v1/notifications", notificationsRoutes);
 app.use("/api/v1/feedback", feedbackRoutes);
-app.use("/api/v1/backup", backupRoutes);
+app.use("/api/v1/backups", backupsRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {
@@ -255,6 +259,8 @@ async function start() {
 		log.info({ host: HOST, port, url: `http://${HOST}:${port}` }, "Server started");
 		log.info({ apiUrl: `http://${HOST}:${port}/api/v1` }, "API available");
 		notifyParent({ type: "ready", port });
+		// Automatic backups (paid tiers): first check two minutes after start
+		startBackupScheduler();
 	});
 
 	server.once("error", async (error) => {
@@ -277,6 +283,7 @@ async function shutdown(reason) {
 	// Never hang on exit, e.g. because of a slow request (and stay well inside
 	// the desktop app's 2s stop timeout)
 	setTimeout(() => process.exit(0), 1500).unref();
+	stopBackupScheduler();
 
 	try {
 		if (server) {

@@ -25,11 +25,13 @@ export default {
     }
   },
 
-  // Test environment - SQLite in memory
+  // Test environment - SQLite in memory, or a temporary file for the backup
+  // and restore tests (TEST_DB_PATH, set by backend/test/harness.js). Never
+  // falls back to DB_PATH, so a test can't touch a developer's real database.
   test: {
     client: 'better-sqlite3',
     connection: {
-      filename: ':memory:'
+      filename: process.env.TEST_DB_PATH || ':memory:'
     },
     useNullAsDefault: true,
     migrations: {

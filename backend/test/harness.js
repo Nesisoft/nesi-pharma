@@ -1,7 +1,10 @@
 /**
- * Test harness for the API routes: an in-memory SQLite database migrated with
- * the real migrations, the real routers on an Express app listening on a free
+ * Test harness for the API routes: a SQLite database migrated with the real
+ * migrations, the real routers on an Express app listening on a free
  * loopback port, and helpers to seed an organization, stock and suppliers.
+ *
+ * The database is in memory unless the test passes dbFile (a path in a
+ * temporary folder), which the backup and restore tests need.
  *
  * Every test file runs in its own process (node --test), so each gets a fresh
  * database.
@@ -13,29 +16,56 @@ import express from 'express';
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = 'silent';
 
-export async function startTestServer() {
+// Known password for every seeded user (bcrypt cost 4 keeps tests fast)
+export const TEST_PASSWORD = 'Test-password-1';
+
+/**
+ * Options:
+ * - dbFile: SQLite file to use instead of an in-memory database
+ * - dataDir: folder for backups and backup settings (DATA_DIR)
+ * - seed: create the test organization, branch and users (default true)
+ * - setupFlow: also mount the setup routes and the setup guard, in the same
+ *   order as src/index.js
+ * - migrate: run the migrations (default true)
+ */
+export async function startTestServer({ dbFile, dataDir, seed = true, setupFlow = false, migrate = true } = {}) {
+  if (dbFile) process.env.TEST_DB_PATH = dbFile;
+  if (dataDir) process.env.DATA_DIR = dataDir;
+
   const { default: db } = await import('../src/config/database.js');
   const { generateToken } = await import('../src/middleware/auth.js');
   const { clearPermissionCache } = await import('../src/middleware/permissions.js');
+  const { maintenanceGate } = await import('../src/middleware/maintenance.js');
   const { generateId, now } = await import('../src/utils/helpers.js');
+  const { default: bcrypt } = await import('bcryptjs');
 
-  await db.migrate.latest();
+  if (migrate) {
+    await db.migrate.latest();
+  }
 
   const routers = {
+    auth: '../src/routes/auth.js',
     sales: '../src/routes/sales.js',
     returns: '../src/routes/returns.js',
     'goods-receipts': '../src/routes/goodsReceipts.js',
     'supplier-invoices': '../src/routes/supplierInvoices.js',
     'supplier-payments': '../src/routes/supplierPayments.js',
     inventory: '../src/routes/inventory.js',
+    backups: '../src/routes/backups.js',
   };
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' }));
+  app.use(maintenanceGate);
+  if (setupFlow) {
+    const { setupGuard } = await import('../src/middleware/setupGuard.js');
+    app.use('/api/v1/setup', (await import('../src/routes/setup.js')).default);
+    app.use(setupGuard);
+  }
   for (const [path, file] of Object.entries(routers)) {
     app.use(`/api/v1/${path}`, (await import(file)).default);
   }
-  // Same response shape as the error handler in src/index.js
+  // Same response shapes as the error and 404 handlers in src/index.js
   app.use((err, req, res, next) => {
     console.error(err);
     res.status(err.status || 500).json({
@@ -43,39 +73,21 @@ export async function startTestServer() {
       error: { code: err.code || 'INTERNAL_ERROR', message: err.message },
     });
   });
+  app.use((req, res) => {
+    res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: `Route ${req.method} ${req.path} not found` } });
+  });
 
   const server = await new Promise((resolve) => {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
   });
   const baseUrl = `http://127.0.0.1:${server.address().port}/api/v1`;
 
-  // One organization with one branch and a user per role used by the tests
-  const organization = { id: generateId(), name: 'Test Pharmacy', created_at: now(), updated_at: now() };
-  await db('organizations').insert(organization);
-  const branch = {
-    id: generateId(),
-    organization_id: organization.id,
-    name: 'Main',
-    is_main: 1,
-    created_at: now(),
-  };
-  await db('branches').insert(branch);
-
   const users = {};
   const tokens = {};
-  for (const role of ['admin', 'cashier', 'pharmacist']) {
-    const user = {
-      id: generateId(),
-      organization_id: organization.id,
-      branch_id: branch.id,
-      username: role,
-      password_hash: 'not-used',
-      full_name: `Test ${role}`,
-      role,
-      created_at: now(),
-      updated_at: now(),
-    };
-    await db('users').insert(user);
+
+  // A signed-in session for a user row (also for users that arrive in a
+  // restored database)
+  async function tokenFor(user) {
     const token = generateToken(user.id);
     await db('sessions').insert({
       id: generateId(),
@@ -84,19 +96,57 @@ export async function startTestServer() {
       expires_at: new Date(Date.now() + 86400000).toISOString(),
       created_at: now(),
     });
-    users[role] = user;
-    tokens[role] = token;
+    return token;
   }
 
-  async function request(method, path, { body, as = 'admin' } = {}) {
-    const response = await fetch(baseUrl + path, {
+  let organization = null;
+  let branch = null;
+  if (seed) {
+    // One organization with one branch and a user per role used by the tests
+    organization = { id: generateId(), name: 'Test Pharmacy', created_at: now(), updated_at: now() };
+    await db('organizations').insert(organization);
+    branch = {
+      id: generateId(),
+      organization_id: organization.id,
+      name: 'Main',
+      is_main: 1,
+      created_at: now(),
+    };
+    await db('branches').insert(branch);
+
+    const passwordHash = await bcrypt.hash(TEST_PASSWORD, 4);
+    for (const role of ['admin', 'cashier', 'pharmacist']) {
+      const user = {
+        id: generateId(),
+        organization_id: organization.id,
+        branch_id: branch.id,
+        username: role,
+        password_hash: passwordHash,
+        full_name: `Test ${role}`,
+        role,
+        created_at: now(),
+        updated_at: now(),
+      };
+      await db('users').insert(user);
+      users[role] = user;
+      tokens[role] = await tokenFor(user);
+    }
+  }
+
+  // The fetch Response, for answers that aren't JSON or need headers
+  async function raw(method, path, { body, as = 'admin', token } = {}) {
+    const headers = { 'content-type': 'application/json' };
+    const bearer = token || tokens[as];
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+    return fetch(baseUrl + path, {
       method,
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${tokens[as]}`,
-      },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+  }
+
+  async function request(method, path, options = {}) {
+    const response = await raw(method, path, options);
     return { status: response.status, body: await response.json() };
   }
 
@@ -173,9 +223,13 @@ export async function startTestServer() {
 
   return {
     db,
+    baseUrl,
     organization,
     branch,
     users,
+    tokens,
+    tokenFor,
+    raw,
     request,
     createProduct,
     createBatch,

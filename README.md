@@ -82,6 +82,8 @@ bump `version` in `package.json`, then build with `GH_TOKEN` set and `--publish 
 | What | Path |
 |---|---|
 | Database | `%APPDATA%\Adurofie PMS\data\pharmacy.db` |
+| Backups (automatic and manual) | `%APPDATA%\Adurofie PMS\data\backups\` (plus the extra copy folder chosen in Settings) |
+| Safety copies (before updates and restores) | `%APPDATA%\Adurofie PMS\data\safety-copies\` |
 | Backend log | `%APPDATA%\Adurofie PMS\logs\backend.log` |
 | Window size/position | `%APPDATA%\Adurofie PMS\window-state.json` |
 
