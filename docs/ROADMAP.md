@@ -33,9 +33,15 @@ These produce wrong numbers or lost data today. Do them before new features.
      hand while the app is closed).
    - After a restore on a new PC the licence row comes with the data, but the device-bound
      key in localStorage doesn't, so Settings > License can't deactivate it there (see 1.6).
+   - A backup when the app closes: the evening's sales are only in the next morning's
+     backup (or a manual "Back up now"). Needs an Electron close handler that waits for
+     POST /backups (skip it for updates and Windows shutdown).
+   - Electron's before-quit should wait for (or warn about) a running restore; today a quit
+     mid-restore is recovered at the next start through restore-pending.json.
    - Encrypt backups: they hold password hashes and customer/prescription data.
-   - Verification (`PRAGMA integrity_check`) blocks the backend while it runs; move it to a
-     worker thread if databases reach hundreds of MB.
+   - Which plans include backups: the licence server (nesi-pharma-admin seed and
+     STANDARD_FEATURES) gives `backupRestore` only to Professional and Enterprise, while the
+     desktop's TIER_FEATURES and the plan table also tick Standard. Make them agree.
    - Drop the unused `backup_history` / `backup_schedules` tables.
    - `npm run electron:dev` uses the same `%APPDATA%\Adurofie PMS` as an installed copy;
      give dev runs their own userData before testing restores on a PC with real data.
@@ -44,6 +50,9 @@ These produce wrong numbers or lost data today. Do them before new features.
 4. **Document numbers** repeat after 9999 per year and can collide; add a counter table
    and UNIQUE constraints. Turn on `journal_mode=WAL` (better-sqlite3 already sets
    `foreign_keys=ON` and a 5 s `busy_timeout`, but the schema declares no FOREIGN KEYs).
+   Backups turn every copy into a single DELETE-mode file and a restore resets the live
+   file to `APP_JOURNAL_MODE` (`backend/src/services/backups.js`): change that constant
+   with the switch.
 5. **CSV product import** posts to `/products/bulk`, which doesn't exist.
 6. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
    DB. Have the admin server return a signed licence (Ed25519/JWS) and verify it with an
