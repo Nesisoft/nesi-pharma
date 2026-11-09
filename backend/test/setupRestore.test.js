@@ -85,6 +85,7 @@ describe('Restoring a backup in the first-run setup', () => {
 
     assert.equal(status, 500, JSON.stringify(body));
     assert.equal(body.error.code, 'RESTORE_FAILED');
+    assert.match(body.error.message, /couldn't be updated to this version/);
     assert.equal(await setupStatus(), 'UNINITIALIZED');
     assert.equal(await t.count('organizations'), 0);
   });
@@ -93,8 +94,13 @@ describe('Restoring a backup in the first-run setup', () => {
     const { status, body } = await restore(backupFile);
 
     assert.equal(status, 200, JSON.stringify(body));
-    // A copy of the (empty) database is kept even on a new PC
-    assert.equal(body.data.safetyCopy.kind, 'pre-restore');
+    // The copy of the empty database was only there to roll a failure back:
+    // there is nothing to undo on a new PC, so it isn't kept or offered
+    assert.equal(body.data.safetyCopy, null);
+    assert.deepEqual(fs.readdirSync(path.join(dataDir, 'safety-copies')), []);
+    const recorded = JSON.parse(fs.readFileSync(path.join(dataDir, 'backup-status.json'), 'utf8'));
+    assert.equal(recorded.lastRestore.firstRun, true);
+    assert.equal(recorded.lastRestore.safetyCopy, null);
     assert.equal(await setupStatus(), 'READY');
 
     const login = await t.request('POST', '/auth/login', { body: { username: owner.username, password: owner.password } });

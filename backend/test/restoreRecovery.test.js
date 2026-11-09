@@ -68,6 +68,21 @@ describe('Recovering from a restore that was cut off', () => {
     assert.ok(notices().includes('RESTORE_INTERRUPTED'));
   });
 
+  it('ignores a marker left by a restore that finished', async () => {
+    const token = await t.tokenFor(t.users.admin);
+    const startedAt = new Date(Date.now() - 60000).toISOString();
+    fs.writeFileSync(marker(), JSON.stringify({ startedAt, source: 'x', safetyCopy: 'y' }));
+    const statusFile = path.join(dataDir, 'backup-status.json');
+    const status = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+    fs.writeFileSync(statusFile, JSON.stringify({ ...status, notices: [], lastRestore: { at: new Date().toISOString() } }));
+
+    await initializeDatabase();
+
+    assert.ok(!fs.existsSync(marker()));
+    assert.ok(!notices().includes('RESTORE_INTERRUPTED'), 'not treated as interrupted');
+    assert.equal(await t.count('sessions', { token }), 1, 'nobody was signed out');
+  });
+
   it('starts even if a run was killed while migrating (stale migration lock)', async () => {
     await t.db('knex_migrations_lock').update({ is_locked: 1 });
 

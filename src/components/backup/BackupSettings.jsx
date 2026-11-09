@@ -108,6 +108,14 @@ export function BackupSettings({ onShowPlans }) {
     load();
   }, [load]);
 
+  // While a backup runs in the background, check again until it finishes
+  const backgroundJob = status?.running;
+  useEffect(() => {
+    if (!backgroundJob) return undefined;
+    const timer = setInterval(load, 3000);
+    return () => clearInterval(timer);
+  }, [backgroundJob, load]);
+
   async function backUpNow() {
     setBackingUp(true);
     try {
@@ -140,9 +148,7 @@ export function BackupSettings({ onShowPlans }) {
 
   function changeKeepDays(days) {
     if (days < status.settings.keepDays) {
-      const ok = window.confirm(
-        `Daily backups older than ${days} days will be deleted at the next backup, on this PC and in the extra copy folder. Continue?`
-      );
+      const ok = window.confirm(`Daily backups on this PC older than ${days} days will be deleted now. Continue?`);
       if (!ok) return;
     }
     save({ keepDays: days });

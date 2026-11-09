@@ -44,6 +44,9 @@ describe('Safety copy before a database update', () => {
     assert.deepEqual(queryFile(copy, 'SELECT name FROM organizations'), [{ name: 'Before Update' }]);
 
     assert.deepEqual([...(await t.db('knex_migrations').pluck('name'))].sort(), migrationFiles());
+    // Cleared only once the migrations finished
+    const status = JSON.parse(fs.readFileSync(path.join(dataDir, 'backup-status.json'), 'utf8'));
+    assert.equal(status.preUpdate, null);
   });
 
   it('removes our cut-off temporary files and nothing else', () => {

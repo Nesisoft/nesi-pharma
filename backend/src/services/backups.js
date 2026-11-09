@@ -417,6 +417,11 @@ export async function saveSettings(patch = {}) {
   }
 
   await writeJsonAtomic(settingsFile, next);
+  if (next.keepDays < current.keepDays) {
+    // Apply at once: frees space now, rather than at the next backup (which
+    // a full drive would stop)
+    await rotateFolder(getFolders().backups, next);
+  }
   return next;
 }
 
@@ -486,6 +491,16 @@ async function listBackupFiles(folder) {
     }
   }
   return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
+}
+
+/**
+ * The newest entry matching predicate that isn't dated in the future. A
+ * backup named while the PC clock was ahead must not count as "the last
+ * backup", or nothing would ever look due (or everything would, every time).
+ */
+export function newestNotInFuture(entries, predicate = () => true, now = new Date()) {
+  const limit = now.getTime() + FUTURE_TOLERANCE_MS;
+  return entries.find((entry) => predicate(entry) && new Date(entry.createdAt).getTime() <= limit) || null;
 }
 
 function localDayKey(date) {
@@ -805,7 +820,7 @@ async function mirrorNeedsCopy(settings, kind, now = new Date()) {
   } catch {
     return true; // copyToMirror reports why the folder can't be used
   }
-  const newest = entries[0];
+  const newest = newestNotInFuture(entries, () => true, now);
   return !newest || now.getTime() - new Date(newest.createdAt).getTime() >= MIRROR_MIN_HOURS_BETWEEN_COPIES * 3600 * 1000;
 }
 
@@ -831,6 +846,9 @@ async function createBackupUnlocked(kind, { protect = [] } = {}) {
   let partial = null;
   try {
     await fsp.mkdir(folder, { recursive: true });
+    // Old backups go first, so a full drive can recover (e.g. after lowering
+    // keepDays) instead of failing before anything is deleted
+    await rotateFolder(folder, settings, { protect });
     const liveSize = (await fsp.stat(folders.databaseFile)).size;
     await requireFreeSpace(folder, liveSize, 'a backup');
 
@@ -883,8 +901,9 @@ export function createBackup(kind) {
  * it. It must never stop the app from starting:
  * - a failure is logged and recorded, and the update goes ahead (no worse
  *   than having no copy, which was the case before);
- * - if the previous start was killed while copying (e.g. a slow PC hit the
- *   desktop app's startup timeout), the copy is skipped this time.
+ * - if the previous start was killed while copying or migrating (e.g. a slow
+ *   PC hit the desktop app's 60 s startup timeout), the copy is skipped this
+ *   time. initializeDatabase() clears the marker once migrations finished.
  */
 export async function takePreUpdateSafetyCopy() {
   let completed;
@@ -901,11 +920,12 @@ export async function takePreUpdateSafetyCopy() {
 
   const status = await readStatus();
   if (status.preUpdate?.startedAt) {
-    await updateStatus((s) => {
-      s.preUpdate = null;
-      addNotice(s, 'PRE_UPDATE_SKIPPED', 'The safety copy before the last update was skipped because the previous attempt didn\'t finish.');
-    });
-    log.warn('Previous safety copy before an update did not finish; updating without one');
+    // Kept until the migrations finish, so a start killed while migrating
+    // doesn't spend its time on another copy either
+    await updateStatus((s) =>
+      addNotice(s, 'PRE_UPDATE_SKIPPED', 'The safety copy before the last update was skipped because the previous start didn\'t finish.')
+    );
+    log.warn('Previous start did not finish; updating without another safety copy');
     return { skipped: true };
   }
 
@@ -920,7 +940,15 @@ export async function takePreUpdateSafetyCopy() {
     log.error({ err: error }, 'Safety copy before the database update failed; updating anyway');
     await updateStatus((s) => addNotice(s, 'PRE_UPDATE_FAILED', `The safety copy before the last update failed: ${error.message}`));
     return { failed: true, error: error.message };
-  } finally {
+  }
+}
+
+/**
+ * Called by initializeDatabase() once migrations have finished
+ */
+export async function clearPreUpdateMarker() {
+  const status = await readStatus().catch(() => null);
+  if (status?.preUpdate) {
     await updateStatus((s) => {
       s.preUpdate = null;
     });
@@ -1150,9 +1178,18 @@ async function writePendingRestore(marker) {
   await writeJsonAtomic(pendingRestoreFile, marker);
 }
 
+/**
+ * Remove restore-pending.json. Never throws: the restore itself is already
+ * decided, and a marker left behind is recognised as stale at the next start
+ * (status.lastRestore is newer than it).
+ */
 async function clearPendingRestore() {
-  const { pendingRestoreFile } = getFolders();
-  await fsp.rm(pendingRestoreFile, { force: true });
+  try {
+    const { pendingRestoreFile } = getFolders();
+    await retryFs(() => fsp.rm(pendingRestoreFile, { force: true }));
+  } catch (error) {
+    log.error({ err: error }, 'Could not remove restore-pending.json');
+  }
 }
 
 /**
@@ -1223,13 +1260,20 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
 
       return await runInMaintenance(
         async () => {
+          // A PC with no users is a fresh install (first-run restore): its copy
+          // is only needed to roll a failed restore back, not to undo one
+          const users = await db('users').count('id as count').first();
+          const firstRun = !Number(users?.count || 0);
           const safetyCopy = (await createBackupUnlocked('pre-restore', { protect: [chosen.path] })).backup;
           await writePendingRestore({ startedAt: new Date().toISOString(), source: chosen.path, safetyCopy: safetyCopy.path });
 
+          let step = 'copy';
           let changed = false;
           try {
             await copyIntoLiveDatabase(staged, { onCommitted: () => { changed = true; } });
+            step = 'update';
             await db.migrate.latest();
+            step = 'sign-out';
             // Everyone signs in again; cached setup state and permissions are stale
             await db('sessions').delete();
           } catch (error) {
@@ -1240,11 +1284,10 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
               if (error instanceof ApiError) throw error;
               throw new ApiError(500, 'RESTORE_FAILED', 'The restore didn\'t finish, so nothing was changed. Your data is as it was before.');
             }
-            log.error({ err: error }, 'Restore failed; putting the previous data back');
+            log.error({ err: error, step }, 'Restore failed; putting the previous data back');
             try {
               await copyIntoLiveDatabase(safetyCopy.path);
               await db.migrate.latest();
-              await clearPendingRestore();
             } catch (rollbackError) {
               log.fatal({ err: rollbackError, safetyCopy: safetyCopy.path }, 'Could not put the previous data back after a failed restore');
               throw new ApiError(
@@ -1257,10 +1300,15 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
               clearSetupCache();
               clearPermissionCache();
             }
+            await clearPendingRestore();
+            if (firstRun) {
+              // A copy of an empty database: nothing anyone would restore
+              await retryFs(() => fsp.rm(safetyCopy.path, { force: true })).catch(() => {});
+            }
             throw new ApiError(
               500,
               'RESTORE_FAILED',
-              String(error.message).includes('migrat')
+              step === 'update'
                 ? 'This backup couldn\'t be updated to this version of Adurofie, so nothing was changed. Keep the backup file and contact Adurofie support.'
                 : 'The restore didn\'t finish, so nothing was changed. Your data is as it was before.'
             );
@@ -1268,18 +1316,26 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
 
           clearSetupCache();
           clearPermissionCache();
-          await clearPendingRestore();
-          await auditRestore({ preview, safetyCopy, actor });
+          let keptCopy = safetyCopy;
+          if (firstRun) {
+            await retryFs(() => fsp.rm(safetyCopy.path, { force: true })).catch(() => {});
+            keptCopy = null;
+          }
+          // Record the restore before removing the marker: a marker older than
+          // lastRestore is known to be stale at the next start
+          await auditRestore({ preview, safetyCopy: keptCopy, actor });
           await updateStatus((status) => {
             status.lastRestore = {
               at: new Date().toISOString(),
               from: { name: chosen.name, path: chosen.path, dataAsOf: preview.dataAsOf || chosen.createdAt },
-              safetyCopy: { name: safetyCopy.name, path: safetyCopy.path },
+              safetyCopy: keptCopy ? { name: keptCopy.name, path: keptCopy.path } : null,
+              firstRun,
               by: actor?.username || null,
             };
           });
-          log.info({ file: chosen.path, safetyCopy: safetyCopy.path }, 'Backup restored');
-          return { restored: preview, safetyCopy };
+          await clearPendingRestore();
+          log.info({ file: chosen.path, safetyCopy: keptCopy?.path || null }, 'Backup restored');
+          return { restored: preview, safetyCopy: keptCopy };
         },
         { ownRequests }
       );
@@ -1323,7 +1379,15 @@ async function checkBackupLogin(file, { username, password }) {
 export async function readInterruptedRestore() {
   try {
     const { pendingRestoreFile } = getFolders();
-    return await readJson(pendingRestoreFile);
+    const marker = await readJson(pendingRestoreFile);
+    if (!marker) return null;
+    // A restore that finished, but whose marker couldn't be removed
+    const status = await readStatus();
+    if (status.lastRestore?.at && marker.startedAt && status.lastRestore.at >= marker.startedAt) {
+      await clearPendingRestore();
+      return null;
+    }
+    return marker;
   } catch {
     return null;
   }
@@ -1350,7 +1414,7 @@ export async function finishInterruptedRestore(marker) {
   await updateStatus((status) =>
     addNotice(status, 'RESTORE_INTERRUPTED', 'A restore was interrupted when Adurofie closed. Everyone was signed out; check that the data is what you expect.')
   );
-  await clearPendingRestore().catch(() => {});
+  await clearPendingRestore();
   log.warn({ marker }, 'Finished an interrupted restore');
 }
 
@@ -1427,7 +1491,7 @@ export async function runScheduledBackupIfDue(now = new Date()) {
   }
   const { backups } = getFolders();
   const local = await listBackupFiles(backups);
-  const newestAuto = local.find((entry) => entry.kind === 'auto' && entry.installId === settings.installId);
+  const newestAuto = newestNotInFuture(local, (entry) => entry.kind === 'auto' && entry.installId === settings.installId, now);
   const status = await readStatus();
   const lastAuto = status.lastAttempt.auto;
   const lastFailureAt = lastAuto && !lastAuto.ok ? lastAuto.at : null;
@@ -1437,7 +1501,7 @@ export async function runScheduledBackupIfDue(now = new Date()) {
   }
 
   // Catch up the extra folder, e.g. a USB drive that was plugged in again
-  const newestLocal = local.find((entry) => ['auto', 'manual'].includes(entry.kind) && entry.installId === settings.installId);
+  const newestLocal = newestNotInFuture(local, (entry) => ['auto', 'manual'].includes(entry.kind) && entry.installId === settings.installId, now);
   if (newestLocal && settings.mirrorFolder && (await mirrorNeedsCopy(settings, newestLocal.kind, now))) {
     try {
       await fsp.access(path.join(settings.mirrorFolder, newestLocal.name));
@@ -1498,7 +1562,8 @@ function isOnSameDrive(folder, dataDir) {
  */
 export function computeHealth({ licensed, settings, status, backups, mirrorEntriesNewest, freeBytesOnDrive, databaseSize, uptimeSeconds, now = new Date() }) {
   const reasons = [];
-  const newest = backups.find((e) => e.kind === 'auto' || e.kind === 'manual') || null;
+  const isRegular = (e) => e.kind === 'auto' || e.kind === 'manual';
+  const newest = newestNotInFuture(backups, isRegular, now);
   const nowMs = now.getTime();
   if (!licensed) {
     return { state: 'unlicensed', reasons, newestBackupAt: newest?.createdAt || null };
@@ -1522,11 +1587,18 @@ export function computeHealth({ licensed, settings, status, backups, mirrorEntri
   const staleAfterMs = Math.max(2 * settings.intervalHours, 24) * 3600 * 1000;
   if (settings.automatic && uptimeSeconds > 15 * 60 && (!newest || nowMs - new Date(newest.createdAt).getTime() > staleAfterMs)) {
     if (state === 'ok') state = 'warning';
-    reasons.push({ code: 'STALE', message: newest ? 'No backup has been made for a while.' : 'No backup has been made on this PC yet.' });
+    reasons.push({
+      code: 'STALE',
+      message: backups.some(isRegular) ? 'No backup has been made for a while.' : 'No backup has been made on this PC yet.',
+    });
   }
-  if (newest && new Date(newest.createdAt).getTime() - nowMs > FUTURE_TOLERANCE_MS) {
+  const futureDated = backups.find((e) => isRegular(e) && new Date(e.createdAt).getTime() - nowMs > FUTURE_TOLERANCE_MS);
+  if (futureDated) {
     if (state === 'ok') state = 'warning';
-    reasons.push({ code: 'CLOCK_WRONG', message: 'This PC\'s date or time looks wrong (a backup is dated in the future). Correct the clock in Windows Settings > Time & language.' });
+    reasons.push({
+      code: 'CLOCK_WRONG',
+      message: `A backup is dated ${new Date(futureDated.createdAt).toDateString()}, in the future, so this PC's date or time is (or was) wrong. Check the clock in Windows Settings > Time & language.`,
+    });
   }
   if (settings.mirrorFolder) {
     const lastOk = status.lastMirrorSuccessAt ? new Date(status.lastMirrorSuccessAt).getTime() : null;
@@ -1568,12 +1640,12 @@ export async function getBackupOverview() {
   if (settings.mirrorFolder) {
     try {
       const entries = await withTimeout(listBackupFiles(settings.mirrorFolder), 5000, new Error('timed out'));
-      mirrorNewest = entries.find((e) => e.installId === settings.installId)?.createdAt || null;
+      mirrorNewest = newestNotInFuture(entries, (e) => e.installId === settings.installId)?.createdAt || null;
     } catch {
       mirrorNewest = null;
     }
   }
-  const newestAuto = backups.find((entry) => entry.kind === 'auto' && entry.installId === settings.installId);
+  const newestAuto = newestNotInFuture(backups, (entry) => entry.kind === 'auto' && entry.installId === settings.installId);
   const health = computeHealth({
     licensed,
     settings,

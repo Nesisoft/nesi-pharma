@@ -94,6 +94,9 @@ export async function initializeDatabase() {
     if (interruptedRestore) {
       await backups.finishInterruptedRestore(interruptedRestore);
     }
+    if (backups) {
+      await backups.clearPreUpdateMarker();
+    }
     log.info('Migrations completed successfully');
   } catch (error) {
     log.error({ err: error }, 'Migration failed');

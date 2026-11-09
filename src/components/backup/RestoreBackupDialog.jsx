@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArchiveRestore, CheckCircle, FileUp, Info, Loader2, Lock, User } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { Modal, Button, Input, Alert } from '@/components/common';
 import {
   canPickFiles,
@@ -46,6 +47,15 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
   const pickers = canPickFiles();
   const isSetup = mode === 'setup';
   const isUndo = preview?.file.kind === 'pre-restore';
+  // A menu shortcut or idle logout can unmount the dialog while a restore
+  // runs; the outcome must still be handled
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -93,10 +103,21 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
         await restoreSetupBackup(preview.file.path, username.trim(), password);
       } else {
         await restoreBackup(preview.file.path, password);
+        // Everyone was signed out by the restore
+        localStorage.removeItem('auth_token');
+        if (!mounted.current) {
+          window.location.reload();
+          return;
+        }
       }
       setStep('done');
     } catch (err) {
-      setError(describeBackupError(err, 'The restore failed.', { duringRestore: true }));
+      const message = describeBackupError(err, 'The restore failed.', { duringRestore: true });
+      if (!mounted.current) {
+        toast.error(message, { duration: 15000 });
+        return;
+      }
+      setError(message);
       setStep('preview');
     }
   }

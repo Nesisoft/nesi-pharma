@@ -39,6 +39,11 @@ export const Settings = () => {
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
   const location = useLocation();
   const [activeTab, setActiveTab] = useState(() => new URLSearchParams(location.search).get('tab') || 'pharmacy');
+  // ...also when already on Settings (the link only changes the query)
+  useEffect(() => {
+    const tab = new URLSearchParams(location.search).get('tab');
+    if (tab) setActiveTab(tab);
+  }, [location.search, location.key]);
   const [loading, setLoading] = useState(false);
 
   // Pharmacy Settings

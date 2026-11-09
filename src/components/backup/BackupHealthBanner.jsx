@@ -17,7 +17,7 @@ function message(health) {
     case 'damaged':
       return 'Adurofie found a problem in its database while making a backup. Don\'t delete anything, and contact Adurofie support.';
     case 'failed':
-      return `Backups need attention: the last automatic backup failed. ${first?.message || ''}`;
+      return `Backups need attention: the last backup failed. ${first?.message || ''}`;
     case 'off':
       return 'Automatic backups are turned off.';
     case 'warning':

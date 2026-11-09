@@ -82,6 +82,14 @@ describe('Backup service', () => {
     expect(describeBackupError(null, 'Fallback')).toBe('Fallback');
   });
 
+  it('never mistakes a backend message about a network folder for a lost connection', () => {
+    const fromBackend = Object.assign(
+      new Error("The file can't be found. If it is on a USB drive or a network folder, connect it and choose the file again."),
+      { status: 404, code: 'BACKUP_NOT_FOUND' }
+    );
+    expect(describeBackupError(fromBackend, 'x', { duringRestore: true })).toBe(fromBackend.message);
+  });
+
   it('uses the desktop file pickers and handles cancel', async () => {
     expect(canPickFiles()).toBe(false);
     expect(await chooseFolder()).toBeNull();

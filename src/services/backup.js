@@ -115,7 +115,9 @@ export async function openFolder(folder) {
  */
 export function describeBackupError(error, fallback = "Something went wrong. Please try again.", { duringRestore = false } = {}) {
 	if (!error) return fallback;
-	if (error instanceof TypeError || /fetch|network/i.test(error.message || "")) {
+	// Only when no answer arrived at all: the backend's own messages can
+	// mention a "network folder" (api/client.js sets error.status on answers)
+	if (error instanceof TypeError || (!error.status && /failed to fetch|network ?error/i.test(error.message || ""))) {
 		return duringRestore
 			? "Adurofie lost contact with its data service during the restore. Close Adurofie and open it again: the restore either finished completely or changed nothing."
 			: "Adurofie PMS couldn't reach its database service. Close the app, open it again, and try again.";

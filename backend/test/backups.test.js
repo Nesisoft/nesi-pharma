@@ -371,6 +371,28 @@ describe('Backups', () => {
     });
   });
 
+  describe('automatic backups', () => {
+    it('after a wrong clock, makes one catch-up backup and then waits for the interval', async () => {
+      const backups = await import('../src/services/backups.js');
+      const { installId } = JSON.parse(fs.readFileSync(path.join(dataDir, 'backup-settings.json'), 'utf8'));
+      const source = (await backupNow()).body.data.backup.path;
+      // Made while the clock was years ahead
+      const future = path.join(dataDir, 'backups', `adurofie-20991231-100000-auto-${installId}.db`);
+      fs.copyFileSync(source, future);
+      try {
+        const first = await backups.runScheduledBackupIfDue();
+        const second = await backups.runScheduledBackupIfDue();
+
+        assert.equal(first.ran, true, JSON.stringify(first));
+        assert.deepEqual({ ran: second.ran, reason: second.reason }, { ran: false, reason: 'not-due' });
+        const overview = await t.request('GET', '/backups/status');
+        assert.ok(overview.body.data.health.reasons.some((r) => r.code === 'CLOCK_WRONG'));
+      } finally {
+        fs.rmSync(future, { force: true });
+      }
+    });
+  });
+
   describe('maintenance mode', () => {
     it('turns other requests away while a restore runs, and lets them in afterwards', async () => {
       const { runInMaintenance } = await import('../src/middleware/maintenance.js');
@@ -454,15 +476,17 @@ describe('Backups', () => {
       const safetyDir = path.join(dataDir, 'safety-copies');
       for (const name of fs.readdirSync(safetyDir)) fs.rmSync(path.join(safetyDir, name));
       const source = (await backupNow()).body.data.backup.path;
-      // Five old safety copies: making a sixth would normally drop the oldest
-      const names = [1, 2, 3, 4, 5].map((day) => `adurofie-2020010${day}-100000-pre-restore-${installId}.db`);
+      // Seven old safety copies (older than the 14 days kept by age): rotation
+      // keeps the newest 5, so without protection the oldest two would go
+      const names = [1, 2, 3, 4, 5, 6, 7].map((day) => `adurofie-2020010${day}-100000-pre-restore-${installId}.db`);
       for (const name of names) fs.copyFileSync(source, path.join(safetyDir, name));
 
       const { status, body } = await restore(path.join(safetyDir, names[0]));
       await signInAgain();
 
       assert.equal(status, 200, JSON.stringify(body));
-      assert.ok(fs.existsSync(path.join(safetyDir, names[0])), 'the restored safety copy is kept');
+      assert.ok(fs.existsSync(path.join(safetyDir, names[0])), 'the restored safety copy is kept, though it is the oldest');
+      assert.ok(!fs.existsSync(path.join(safetyDir, names[1])), 'the next oldest goes instead');
       assert.ok(fs.existsSync(body.data.safetyCopy.path), 'a new safety copy was made');
     });
 
@@ -475,7 +499,7 @@ describe('Backups', () => {
 
       assert.equal(status, 500, JSON.stringify(body));
       assert.equal(body.error.code, 'RESTORE_FAILED');
-      assert.match(body.error.message, /nothing was changed/);
+      assert.match(body.error.message, /couldn't be updated to this version of Adurofie, so nothing was changed/);
       assert.equal(await t.count('products', { id: product.id }), 1);
       assert.deepEqual(await t.db('organizations').pluck('name'), ['Test Pharmacy']);
       assert.deepEqual([...(await t.db('knex_migrations').pluck('name'))].sort(), migrationFiles());
@@ -647,7 +671,10 @@ describe('Backup health', () => {
       'MIRROR_BEHIND'
     );
     assert.equal(health({ freeBytesOnDrive: 500 * 1024 ** 2 }).reasons[0].code, 'LOW_DISK_SPACE');
-    assert.equal(health({ backups: [{ kind: 'auto', createdAt: '2027-11-05T11:00:00Z' }] }).reasons[0].code, 'CLOCK_WRONG');
+    const wrongClock = health({ backups: [{ kind: 'auto', createdAt: '2027-11-05T11:00:00Z' }] });
+    assert.ok(wrongClock.reasons.some((r) => r.code === 'CLOCK_WRONG'));
+    // The future-dated backup isn't "the last backup", but it isn't "no backup yet" either
+    assert.equal(wrongClock.reasons.find((r) => r.code === 'STALE').message, 'No backup has been made for a while.');
   });
 
   it('is "unlicensed" on a plan without backups', () => {
