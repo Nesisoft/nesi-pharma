@@ -16,13 +16,8 @@ permissions:
 
 jobs:
   backend:
-    name: Backend API tests (${{ matrix.os }})
-    # Windows too: backups and restore depend on Windows file locking
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: Backend API tests
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:

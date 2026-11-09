@@ -16,9 +16,10 @@ npm run electron:dist:win                # installer -> release/ (needs Node 22,
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 ```
 
-CI (`.github/workflows/ci.yml`, GitHub Actions) runs the backend tests on Ubuntu and Windows,
-and the Vitest suite and `npm run build` on Ubuntu, on every pull request and push to `main`.
-Lint is not in CI yet.
+CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs the backend tests, the Vitest
+suite and `npm run build` on every pull request and push to `main`. Lint is not in CI yet.
+CI doesn't run on Windows, so run `cd backend && npm test` on a Windows PC before merging
+changes to backups/restore (they rely on Windows file locking).
 
 ## Architecture
 
