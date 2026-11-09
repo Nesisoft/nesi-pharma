@@ -107,6 +107,12 @@ changes to backups/restore (they rely on Windows file locking).
 - electron-builder never copies the top-level `node_modules` of an `extraResources`
   folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
 - `VITE_LICENSE_API_URL` is baked in at build time (defaults to `http://localhost:3300`).
+- Plans are data in the admin platform (Tier Configs). Settings > License shows them from
+  `GET /api/public/license/plans` (`src/services/plans.js`), keeps the last answer in
+  localStorage (`pms_plan_comparison`) for offline use, and falls back to the built-in
+  rows in `src/config/builtinPlans.js` only if the PC never reached the server. What a
+  pharmacy can actually use comes from its licence: activation stores the plan's
+  features in `system_settings.feature_config`, which the UI and the backend read.
 - Multi-step writes run in one `db.transaction(async (trx) => ...)` (sales, returns, goods
   receipts, supplier invoices/payments, stock changes). Use `trx` for every query and
   helper inside (`generateReferenceNumber(trx, ...)`, `createAuditLog(trx, ...)`): the
