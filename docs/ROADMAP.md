@@ -161,10 +161,10 @@ supplier returns with credit notes, reorder-to-PO.
   plan comparison in Settings > License follows the admin platform. The re-check should
   also fill `licenses.plan_code` (it gets `tierCode`): a custom-plan licence activated
   before migration 022 has only the legacy tier `basic`, so it shows as the BASIC plan.
-- Settings > Features lets a pharmacy admin switch on features its plan doesn't include:
-  of its six switches only Advanced Reports and Audit Log can be locked, and only while
-  the organization's tier is `basic`. Limit the switches to the features the licence (or
-  the free plan) includes. The backend checks only `backupRestore`.
+- Features outside the plan: Settings > Features can no longer switch them on, but a
+  feature switched on before that stays on until the pharmacy switches it off (decide
+  whether to switch these off automatically). Apart from `backupRestore`, plan features
+  are enforced only in the UI, not by the backend.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
 - Business features: Paystack / mobile-money subscription billing, install heartbeat and

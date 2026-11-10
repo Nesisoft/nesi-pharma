@@ -73,7 +73,6 @@ export const Settings = () => {
 
   // Feature Settings
   const [features, setFeatures] = useState({});
-  const [currentTier, setCurrentTier] = useState('basic');
   // Switches changed on the Features tab and not saved yet. Only these are
   // saved, over the latest saved features: the free plan may have changed
   // others since the page loaded (src/services/license.js)
@@ -147,7 +146,6 @@ export const Settings = () => {
           email: org.email || '',
           tax_number: org.tax_number || '',
         });
-        setCurrentTier(org.subscription_tier || 'basic');
       }
 
       // Load system settings from API (only the ones the System tab edits)
@@ -177,8 +175,15 @@ export const Settings = () => {
     setSystemSettings({ ...systemSettings, [e.target.name]: e.target.value });
   };
 
+  // Whether this pharmacy's plan includes a feature: the licence's features,
+  // or the free plan's for a PC without a licence (getCurrentLicense). Not
+  // known until the licence has loaded.
+  const planIncludes = (featureKey) => licenseInfo?.features?.[featureKey] === true;
+
+  // A feature can be switched off, but switched on only if the plan includes it
   const handleFeatureToggle = (featureKey) => {
     const value = !features[featureKey];
+    if (value && !planIncludes(featureKey)) return;
     changedSwitches.current = { ...changedSwitches.current, [featureKey]: value };
     setFeatures({ ...features, [featureKey]: value });
   };
@@ -222,8 +227,11 @@ export const Settings = () => {
   const saveFeatureSettings = async () => {
     setLoading(true);
     try {
-      // The switches changed here, over the latest saved features
-      const changed = changedSwitches.current;
+      // The switches changed here, over the latest saved features (never
+      // switching on a feature the plan doesn't include)
+      const changed = Object.fromEntries(
+        Object.entries(changedSwitches.current).filter(([key, on]) => !on || planIncludes(key))
+      );
       const latest = (await readSavedFeatureConfig()) || features;
       if (!(await updateFeatureConfig({ ...latest, ...changed }))) {
         throw new Error('The feature settings were not saved');
@@ -334,12 +342,15 @@ export const Settings = () => {
     loadLicenseInfo();
   };
 
-  // Each time the License tab opens (the loaders are new functions on every
-  // render, so listing them would reload on every render)
+  // Each time the License or Features tab opens (the loaders are new
+  // functions on every render, so listing them would reload on every render)
   useEffect(() => {
     if (activeTab === 'license') {
       loadLicenseInfo();
       refreshPlans();
+    }
+    if (activeTab === 'features') {
+      loadLicenseInfo();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
@@ -491,13 +502,11 @@ export const Settings = () => {
       key: FEATURES.MODULES.ADVANCED_REPORTS,
       label: 'Advanced Reporting',
       description: 'Detailed reports, trends, and forecasting',
-      premium: true,
     },
     {
       key: FEATURES.MODULES.AUDIT_LOG,
       label: 'Audit Logging',
       description: 'Track all user actions for security and compliance',
-      premium: true,
     },
   ];
 
@@ -696,42 +705,47 @@ export const Settings = () => {
               subtitle={
                 <span className="inline-flex items-center space-x-2">
                   <span>Current Plan:</span>
-                  <Badge variant="primary" className="capitalize">{currentTier}</Badge>
+                  <Badge variant="primary">{licenseInfo?.tierName || '…'}</Badge>
                 </span>
               }
             >
               <div className="space-y-4">
                 <Alert
                   type="info"
-                  message="Enable or disable features based on your pharmacy's needs. Some features require a higher tier subscription."
+                  message="Switch off the features your pharmacy doesn't use. Features your plan doesn't include can't be switched on: compare the plans on the License tab."
                 />
 
-                {featureList.map((feature) => (
-                  <div
-                    key={feature.key}
-                    className="flex items-start justify-between p-4 border border-slate-200 dark:border-slate-700 rounded-lg hover:border-blue-300 transition-colors"
-                  >
-                    <div className="flex-1">
-                      <div className="flex items-center space-x-2">
-                        <h4 className="font-medium text-slate-900 dark:text-white">{feature.label}</h4>
-                        {feature.premium && (
-                          <Badge variant="warning" size="sm">Premium</Badge>
-                        )}
+                {featureList.map((feature) => {
+                  const on = Boolean(features[feature.key]);
+                  const inPlan = planIncludes(feature.key);
+                  return (
+                    <div
+                      key={feature.key}
+                      className="flex items-start justify-between p-4 border border-slate-200 dark:border-slate-700 rounded-lg hover:border-blue-300 transition-colors"
+                    >
+                      <div className="flex-1">
+                        <div className="flex items-center space-x-2">
+                          <h4 className="font-medium text-slate-900 dark:text-white">{feature.label}</h4>
+                          {licenseInfo && !inPlan && (
+                            <Badge variant="warning" size="sm">Not in your plan</Badge>
+                          )}
+                        </div>
+                        <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{feature.description}</p>
                       </div>
-                      <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{feature.description}</p>
+                      <label className="relative inline-flex items-center cursor-pointer ml-4">
+                        <input
+                          type="checkbox"
+                          aria-label={feature.label}
+                          checked={on}
+                          onChange={() => handleFeatureToggle(feature.key)}
+                          disabled={!on && !inPlan}
+                          className="sr-only peer"
+                        />
+                        <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white dark:bg-slate-800 after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600 peer-disabled:opacity-50 peer-disabled:cursor-not-allowed"></div>
+                      </label>
                     </div>
-                    <label className="relative inline-flex items-center cursor-pointer ml-4">
-                      <input
-                        type="checkbox"
-                        checked={features[feature.key] || false}
-                        onChange={() => handleFeatureToggle(feature.key)}
-                        disabled={feature.premium && currentTier === 'basic'}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white dark:bg-slate-800 after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600 peer-disabled:opacity-50 peer-disabled:cursor-not-allowed"></div>
-                    </label>
-                  </div>
-                ))}
+                  );
+                })}
 
                 <div className="flex justify-end pt-4">
                   <Button
