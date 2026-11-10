@@ -73,9 +73,30 @@ npm run electron:dist:win   # output in release/
 (`scripts/download-node.js`, checked against the nodejs.org checksums), does a clean
 install of the backend's dependencies, and after packaging starts the packaged backend
 with that runtime (`scripts/verify-package.js`). Build with Node.js 22, the same major
-version as the bundled runtime, or the build stops. Set `VITE_LICENSE_API_URL`
-to the production licence server before building. Publishing a release for auto-update:
-bump `version` in `package.json`, then build with `GH_TOKEN` set and `--publish always`.
+version as the bundled runtime, or the build stops.
+
+Builds talk to the licence server at https://pharma.nesisoft.com (`.env.production`, baked
+in at build time); `npm run dev` uses `.env` instead (the local admin platform).
+
+## Publishing a release
+
+Installers are published to the **public** repository
+[Nesisoft/adurofie-pms-releases](https://github.com/Nesisoft/adurofie-pms-releases) (this
+repository stays private). The landing page's Download button and the app's auto-update
+both read its latest release.
+
+1. Bump `version` in `package.json`.
+2. Create a GitHub token that can write releases to `Nesisoft/adurofie-pms-releases` (a
+   fine-grained token with Contents: read and write on that repository).
+3. Build and upload (PowerShell):
+
+   ```powershell
+   $env:GH_TOKEN = "<token>"; npm run release:win
+   ```
+
+   electron-builder uploads the installer and `latest.yml` to a **draft** release.
+4. Test the installer, then publish the draft on GitHub. Only published releases reach
+   the landing page and installed apps.
 
 ## Where things live on a customer PC
 
