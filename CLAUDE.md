@@ -106,7 +106,15 @@ changes to backups/restore (they rely on Windows file locking).
   change `NODE_VERSION` and build with that major.
 - electron-builder never copies the top-level `node_modules` of an `extraResources`
   folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
-- `VITE_LICENSE_API_URL` is baked in at build time (defaults to `http://localhost:3300`).
+- `VITE_LICENSE_API_URL` is baked in at build time: `.env.production` sets
+  `https://pharma.nesisoft.com` (the admin platform's site, which forwards `/api` to its
+  server) for every `vite build`; `npm run dev` uses `.env` (default
+  `http://localhost:3300`). Installed apps keep the address they were built with, so it
+  must stay stable.
+- Releases go to the public `Nesisoft/adurofie-pms-releases` repository
+  (`build.publish`, drafts; `npm run release:win` with `GH_TOKEN`), not this private one.
+  The admin platform's landing page and the app's auto-update read its latest published
+  release. Installers outside that repository get no updates.
 - Plans are data in the admin platform (Tier Configs). Settings > License shows them from
   `GET /api/public/license/plans` (`src/services/plans.js`), keeps the last answer in
   localStorage (`pms_plan_comparison`) for offline use, and falls back to the built-in

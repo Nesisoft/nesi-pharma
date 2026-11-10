@@ -32,7 +32,8 @@
         "electron:dist": "npm run electron:prepare && npm run electron:build",
         "electron:dist:win": "npm run electron:prepare && npm run electron:build:win",
         "electron:dist:mac": "npm run electron:prepare && npm run electron:build:mac",
-        "electron:dist:linux": "npm run electron:prepare && npm run electron:build:linux"
+        "electron:dist:linux": "npm run electron:prepare && npm run electron:build:linux",
+        "release:win": "npm run electron:prepare && npm run build && electron-builder --win --publish always"
     },
     "dependencies": {
         "@headlessui/react": "^2.2.9",
@@ -180,7 +181,8 @@
         "publish": {
             "provider": "github",
             "owner": "Nesisoft",
-            "repo": "nesi-pharma"
+            "repo": "adurofie-pms-releases",
+            "releaseType": "draft"
         }
     }
 }
