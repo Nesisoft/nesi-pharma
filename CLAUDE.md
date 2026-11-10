@@ -129,6 +129,10 @@ changes to backups/restore (they rely on Windows file locking).
     saves only what each tab edits: the System tab posts only its own keys, and the
     Features tab posts only the switches changed, over the latest saved features. Never
     write back a whole settings object loaded earlier.
+  - Settings > Features switches a feature on only if the plan includes it
+    (`getCurrentLicense().features`: the licence's, or the free plan's without one);
+    any feature can be switched off. Don't use `feature_config` as the entitlement: it
+    is the plan's features plus the pharmacy's own switches.
 - Multi-step writes run in one `db.transaction(async (trx) => ...)` (sales, returns, goods
   receipts, supplier invoices/payments, stock changes). Use `trx` for every query and
   helper inside (`generateReferenceNumber(trx, ...)`, `createAuditLog(trx, ...)`): the

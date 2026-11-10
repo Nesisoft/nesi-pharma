@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 // The common components pull in the theme store, which reads matchMedia at import time
@@ -54,6 +54,7 @@ vi.mock('@/hooks/usePlanComparison', () => ({
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 
 import toast from 'react-hot-toast';
+import { getCurrentLicense } from '@/services/license';
 import { Settings } from '../Settings';
 import { clearFeatureCache } from '@/config/features';
 import { normalizePlans } from '@/services/plans';
@@ -131,17 +132,80 @@ describe('Settings', () => {
   });
 
   it('saves only the switches changed on the Features tab, over the latest saved features', async () => {
+    license.current.features = { customers: true, barcodeScanning: true, lowStockAlerts: true };
     useBackend({ feature_config: json({ customers: false, barcodeScanning: false, lowStockAlerts: false }) });
     renderTab('features');
-    const row = (await screen.findByText('Customer Management')).closest('div.flex.items-start');
+    const customers = await screen.findByRole('checkbox', { name: 'Customer Management' });
+    await waitFor(() => expect(customers).toBeEnabled());
 
     // The free plan changes other features while the page is open
     settings.feature_config = json({ customers: false, barcodeScanning: true, lowStockAlerts: true });
-    fireEvent.click(within(row).getByRole('checkbox'));
+    fireEvent.click(customers);
     fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
 
     expect(savedFeatures()).toEqual({ customers: true, barcodeScanning: true, lowStockAlerts: true });
+  });
+
+  it('locks the Features switches the licence\'s plan doesn\'t include, and names the plan', async () => {
+    license.current = {
+      active: true,
+      tier: 'basic',
+      planCode: 'gold_tier',
+      tierName: 'Gold',
+      features: { customers: true, prescriptions: true, suppliers: true, barcodeScanning: true, advancedReporting: false },
+      limits: { users: 10, branches: 3, products: -1 },
+    };
+    useBackend({ feature_config: json({}) });
+    renderTab('features');
+
+    const customers = await screen.findByRole('checkbox', { name: 'Customer Management' });
+    await waitFor(() => expect(customers).toBeEnabled());
+    expect(screen.getByRole('checkbox', { name: 'Advanced Reporting' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Audit Logging' })).toBeDisabled();
+    expect(screen.getAllByText('Not in your plan')).toHaveLength(2);
+    expect(screen.getByText('Gold')).toBeInTheDocument();
+  });
+
+  it('lets a PC without a licence switch on only what the free plan includes', async () => {
+    license.current.features = { barcodeScanning: true };
+    useBackend({ feature_config: json({}) });
+    renderTab('features');
+
+    const barcode = await screen.findByRole('checkbox', { name: 'Barcode Scanning' });
+    await waitFor(() => expect(barcode).toBeEnabled());
+    expect(screen.getByRole('checkbox', { name: 'Customer Management' })).toBeDisabled();
+    expect(screen.getByText('Basic (Free)')).toBeInTheDocument();
+  });
+
+  it('lets a feature switched on outside the plan be switched off, but not back on', async () => {
+    useBackend({ feature_config: json({ customers: true }) });
+    renderTab('features');
+    const customers = await screen.findByRole('checkbox', { name: 'Customer Management' });
+    await waitFor(() => expect(screen.getAllByText('Not in your plan').length).toBeGreaterThan(0));
+    expect(customers).toBeChecked();
+    expect(customers).toBeEnabled();
+
+    fireEvent.click(customers);
+    expect(customers).not.toBeChecked();
+    expect(customers).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+
+    expect(savedFeatures().customers).toBe(false);
+  });
+
+  it('keeps every switch that is off locked until the licence has loaded', async () => {
+    getCurrentLicense.mockImplementationOnce(() => new Promise(() => {}));
+    useBackend({ feature_config: json({ customers: true }) });
+    renderTab('features');
+
+    const customers = await screen.findByRole('checkbox', { name: 'Customer Management' });
+    await waitFor(() => expect(customers).toBeChecked());
+    // Off and not known to be in the plan: locked; on: can still be switched off
+    expect(screen.getByRole('checkbox', { name: 'Prescription Management' })).toBeDisabled();
+    expect(customers).toBeEnabled();
+    expect(screen.queryByText('Not in your plan')).not.toBeInTheDocument();
   });
 
   it('marks the current plan by the licence\'s real plan on the License tab', async () => {
