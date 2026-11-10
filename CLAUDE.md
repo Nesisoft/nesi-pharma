@@ -110,9 +110,25 @@ changes to backups/restore (they rely on Windows file locking).
 - Plans are data in the admin platform (Tier Configs). Settings > License shows them from
   `GET /api/public/license/plans` (`src/services/plans.js`), keeps the last answer in
   localStorage (`pms_plan_comparison`) for offline use, and falls back to the built-in
-  rows in `src/config/builtinPlans.js` only if the PC never reached the server. What a
-  pharmacy can actually use comes from its licence: activation stores the plan's
+  rows in `src/config/builtinPlans.js` only if the PC never reached the server. The table
+  lists only features this app implements (`APP_FEATURE_KEYS` in `src/config/features.js`).
+  What a pharmacy can actually use comes from its licence: activation stores the plan's
   features in `system_settings.feature_config`, which the UI and the backend read.
+  - A licence has a legacy `tier` and its real plan `plan_code` (the admin's `tierCode`,
+    lowercased; custom plans such as GOLD_TIER have the tier `basic`). Show and compare
+    plans by `planCode` from `getCurrentLicense()`, never by `tier`.
+  - The licence server sends a plan's limits inside `features` (`maxUsers`, `maxBranches`,
+    `maxProducts`; -1 = unlimited); activation stores them as `limits`.
+  - The free plan is the admin's `BASIC` plan (`getFreePlan()`). At each sign-in a PC
+    without a licence key or active licence row applies changes to it
+    (`applyFreePlanIfUnlicensed()` in `src/services/license.js`). Only features whose
+    setting in BASIC changed are applied, so switches set in Settings > Features stay.
+    The last applied BASIC features are in localStorage (`pms_free_plan_applied`); never
+    let this code touch a licensed PC.
+  - Because the free plan can change `feature_config` while Settings is open, Settings
+    saves only what each tab edits: the System tab posts only its own keys, and the
+    Features tab posts only the switches changed, over the latest saved features. Never
+    write back a whole settings object loaded earlier.
 - Multi-step writes run in one `db.transaction(async (trx) => ...)` (sales, returns, goods
   receipts, supplier invoices/payments, stock changes). Use `trx` for every query and
   helper inside (`generateReferenceNumber(trx, ...)`, `createAuditLog(trx, ...)`): the

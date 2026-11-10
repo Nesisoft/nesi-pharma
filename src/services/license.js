@@ -1,4 +1,12 @@
-import { TIER_FEATURES, updateFeatureConfig } from "@/config/features";
+import {
+	APP_FEATURE_KEYS,
+	TIER_FEATURES,
+	readSavedFeatureConfig,
+	toAppFeatures,
+	updateFeatureConfig,
+} from "@/config/features";
+import { TIER_DESCRIPTIONS, TIER_DISPLAY_NAMES, TIER_LIMITS, TIER_PRICES } from "@/config/builtinPlans";
+import { getFreePlan, getPlanComparison, planDisplayName } from "./plans";
 import * as licenseApi from "./licenseApi";
 import api from "../api/client";
 import { createLogger } from "../utils/logger";
@@ -9,54 +17,18 @@ const log = createLogger("license");
  * License Service
  * Handles license key validation, activation, and tier management
  * Integrates with external license management API
+ *
+ * A licence has a legacy tier (basic/standard/professional/enterprise) and
+ * its real plan, planCode: the admin platform's plan code, lowercased. They
+ * differ for custom plans (GOLD_TIER has the tier basic), so show and
+ * compare plans by planCode.
  */
-
-const TIER_DISPLAY_NAMES = {
-	basic: "Basic",
-	standard: "Standard",
-	professional: "Professional",
-	enterprise: "Enterprise",
-};
-
-const TIER_DESCRIPTIONS = {
-	basic: "Essential features for small pharmacies",
-	standard: "Advanced features for growing businesses",
-	professional: "Full-featured solution for established pharmacies",
-	enterprise: "Custom solutions for pharmacy chains",
-};
-
-const TIER_PRICES = {
-	basic: 0,
-	standard: 49.99,
-	professional: 99.99,
-	enterprise: "Contact Sales",
-};
-
-const TIER_LIMITS = {
-	basic: {
-		users: 1,
-		branches: 1,
-		products: 50,
-	},
-	standard: {
-		users: 3,
-		branches: 1,
-		products: 5000,
-	},
-	professional: {
-		users: 10,
-		branches: 3,
-		products: -1, // Unlimited
-	},
-	enterprise: {
-		users: -1, // Unlimited
-		branches: -1, // Unlimited
-		products: -1, // Unlimited
-	},
-};
 
 // Storage key for the full license key (needed for deactivation)
 const LICENSE_KEY_STORAGE = "pms_license_key";
+
+// Storage key for the free plan's features last applied on this PC
+const FREE_PLAN_APPLIED_STORAGE = "pms_free_plan_applied";
 
 /**
  * Map server features to frontend feature format
@@ -70,52 +42,13 @@ const LICENSE_KEY_STORAGE = "pms_license_key";
  * @returns {object} - Features in frontend format
  */
 const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
-	// List of all frontend feature keys
-	const featureKeys = [
-		"customers",
-		"prescriptions",
-		"suppliers",
-		"barcodeScanning",
-		"multiUser",
-		"advancedReporting",
-		"stockAdjustments",
-		"auditLog",
-		"notifications",
-		"cartHolding",
-		"cashReconciliation",
-		"expiryAlerts",
-		"lowStockAlerts",
-		"purchaseOrders",
-		"goodsReceiving",
-		"supplierInvoicing",
-		"dashboardAnalytics",
-		"salesRefund",
-		"fefoRecommendations",
-		"inventoryReports",
-		"periodComparison",
-		"salesAnalytics",
-		"backupRestore",
-	];
-
 	// If no server features provided, fall back to tier defaults
 	if (!serverFeatures || typeof serverFeatures !== "object") {
-		return { ...TIER_FEATURES[tier] };
+		return { ...(TIER_FEATURES[tier] || TIER_FEATURES.basic) };
 	}
 
-	// Initialize all features as false - only enable what server explicitly specifies
-	const frontendFeatures = {};
-	featureKeys.forEach((key) => {
-		frontendFeatures[key] = false;
-	});
-
-	// Apply ONLY features that server explicitly sends
-	featureKeys.forEach((key) => {
-		if (serverFeatures[key] !== undefined) {
-			frontendFeatures[key] = Boolean(serverFeatures[key]);
-		}
-	});
-
-	return frontendFeatures;
+	// Every app feature, on only where the server turns it on
+	return toAppFeatures(serverFeatures);
 };
 
 /**
@@ -139,22 +72,84 @@ const mapServerLimitsToFrontend = (serverFeatures) => {
 };
 
 /**
+ * The plan's limits in a licence server answer. The server sends them with
+ * the features ({ maxUsers, maxBranches, maxProducts }, -1 = unlimited);
+ * a separate `limits` object is also accepted.
+ */
+const serverLimitsOf = (license) => {
+	if (license.limits && typeof license.limits === "object") return license.limits;
+	if (license.features && typeof license.features === "object" && "maxUsers" in license.features) {
+		return license.features;
+	}
+	return null;
+};
+
+/**
+ * The free plan, which a PC without a licence uses: the admin platform's
+ * BASIC plan once this PC has reached the licence server, else the built-in
+ * Basic plan
+ */
+const currentFreePlan = () =>
+	getFreePlan() || {
+		code: "BASIC",
+		name: TIER_DISPLAY_NAMES.basic,
+		features: { ...TIER_FEATURES.basic },
+		limits: { ...TIER_LIMITS.basic },
+	};
+
+const unlicensedInfo = () => {
+	const free = currentFreePlan();
+	return {
+		active: false,
+		tier: "basic",
+		planCode: free.code.toLowerCase(),
+		tierName: `${free.name} (Free)`,
+		features: free.features,
+		limits: free.limits,
+	};
+};
+
+// The free plan's features last applied on this PC: undefined if none was
+// applied yet, null if the record can't be read
+const readAppliedFreePlan = () => {
+	try {
+		const raw = localStorage.getItem(FREE_PLAN_APPLIED_STORAGE);
+		if (raw === null || raw === undefined) return undefined;
+		const parsed = JSON.parse(raw);
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+	} catch {
+		return null;
+	}
+};
+
+const rememberAppliedFreePlan = (features) => {
+	try {
+		localStorage.setItem(FREE_PLAN_APPLIED_STORAGE, JSON.stringify(features));
+	} catch {
+		// The next check then compares with the built-in Basic plan
+	}
+};
+
+// Put a PC (back) on the free plan, e.g. after deactivation
+const switchToFreePlan = async () => {
+	const free = currentFreePlan();
+	if (await updateFeatureConfig(free.features)) {
+		rememberAppliedFreePlan(free.features);
+	}
+};
+
+/**
  * Get current license for an organization via API
  */
 export const getCurrentLicense = async () => {
 	try {
 		const response = await api.get("/licenses/current");
 		if (!response.success || !response.data) {
-			return {
-				active: false,
-				tier: "basic",
-				tierName: "Basic (Free)",
-				features: TIER_FEATURES.basic,
-				limits: TIER_LIMITS.basic,
-			};
+			return unlicensedInfo();
 		}
 
 		const license = response.data;
+		const planCode = String(license.plan_code || license.tier || "basic").toLowerCase();
 		const isExpired =
 			license.expires_at && new Date(license.expires_at) < new Date();
 
@@ -190,7 +185,8 @@ export const getCurrentLicense = async () => {
 			id: license.id,
 			active: license.status === "active" && !isExpired,
 			tier: license.tier,
-			tierName: TIER_DISPLAY_NAMES[license.tier],
+			planCode,
+			tierName: planDisplayName(planCode),
 			licenseKey: maskLicenseKey(license.license_key),
 			activatedAt: license.activated_at,
 			expiresAt: license.expires_at,
@@ -203,13 +199,7 @@ export const getCurrentLicense = async () => {
 		};
 	} catch (error) {
 		log.error("Error getting current license:", error);
-		return {
-			active: false,
-			tier: "basic",
-			tierName: "Basic (Free)",
-			features: TIER_FEATURES.basic,
-			limits: TIER_LIMITS.basic,
-		};
+		return unlicensedInfo();
 	}
 };
 
@@ -265,7 +255,7 @@ export const verifyLicenseKey = async (licenseKey) => {
 		return {
 			valid: true,
 			tier: tier,
-			tierName: TIER_DISPLAY_NAMES[tier] || tier,
+			tierName: planDisplayName(response.license?.tierCode || tier),
 			status: response.status || response.license?.status?.toLowerCase(),
 			license: response.license,
 			message: response.message,
@@ -379,11 +369,14 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 
 	// Map server features and limits to frontend format
 	const tier = license.tier || verification.tier || "basic";
+	// The real plan: custom plans (e.g. GOLD_TIER) have the legacy tier basic
+	const planCode = String(license.tierCode || tier).toLowerCase();
 	const features = license.features
 		? mapServerFeaturesToFrontend(license.features, tier)
 		: TIER_FEATURES[tier] || TIER_FEATURES.basic;
-	const limits = license.limits
-		? mapServerLimitsToFrontend(license.limits)
+	const serverLimits = serverLimitsOf(license);
+	const limits = serverLimits
+		? mapServerLimitsToFrontend(serverLimits)
 		: TIER_LIMITS[tier] || TIER_LIMITS.basic;
 
 	// Store license info in local backend database
@@ -391,6 +384,7 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 		await api.post("/licenses/store", {
 			license_key: licenseKey.trim().toUpperCase(),
 			tier: tier,
+			plan_code: planCode,
 			status: "active",
 			activation_id: activation.id,
 			activated_at: activation.activatedAt || new Date().toISOString(),
@@ -414,7 +408,8 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 	return {
 		success: true,
 		tier: tier,
-		tierName: TIER_DISPLAY_NAMES[tier],
+		planCode,
+		tierName: planDisplayName(planCode),
 		duration: license.duration,
 		validFrom: license.validFrom,
 		expiresAt: license.expiresAt,
@@ -469,8 +464,8 @@ export const deactivateLicense = async () => {
 	// Clear stored license key
 	clearStoredLicenseKey();
 
-	// Reset features to basic tier
-	await updateFeatureConfig(TIER_FEATURES.basic);
+	// Back to the free plan's features
+	await switchToFreePlan();
 
 	return {
 		success: true,
@@ -585,7 +580,7 @@ export const getLicenseHistory = async () => {
 	return (response.data || []).map((license) => ({
 		id: license.id,
 		tier: license.tier,
-		tierName: TIER_DISPLAY_NAMES[license.tier],
+		tierName: planDisplayName(license.plan_code || license.tier),
 		status: license.status,
 		licenseKey: maskLicenseKey(license.license_key),
 		duration: license.duration,
@@ -611,8 +606,8 @@ export const verifyLicenseWithServer = async () => {
 		const response = await licenseApi.verifyLicense(storedKey);
 
 		if (!response.valid) {
-			// License was revoked or expired on server
-			await updateFeatureConfig(TIER_FEATURES.basic);
+			// License was revoked or expired on server: back to the free plan
+			await switchToFreePlan();
 
 			return {
 				verified: false,
@@ -652,6 +647,92 @@ export const checkServerConnection = async () => {
 	return await licenseApi.checkServerConnection();
 };
 
+/**
+ * Bring a feature config up to date with the free plan (pure). Only the
+ * features whose setting in the free plan changed since `previous` (the free
+ * plan last applied on this PC) change, so features a pharmacy switched on or
+ * off in Settings > Features stay as they are. Features the config lacks
+ * (saved by an older version) are added.
+ */
+export const mergeFreePlanChanges = (stored, previous, plan) => {
+	const next = { ...(stored && typeof stored === "object" ? stored : {}) };
+	for (const key of APP_FEATURE_KEYS) {
+		if (!(key in next) || Boolean(plan[key]) !== Boolean(previous?.[key])) {
+			next[key] = Boolean(plan[key]);
+		}
+	}
+	return next;
+};
+
+const sameFeatures = (a, b) =>
+	APP_FEATURE_KEYS.every((key) => Boolean(a?.[key]) === Boolean(b?.[key]));
+
+// True only if this PC has no licence key and no active licence row (an
+// expired licence still counts as a licence). Throws if it can't tell.
+const hasNoLicence = async () => {
+	if (getStoredLicenseKey()) return false;
+	const current = await api.get("/licenses/current");
+	return Boolean(current?.success) && !current.data;
+};
+
+/**
+ * Keep a PC without a licence on the free plan (the admin platform's BASIC
+ * plan), so changes to that plan reach it. It never touches a licensed PC: it
+ * stops if this PC has a licence key, an active licence (even an expired one),
+ * or if the licence or the saved features can't be read. When unsure, it
+ * leaves the pharmacy's features as they are.
+ *
+ * refresh: ask the licence server for the plans first (else use its last
+ * answer). Resolves to true when it changed this session's features.
+ */
+export const applyFreePlanIfUnlicensed = async ({ refresh = true } = {}) => {
+	try {
+		if (!(await hasNoLicence())) return false;
+		if (refresh) {
+			await getPlanComparison();
+			// A licence may have been activated while the plans were loading
+			if (!(await hasNoLicence())) return false;
+		}
+	} catch (error) {
+		log.warn("Could not check the licence, so the free plan was not applied:", error.message);
+		return false;
+	}
+
+	const free = getFreePlan();
+	if (!free) return false;
+
+	let saved;
+	try {
+		saved = await readSavedFeatureConfig();
+	} catch (error) {
+		log.warn("Could not read the saved features, so the free plan was not applied:", error.message);
+		return false;
+	}
+
+	const applied = readAppliedFreePlan();
+	if (applied === null && saved) {
+		// The record of what was applied is damaged, so what the pharmacy
+		// changed can't be told apart: keep its features, start again from here
+		rememberAppliedFreePlan(free.features);
+		return false;
+	}
+	// Without a saved config the app uses the built-in Basic plan
+	const stored = saved || TIER_FEATURES.basic;
+	const next = mergeFreePlanChanges(stored, applied || TIER_FEATURES.basic, free.features);
+	if (saved && sameFeatures(stored, next)) {
+		// Already up to date (the pharmacy may have made the same change)
+		rememberAppliedFreePlan(free.features);
+		return false;
+	}
+
+	// Activation saves the licence key before the licence's features
+	if (getStoredLicenseKey()) return false;
+	if (await updateFeatureConfig(next)) {
+		rememberAppliedFreePlan(free.features);
+	}
+	return true;
+};
+
 export default {
 	getCurrentLicense,
 	verifyLicenseKey,
@@ -664,4 +745,5 @@ export default {
 	getLicenseHistory,
 	verifyLicenseWithServer,
 	checkServerConnection,
+	applyFreePlanIfUnlicensed,
 };

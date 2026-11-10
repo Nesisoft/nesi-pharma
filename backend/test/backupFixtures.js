@@ -89,12 +89,15 @@ export async function buildPharmacyDatabase(file, {
 }
 
 /**
- * A backup from an older version whose update will fail: one migration
- * behind, with the column the last migration adds already there by hand
+ * A backup from an older version whose update will fail: migration 021 is
+ * recorded as not applied although its column exists, so running it again
+ * fails ("duplicate column"), whatever migrations come after it
  */
 export async function buildUnupgradableBackup(file, options = {}) {
-  const owner = await buildPharmacyDatabase(file, { ...options, skipLastMigrations: 1 });
-  editFile(file, (connection) => connection.exec('ALTER TABLE sales ADD COLUMN idempotency_key varchar(100)'));
+  const owner = await buildPharmacyDatabase(file, options);
+  editFile(file, (connection) =>
+    connection.prepare('DELETE FROM knex_migrations WHERE name = ?').run('021_add_sale_idempotency_key.js')
+  );
   return owner;
 }
 

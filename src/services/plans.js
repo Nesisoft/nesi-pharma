@@ -8,16 +8,26 @@
  * PC has never reached the server.
  *
  * This is what's on offer. What this pharmacy can use comes from its own
- * licence (activation, src/services/license.js), not from this list.
+ * licence (activation, src/services/license.js), not from this list. The
+ * one exception is the free plan (the admin platform's BASIC plan), which a
+ * PC without a licence uses: getFreePlan().
  */
 import { getLicensePlans } from "./licenseApi";
-import { getAllTiersSync } from "./license";
-import { BUILTIN_FEATURE_GROUPS } from "@/config/builtinPlans";
+import { APP_FEATURE_KEYS, toAppFeatures } from "@/config/features";
+import {
+	BUILTIN_FEATURE_GROUPS,
+	TIER_DESCRIPTIONS,
+	TIER_DISPLAY_NAMES,
+	TIER_LIMITS,
+} from "@/config/builtinPlans";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("plans");
 
 const CACHE_KEY = "pms_plan_comparison";
+
+// The admin platform's plan that a PC without a licence uses
+export const FREE_PLAN_CODE = "BASIC";
 
 // Admin platform feature categories, in display order
 const CATEGORIES = [
@@ -38,11 +48,13 @@ function titleCase(text) {
 
 function toLimit(value) {
 	const number = Number(value);
-	return Number.isFinite(number) ? number : null;
+	return value !== null && value !== undefined && Number.isFinite(number) ? number : null;
 }
 
 /**
  * Turn the server's { plans, features } into what the page shows (pure).
+ * Only features this app implements are listed: the admin platform's
+ * catalogue also has features it doesn't (e.g. API Access).
  * Throws if there is nothing usable, so callers fall back.
  */
 export function normalizePlans(response) {
@@ -66,10 +78,11 @@ export function normalizePlans(response) {
 		throw new Error("The licence server sent no plans");
 	}
 
+	const appFeatures = new Set(APP_FEATURE_KEYS);
 	const known = new Map(CATEGORIES.map((category, index) => [category.id, index]));
 	const byCategory = new Map();
 	for (const feature of catalogue) {
-		if (!feature || typeof feature.key !== "string") continue;
+		if (!feature || typeof feature.key !== "string" || !appFeatures.has(feature.key)) continue;
 		const category = feature.category || "other";
 		if (!byCategory.has(category)) byCategory.set(category, []);
 		byCategory.get(category).push({
@@ -94,12 +107,12 @@ export function normalizePlans(response) {
  * The built-in table, for a PC that has never reached the licence server
  */
 export function builtinComparison() {
-	const plans = getAllTiersSync().map((tier) => ({
-		id: tier.id,
-		code: tier.id.toUpperCase(),
-		name: tier.name,
-		description: tier.description,
-		limits: { ...tier.limits },
+	const plans = Object.keys(TIER_DISPLAY_NAMES).map((id) => ({
+		id,
+		code: id.toUpperCase(),
+		name: TIER_DISPLAY_NAMES[id],
+		description: TIER_DESCRIPTIONS[id],
+		limits: { ...TIER_LIMITS[id] },
 	}));
 	const groups = BUILTIN_FEATURE_GROUPS.map((group) => ({
 		id: group.id,
@@ -162,4 +175,51 @@ export async function getPlanComparison() {
 		log.warn("Could not load the plans from the licence server:", error?.message);
 		return getPlanComparisonSync();
 	}
+}
+
+/**
+ * A plan from the licence server's last answer (any code, e.g. GOLD_TIER),
+ * or null if this PC never reached the server or the plan isn't on offer
+ */
+export function getCachedPlan(code) {
+	const cached = readCache();
+	if (!code || !cached?.response) return null;
+	try {
+		const id = String(code).toLowerCase();
+		return normalizePlans(cached.response).plans.find((plan) => plan.id === id) || null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * A plan's name for display: the admin platform's name when known, else the
+ * built-in name, else the code itself ("gold_tier" -> "Gold Tier")
+ */
+export function planDisplayName(code) {
+	if (!code) return "";
+	const id = String(code).toLowerCase();
+	return getCachedPlan(id)?.name || TIER_DISPLAY_NAMES[id] || titleCase(id);
+}
+
+/**
+ * The free plan, which a PC without a licence uses: the admin platform's
+ * BASIC plan as of the licence server's last answer, with this app's
+ * features. null if this PC never reached the server (or BASIC isn't on
+ * offer), in which case the built-in Basic plan applies.
+ */
+export function getFreePlan() {
+	const plan = getCachedPlan(FREE_PLAN_CODE);
+	if (!plan) return null;
+	return {
+		id: plan.id,
+		code: plan.code,
+		name: plan.name,
+		features: toAppFeatures(plan.features),
+		limits: {
+			users: plan.limits.users ?? TIER_LIMITS.basic.users,
+			branches: plan.limits.branches ?? TIER_LIMITS.basic.branches,
+			products: plan.limits.products ?? TIER_LIMITS.basic.products,
+		},
+	};
 }

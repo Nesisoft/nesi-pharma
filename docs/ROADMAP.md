@@ -156,8 +156,15 @@ supplier returns with credit notes, reorder-to-PO.
   user agent, offline grace period, renewals and expiry reminders.
 - Re-check the licence now and then (`POST /api/public/license/verify` exists, but
   `verifyLicenseWithServer` in `src/services/license.js` has no callers). Until then a
-  plan change in the admin platform reaches a pharmacy only when it activates again;
-  the plan comparison in Settings > License already follows the admin platform.
+  plan change in the admin platform reaches a licensed pharmacy only when it activates
+  again. PCs without a licence already follow the BASIC plan at each sign-in, and the
+  plan comparison in Settings > License follows the admin platform. The re-check should
+  also fill `licenses.plan_code` (it gets `tierCode`): a custom-plan licence activated
+  before migration 022 has only the legacy tier `basic`, so it shows as the BASIC plan.
+- Settings > Features lets a pharmacy admin switch on features its plan doesn't include:
+  of its six switches only Advanced Reports and Audit Log can be locked, and only while
+  the organization's tier is `basic`. Limit the switches to the features the licence (or
+  the free plan) includes. The backend checks only `backupRestore`.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
 - Business features: Paystack / mobile-money subscription billing, install heartbeat and

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
 import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
@@ -14,10 +14,10 @@ import {
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
-import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig } from '@/config/features';
+import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
 import BackupSettings from '@/components/backup/BackupSettings';
 import PlanComparison from '@/components/license/PlanComparison';
-import { getPlanComparison, getPlanComparisonSync } from '@/services/plans';
+import { usePlanComparison } from '@/hooks/usePlanComparison';
 import {
   getCurrentLicense,
   activateLicense,
@@ -25,6 +25,7 @@ import {
   getLicenseHistory,
   verifyLicenseKey,
   checkServerConnection,
+  applyFreePlanIfUnlicensed,
 } from '@/services/license';
 import {
   getNotificationSettings,
@@ -33,9 +34,20 @@ import {
 } from '@/services/notifications';
 import toast from 'react-hot-toast';
 
+// The settings the System tab edits, with their defaults
+const SYSTEM_TAB_DEFAULTS = {
+  currency: 'GHS',
+  tax_rate: '0.00',
+  low_stock_threshold: '10',
+  expiry_alert_days: '90',
+  receipt_header: '',
+  receipt_footer: '',
+  require_cash_session: false,
+};
+
 export const Settings = () => {
   const { user, organizationId, hasPermission } = useAuth();
-  const { hasCashReconciliation, hasNotifications } = useFeatures();
+  const { hasCashReconciliation, hasNotifications, refreshFeatures } = useFeatures();
   const canManageBackups = hasPermission('settings.manage_backups');
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
   const location = useLocation();
@@ -57,19 +69,15 @@ export const Settings = () => {
   });
 
   // System Settings
-  const [systemSettings, setSystemSettings] = useState({
-    currency: 'GHS',
-    tax_rate: '0.00',
-    low_stock_threshold: '10',
-    expiry_alert_days: '90',
-    receipt_header: '',
-    receipt_footer: '',
-    require_cash_session: false,
-  });
+  const [systemSettings, setSystemSettings] = useState(SYSTEM_TAB_DEFAULTS);
 
   // Feature Settings
   const [features, setFeatures] = useState({});
   const [currentTier, setCurrentTier] = useState('basic');
+  // Switches changed on the Features tab and not saved yet. Only these are
+  // saved, over the latest saved features: the free plan may have changed
+  // others since the page loaded (src/services/license.js)
+  const changedSwitches = useRef({});
 
   // License Settings
   const [licenseInfo, setLicenseInfo] = useState(null);
@@ -82,8 +90,11 @@ export const Settings = () => {
   const [serverConnected, setServerConnected] = useState(null);
   // Plans on offer: from the licence server (the admin platform), else the
   // last answer, else the built-in table (src/services/plans.js)
-  const [planComparison, setPlanComparison] = useState(() => getPlanComparisonSync());
-  const [loadingPlans, setLoadingPlans] = useState(false);
+  const {
+    comparison: planComparison,
+    refreshing: loadingPlans,
+    refresh: refreshPlanComparison,
+  } = usePlanComparison();
 
   // Notification Settings
   const [notificationSettings, setNotificationSettings] = useState({
@@ -139,12 +150,12 @@ export const Settings = () => {
         setCurrentTier(org.subscription_tier || 'basic');
       }
 
-      // Load system settings from API
+      // Load system settings from API (only the ones the System tab edits)
       const settingsResponse = await api.get('/system-settings');
       if (settingsResponse.success && settingsResponse.data) {
         const settingsObj = {};
         settingsResponse.data.forEach(s => {
-          settingsObj[s.setting_key] = s.setting_value;
+          if (s.setting_key in SYSTEM_TAB_DEFAULTS) settingsObj[s.setting_key] = s.setting_value;
         });
         setSystemSettings(prev => ({ ...prev, ...settingsObj }));
       }
@@ -167,7 +178,9 @@ export const Settings = () => {
   };
 
   const handleFeatureToggle = (featureKey) => {
-    setFeatures({ ...features, [featureKey]: !features[featureKey] });
+    const value = !features[featureKey];
+    changedSwitches.current = { ...changedSwitches.current, [featureKey]: value };
+    setFeatures({ ...features, [featureKey]: value });
   };
 
   const savePharmacySettings = async () => {
@@ -186,8 +199,11 @@ export const Settings = () => {
   const saveSystemSettings = async () => {
     setLoading(true);
     try {
-      // Save all settings via API
-      for (const [key, value] of Object.entries(systemSettings)) {
+      // Save this tab's settings only: writing back other settings (such as
+      // feature_config) from the copy loaded with the page would undo changes
+      // made since
+      for (const key of Object.keys(SYSTEM_TAB_DEFAULTS)) {
+        const value = systemSettings[key];
         await api.post('/system-settings', {
           setting_key: key,
           setting_value: typeof value === 'boolean' ? String(value) : value,
@@ -206,7 +222,13 @@ export const Settings = () => {
   const saveFeatureSettings = async () => {
     setLoading(true);
     try {
-      await updateFeatureConfig(organizationId, features);
+      // The switches changed here, over the latest saved features
+      const changed = changedSwitches.current;
+      const latest = (await readSavedFeatureConfig()) || features;
+      if (!(await updateFeatureConfig({ ...latest, ...changed }))) {
+        throw new Error('The feature settings were not saved');
+      }
+      changedSwitches.current = {};
       toast.success('Feature settings saved successfully. Please refresh the page.');
     } catch (error) {
       console.error('Error saving feature settings:', error);
@@ -299,18 +321,27 @@ export const Settings = () => {
 
   // Plans on offer (Settings > License)
   const refreshPlans = async () => {
-    setLoadingPlans(true);
-    try {
-      setPlanComparison(await getPlanComparison());
-    } finally {
-      setLoadingPlans(false);
+    const latest = await refreshPlanComparison();
+    if (latest?.source !== 'server') return;
+    // The admin platform's latest plans: a PC without a licence follows its
+    // free plan, and the licence card shows that plan's limits
+    if (await applyFreePlanIfUnlicensed({ refresh: false })) {
+      refreshFeatures();
+      // The Features tab shows the new features, keeping unsaved switches
+      const latest = await getFeatureConfig(organizationId);
+      setFeatures({ ...latest, ...changedSwitches.current });
     }
+    loadLicenseInfo();
   };
 
+  // Each time the License tab opens (the loaders are new functions on every
+  // render, so listing them would reload on every render)
   useEffect(() => {
     if (activeTab === 'license') {
+      loadLicenseInfo();
       refreshPlans();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
   // License Functions
@@ -951,7 +982,7 @@ export const Settings = () => {
 
               <PlanComparison
                 comparison={planComparison}
-                currentTier={licenseInfo?.tier}
+                license={licenseInfo}
                 onRefresh={refreshPlans}
                 refreshing={loadingPlans}
               />

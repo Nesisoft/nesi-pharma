@@ -17,7 +17,10 @@ function limitText(value, one, many) {
   return `${value.toLocaleString()} ${value === 1 ? one : many}`;
 }
 
-function sourceNotice(comparison) {
+function sourceNotice(comparison, refreshing) {
+  if (comparison.source === 'server') return null;
+  // Not known yet whether the server can be reached
+  if (refreshing) return 'Checking the licence server for the latest plans…';
   if (comparison.source === 'cache') {
     const when = comparison.fetchedAt ? new Date(comparison.fetchedAt).toLocaleDateString() : 'earlier';
     return `The licence server couldn't be reached, so these are the plans as of ${when}.`;
@@ -31,25 +34,36 @@ function sourceNotice(comparison) {
 /**
  * Settings > License: the plans on offer and what each includes. The data
  * comes from src/services/plans.js (the admin platform's plans).
+ * license: this PC's licence, as getCurrentLicense() gives it. Its plan is
+ * planCode: custom plans (e.g. GOLD_TIER) have the legacy tier basic.
  */
-export function PlanComparison({ comparison, currentTier, onRefresh, refreshing = false }) {
+export function PlanComparison({ comparison, license, onRefresh, refreshing = false }) {
   const [expanded, setExpanded] = useState({});
   const { plans, groups } = comparison;
-  const current = String(currentTier || '').toLowerCase();
-  const notice = sourceNotice(comparison);
+  const current = String(license?.planCode || license?.tier || '').toLowerCase();
+  const notice = sourceNotice(comparison, refreshing);
   const firstPlan = plans[0];
 
   return (
     <>
-      {notice && (
+      {notice && refreshing && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-3 text-sm text-slate-600 dark:text-slate-300"
+        >
+          <RefreshCw className="w-4 h-4 flex-shrink-0 animate-spin" />
+          {notice}
+        </div>
+      )}
+      {notice && !refreshing && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
           <span className="flex items-center gap-2">
             <Info className="w-4 h-4 flex-shrink-0" />
             {notice}
           </span>
           {onRefresh && (
-            <Button variant="secondary" size="sm" icon={RefreshCw} onClick={onRefresh} disabled={refreshing}>
-              {refreshing ? 'Checking…' : 'Try again'}
+            <Button variant="secondary" size="sm" icon={RefreshCw} onClick={onRefresh}>
+              Try again
             </Button>
           )}
         </div>

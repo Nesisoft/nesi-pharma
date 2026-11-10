@@ -1,11 +1,44 @@
 /**
+ * The built-in plans, for a PC that has never reached the licence server.
+ * The real plans (their names, limits and features) are set in the admin
+ * platform and come from GET /api/public/license/plans (src/services/plans.js).
+ * The built-in features per plan are TIER_FEATURES in src/config/features.js.
+ */
+
+export const TIER_DISPLAY_NAMES = {
+  basic: 'Basic',
+  standard: 'Standard',
+  professional: 'Professional',
+  enterprise: 'Enterprise',
+};
+
+export const TIER_DESCRIPTIONS = {
+  basic: 'Essential features for small pharmacies',
+  standard: 'Advanced features for growing businesses',
+  professional: 'Full-featured solution for established pharmacies',
+  enterprise: 'Custom solutions for pharmacy chains',
+};
+
+export const TIER_PRICES = {
+  basic: 0,
+  standard: 49.99,
+  professional: 99.99,
+  enterprise: 'Contact Sales',
+};
+
+// -1 means unlimited
+export const TIER_LIMITS = {
+  basic: { users: 1, branches: 1, products: 50 },
+  standard: { users: 3, branches: 1, products: 5000 },
+  professional: { users: 10, branches: 3, products: -1 },
+  enterprise: { users: -1, branches: -1, products: -1 },
+};
+
+/**
  * The built-in plan comparison: only shown when this PC has never reached the
- * licence server (Settings > License). The real plans, and which features
- * each includes, are set in the admin platform and come from
- * GET /api/public/license/plans (src/services/plans.js). These rows may not
- * match the plans on offer, so the page says so when it shows them.
- * Each row lists the built-in plans (basic, standard, professional,
- * enterprise) that include it.
+ * licence server (Settings > License). These rows may not match the plans on
+ * offer, so the page says so when it shows them. Each row lists the built-in
+ * plans (basic, standard, professional, enterprise) that include it.
  */
 export const BUILTIN_FEATURE_GROUPS = [
   {

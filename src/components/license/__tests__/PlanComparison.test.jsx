@@ -13,8 +13,12 @@ vi.hoisted(() => {
   });
 });
 
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock('@/api/client', () => ({ default: api, api }));
+
 import { PlanComparison } from '../PlanComparison';
 import { normalizePlans } from '@/services/plans';
+import { getCurrentLicense } from '@/services/license';
 
 const comparison = {
   ...normalizePlans({
@@ -31,7 +35,7 @@ const comparison = {
 
 describe('PlanComparison', () => {
   it('shows one column per plan from the admin platform, with ticks per plan', () => {
-    render(<PlanComparison comparison={comparison} currentTier="GOLD_TIER" />);
+    render(<PlanComparison comparison={comparison} license={{ tier: 'basic', planCode: 'gold_tier' }} />);
 
     // Plan cards, with limits and the current plan marked
     expect(screen.getByTestId('plan-gold_tier')).toHaveTextContent('Current Plan');
@@ -67,5 +71,32 @@ describe('PlanComparison', () => {
 
     rerender(<PlanComparison comparison={comparison} />);
     expect(screen.queryByText(/couldn't be reached/)).not.toBeInTheDocument();
+  });
+
+  it('does not say the server can\'t be reached while it is still being checked', () => {
+    render(<PlanComparison comparison={{ ...comparison, source: 'cache' }} onRefresh={vi.fn()} refreshing />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Checking the licence server for the latest plans');
+    expect(screen.queryByText(/couldn't be reached/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+  });
+
+  it('marks the current plan from the licence as getCurrentLicense gives it (what Settings passes)', async () => {
+    // A custom-plan licence: its legacy tier is basic, its plan GOLD_TIER
+    api.get.mockResolvedValue({
+      success: true,
+      data: { id: 'l1', tier: 'basic', plan_code: 'gold_tier', status: 'active', features: {}, limits: {} },
+    });
+
+    render(<PlanComparison comparison={comparison} license={await getCurrentLicense()} />);
+
+    expect(screen.getByTestId('plan-gold_tier')).toHaveTextContent('Current Plan');
+    expect(screen.getByTestId('plan-basic')).not.toHaveTextContent('Current Plan');
+  });
+
+  it('marks a licence stored before plan codes by its tier', () => {
+    render(<PlanComparison comparison={comparison} license={{ tier: 'enterprise' }} />);
+
+    expect(screen.getByTestId('plan-enterprise')).toHaveTextContent('Current Plan');
   });
 });
