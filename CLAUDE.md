@@ -18,6 +18,8 @@ cd backend && npm run dev                # backend alone (node --watch), 127.0.0
 
 CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs the backend tests, the Vitest
 suite and `npm run build` on every pull request and push to `main`. Lint is not in CI yet.
+CI doesn't run on Windows, so run `cd backend && npm test` on a Windows PC before merging
+changes to backups/restore (they rely on Windows file locking).
 
 ## Architecture
 
@@ -119,6 +121,32 @@ suite and `npm run build` on every pull request and push to `main`. Lint is not 
   sale.
 - Money is still stored as floats (REAL): round amounts the server computes with
   `roundMoney()` and read request numbers with `parseNumber()` (`backend/src/utils/helpers.js`).
+- Backups (`backend/src/services/backups.js`, routes `/api/v1/backups`, first-run restore
+  under `/api/v1/setup/restore`): complete `.db` copies made with better-sqlite3
+  `backup()` on the app's own connection, checked (quick_check + row counts) and rotated.
+  Per-PC files under the data folder, outside pharmacy.db so a restore never rewrites
+  them: `backups/`, `safety-copies/`, `restore-staging/`, `backup-settings.json`,
+  `backup-status.json`, and `restore-pending.json` while a restore runs.
+  - A snapshot holds the single pooled connection (`db.client.acquireConnection()`); never
+    run `db(...)` while holding it (it waits for itself).
+  - Never run a whole-file better-sqlite3 read (integrity_check, counts of a big file) on
+    the API thread: it freezes the till. Use `readDatabaseFile()` (worker thread,
+    `backupWorker.js`).
+  - Restore copies a staged copy INTO the live file with the same API: one SQLite
+    transaction, so a crash leaves the old data (`backend/test/crashSafety.test.js` kills a
+    real restore to prove it). Any failure after the copy committed puts the pre-restore
+    safety copy back. Never rename or replace pharmacy.db while the backend runs (Windows
+    locks open files). `maintenanceGate` turns other requests away with 503 meanwhile.
+  - `initializeDatabase()` frees a stale knex migration lock, finishes or undoes a restore
+    cut off by a crash (restore-pending.json), and takes a safety copy before migrations
+    change an existing database (skipped if the previous start was killed while copying,
+    so a slow PC can't be locked out by Electron's 60 s ready timeout).
+  - Paid tier only: the backend reads `system_settings.feature_config.backupRestore`, the
+    same flag as the UI; restoring a file in `safety-copies/` (the undo) is exempt. The
+    pre-update safety copy runs on every tier.
+  - Tests needing a real file: `startTestServer({ dbFile, dataDir })` (the knex test profile
+    uses `TEST_DB_PATH`); see `backend/test/backupFixtures.js`. `database.js` refuses to
+    load under `node --test` unless NODE_ENV is "test", so import `test/harness.js` first.
 - `src/main.jsx` still initialises the legacy Dexie/IndexedDB database
   (`src/services/database/db.js`); the backend is the real data store.
 - `/api/v1/sync/*` is admin-only raw table access kept for the one-off IndexedDB

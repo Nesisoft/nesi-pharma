@@ -8,13 +8,28 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
-import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, ApiError, handleRouteError } from '../utils/helpers.js';
 import { isSystemInitialized, clearSetupCache } from '../middleware/setupGuard.js';
+import { inspectBackup, restoreBackup, withJobLock } from '../services/backups.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('setup');
 
 const router = express.Router();
+
+/**
+ * Throw unless the PC is still not set up. Always reads the database: the
+ * cached status could be up to 5 seconds old.
+ */
+async function assertNotInitialized() {
+  if (await isSystemInitialized({ fresh: true })) {
+    throw new ApiError(
+      403,
+      'ALREADY_INITIALIZED',
+      'This PC is already set up. To restore a backup, sign in and open Settings > Backup & Restore.'
+    );
+  }
+}
 
 /**
  * GET /api/v1/setup/status
@@ -42,8 +57,27 @@ router.get('/status', async (req, res, next) => {
  */
 router.post('/initialize', async (req, res, next) => {
   try {
-    // Check if system is already initialized
-    const initialized = await isSystemInitialized();
+    // One at a time, and never alongside a first-run restore
+    await withJobLock('setup', () => initializeSystem(req, res));
+  } catch (error) {
+    // Check for unique constraint violations
+    if (error.code === 'SQLITE_CONSTRAINT' || error.message?.includes('UNIQUE')) {
+      return res.status(400).json(errorResponse(
+        'DUPLICATE_ERROR',
+        'A user with that username already exists'
+      ));
+    }
+    if (error instanceof ApiError) {
+      return handleRouteError(error, res, next);
+    }
+
+    log.error({ err: error }, 'Setup error');
+    next(error);
+  }
+});
+
+async function initializeSystem(req, res) {
+    const initialized = await isSystemInitialized({ fresh: true });
 
     if (initialized) {
       return res.status(403).json(errorResponse(
@@ -208,18 +242,42 @@ router.post('/initialize', async (req, res, next) => {
       message: 'System initialized successfully',
       ...result
     }));
+}
 
+/**
+ * POST /api/v1/setup/restore/inspect { path }
+ * First run on a new PC: describe a backup before restoring it
+ */
+router.post('/restore/inspect', async (req, res, next) => {
+  try {
+    await assertNotInitialized();
+    res.json(successResponse(await inspectBackup(req.body?.path)));
   } catch (error) {
-    // Check for unique constraint violations
-    if (error.code === 'SQLITE_CONSTRAINT' || error.message?.includes('UNIQUE')) {
-      return res.status(400).json(errorResponse(
-        'DUPLICATE_ERROR',
-        'A user with that username already exists'
-      ));
-    }
+    handleRouteError(error, res, next);
+  }
+});
 
-    log.error({ err: error }, 'Setup error');
-    next(error);
+/**
+ * POST /api/v1/setup/restore { path, username, password }
+ * First run on a new PC: restore a backup instead of setting up a new
+ * pharmacy. The person restoring signs in with an administrator account
+ * from the backup first (so nobody restores data they then can't open).
+ * Only allowed while the PC has no users, so it can never overwrite a
+ * pharmacy's data.
+ */
+router.post('/restore', async (req, res, next) => {
+  try {
+    const { path: filePath, username, password } = req.body || {};
+    const result = await restoreBackup(filePath, {
+      beforeRestore: assertNotInitialized,
+      setupLogin: { username, password },
+      ownRequests: 1,
+    });
+    clearSetupCache();
+    log.info({ file: result.restored.file.path }, 'First-run restore finished');
+    res.json(successResponse(result));
+  } catch (error) {
+    handleRouteError(error, res, next);
   }
 });
 

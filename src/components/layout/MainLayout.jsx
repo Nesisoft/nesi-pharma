@@ -3,6 +3,7 @@ import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { ProfileModal } from '../ProfileModal';
 import { NotificationBanner } from '../NotificationBanner';
+import { BackupHealthBanner } from '../backup/BackupHealthBanner';
 import { ForcedPasswordChangeModal } from '../ForcedPasswordChange';
 import { SectionErrorBoundary } from '../SectionErrorBoundary';
 import { useIdleTimer } from '@/hooks/useIdleTimer';
@@ -46,6 +47,9 @@ export const MainLayout = ({ children }) => {
       <div className={`flex-1 transition-all duration-300 ${sidebarOpen ? 'ml-64' : 'ml-20'}`}>
         {/* Notification Permission Banner - Only for Standard+ tier */}
         {hasNotifications && <NotificationBanner />}
+
+        {/* Backups have stopped working (only for people who manage backups) */}
+        <BackupHealthBanner />
 
         <Header
           onMenuToggle={() => setSidebarOpen(!sidebarOpen)}

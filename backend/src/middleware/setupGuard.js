@@ -17,12 +17,13 @@ const CACHE_TTL = 5000; // 5 seconds
 
 /**
  * Check if system is initialized (has at least one user)
+ * fresh: skip the cache (before acting on the answer, e.g. first-run setup)
  */
-export async function isSystemInitialized() {
+export async function isSystemInitialized({ fresh = false } = {}) {
   const now = Date.now();
 
   // Return cached value if still valid
-  if (cachedStatus !== null && cacheTimestamp && (now - cacheTimestamp) < CACHE_TTL) {
+  if (!fresh && cachedStatus !== null && cacheTimestamp && (now - cacheTimestamp) < CACHE_TTL) {
     return cachedStatus;
   }
 
