@@ -380,6 +380,20 @@ export const getLicenseTiers = async () => {
 };
 
 /**
+ * The plans on offer, each with its limits and features, and the feature
+ * catalogue: { plans, features } (admin platform: GET /api/public/license/plans)
+ */
+export const getLicensePlans = async () => {
+	const response = await apiRequest("/api/public/license/plans", {
+		method: "GET",
+	});
+	return {
+		plans: Array.isArray(response?.plans) ? response.plans : [],
+		features: Array.isArray(response?.features) ? response.features : [],
+	};
+};
+
+/**
  * Check if license server is reachable
  */
 export const checkServerConnection = async () => {
@@ -405,5 +419,6 @@ export default {
 	activateLicense,
 	deactivateLicense,
 	getLicenseTiers,
+	getLicensePlans,
 	checkServerConnection,
 };

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
-import { Save, Building, User, Shield, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, X, History, Lock, ChevronDown, ChevronRight, Package, Users, FileText, Barcode, ClipboardList, ShoppingCart, DollarSign, TrendingUp, PieChart, BarChart3, Calendar, Truck, Receipt, Layers, Printer } from 'lucide-react';
+import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { isElectron } from '@/hooks/useElectron';
 import {
@@ -14,16 +14,18 @@ import {
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
-import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig } from '@/config/features';
+import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
 import BackupSettings from '@/components/backup/BackupSettings';
+import PlanComparison from '@/components/license/PlanComparison';
+import { usePlanComparison } from '@/hooks/usePlanComparison';
 import {
   getCurrentLicense,
   activateLicense,
   deactivateLicense,
-  getAllTiersSync,
   getLicenseHistory,
   verifyLicenseKey,
   checkServerConnection,
+  applyFreePlanIfUnlicensed,
 } from '@/services/license';
 import {
   getNotificationSettings,
@@ -32,9 +34,20 @@ import {
 } from '@/services/notifications';
 import toast from 'react-hot-toast';
 
+// The settings the System tab edits, with their defaults
+const SYSTEM_TAB_DEFAULTS = {
+  currency: 'GHS',
+  tax_rate: '0.00',
+  low_stock_threshold: '10',
+  expiry_alert_days: '90',
+  receipt_header: '',
+  receipt_footer: '',
+  require_cash_session: false,
+};
+
 export const Settings = () => {
   const { user, organizationId, hasPermission } = useAuth();
-  const { hasCashReconciliation, hasNotifications } = useFeatures();
+  const { hasCashReconciliation, hasNotifications, refreshFeatures } = useFeatures();
   const canManageBackups = hasPermission('settings.manage_backups');
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
   const location = useLocation();
@@ -56,19 +69,15 @@ export const Settings = () => {
   });
 
   // System Settings
-  const [systemSettings, setSystemSettings] = useState({
-    currency: 'GHS',
-    tax_rate: '0.00',
-    low_stock_threshold: '10',
-    expiry_alert_days: '90',
-    receipt_header: '',
-    receipt_footer: '',
-    require_cash_session: false,
-  });
+  const [systemSettings, setSystemSettings] = useState(SYSTEM_TAB_DEFAULTS);
 
   // Feature Settings
   const [features, setFeatures] = useState({});
   const [currentTier, setCurrentTier] = useState('basic');
+  // Switches changed on the Features tab and not saved yet. Only these are
+  // saved, over the latest saved features: the free plan may have changed
+  // others since the page loaded (src/services/license.js)
+  const changedSwitches = useRef({});
 
   // License Settings
   const [licenseInfo, setLicenseInfo] = useState(null);
@@ -79,7 +88,13 @@ export const Settings = () => {
   const [licenseVerification, setLicenseVerification] = useState(null);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
   const [serverConnected, setServerConnected] = useState(null);
-  const allTiers = getAllTiersSync();
+  // Plans on offer: from the licence server (the admin platform), else the
+  // last answer, else the built-in table (src/services/plans.js)
+  const {
+    comparison: planComparison,
+    refreshing: loadingPlans,
+    refresh: refreshPlanComparison,
+  } = usePlanComparison();
 
   // Notification Settings
   const [notificationSettings, setNotificationSettings] = useState({
@@ -135,12 +150,12 @@ export const Settings = () => {
         setCurrentTier(org.subscription_tier || 'basic');
       }
 
-      // Load system settings from API
+      // Load system settings from API (only the ones the System tab edits)
       const settingsResponse = await api.get('/system-settings');
       if (settingsResponse.success && settingsResponse.data) {
         const settingsObj = {};
         settingsResponse.data.forEach(s => {
-          settingsObj[s.setting_key] = s.setting_value;
+          if (s.setting_key in SYSTEM_TAB_DEFAULTS) settingsObj[s.setting_key] = s.setting_value;
         });
         setSystemSettings(prev => ({ ...prev, ...settingsObj }));
       }
@@ -163,7 +178,9 @@ export const Settings = () => {
   };
 
   const handleFeatureToggle = (featureKey) => {
-    setFeatures({ ...features, [featureKey]: !features[featureKey] });
+    const value = !features[featureKey];
+    changedSwitches.current = { ...changedSwitches.current, [featureKey]: value };
+    setFeatures({ ...features, [featureKey]: value });
   };
 
   const savePharmacySettings = async () => {
@@ -182,8 +199,11 @@ export const Settings = () => {
   const saveSystemSettings = async () => {
     setLoading(true);
     try {
-      // Save all settings via API
-      for (const [key, value] of Object.entries(systemSettings)) {
+      // Save this tab's settings only: writing back other settings (such as
+      // feature_config) from the copy loaded with the page would undo changes
+      // made since
+      for (const key of Object.keys(SYSTEM_TAB_DEFAULTS)) {
+        const value = systemSettings[key];
         await api.post('/system-settings', {
           setting_key: key,
           setting_value: typeof value === 'boolean' ? String(value) : value,
@@ -202,7 +222,13 @@ export const Settings = () => {
   const saveFeatureSettings = async () => {
     setLoading(true);
     try {
-      await updateFeatureConfig(organizationId, features);
+      // The switches changed here, over the latest saved features
+      const changed = changedSwitches.current;
+      const latest = (await readSavedFeatureConfig()) || features;
+      if (!(await updateFeatureConfig({ ...latest, ...changed }))) {
+        throw new Error('The feature settings were not saved');
+      }
+      changedSwitches.current = {};
       toast.success('Feature settings saved successfully. Please refresh the page.');
     } catch (error) {
       console.error('Error saving feature settings:', error);
@@ -292,6 +318,31 @@ export const Settings = () => {
     // Reset status after 3 seconds
     setTimeout(() => setPrinterTestStatus(null), 3000);
   };
+
+  // Plans on offer (Settings > License)
+  const refreshPlans = async () => {
+    const latest = await refreshPlanComparison();
+    if (latest?.source !== 'server') return;
+    // The admin platform's latest plans: a PC without a licence follows its
+    // free plan, and the licence card shows that plan's limits
+    if (await applyFreePlanIfUnlicensed({ refresh: false })) {
+      refreshFeatures();
+      // The Features tab shows the new features, keeping unsaved switches
+      const latest = await getFeatureConfig(organizationId);
+      setFeatures({ ...latest, ...changedSwitches.current });
+    }
+    loadLicenseInfo();
+  };
+
+  // Each time the License tab opens (the loaders are new functions on every
+  // render, so listing them would reload on every render)
+  useEffect(() => {
+    if (activeTab === 'license') {
+      loadLicenseInfo();
+      refreshPlans();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
 
   // License Functions
   const loadLicenseInfo = async () => {
@@ -403,13 +454,6 @@ export const Settings = () => {
     }
   };
 
-  // Expandable feature groups state
-  const [expandedGroups, setExpandedGroups] = useState({});
-
-  const toggleGroup = (groupId) => {
-    setExpandedGroups(prev => ({ ...prev, [groupId]: !prev[groupId] }));
-  };
-
   const tabs = [
     { id: 'pharmacy', label: 'Pharmacy Info', icon: Building },
     { id: 'system', label: 'System', icon: Database },
@@ -420,124 +464,6 @@ export const Settings = () => {
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
     // Only show printer tab in desktop app
     ...(isDesktopApp ? [{ id: 'printer', label: 'Receipt Printer', icon: Printer }] : []),
-  ];
-
-  // Comprehensive feature groups for feature comparison
-  const featureGroups = [
-    {
-      id: 'core',
-      name: 'Core Features',
-      icon: Package,
-      description: 'Essential pharmacy management features',
-      features: [
-        { name: 'Product Management', description: 'Add, edit, and manage products', basic: true, standard: true, professional: true, enterprise: true },
-        { name: 'Inventory Tracking', description: 'Track stock levels and movements', basic: true, standard: true, professional: true, enterprise: true },
-        { name: 'Point of Sale (POS)', description: 'Process sales transactions', basic: true, standard: true, professional: true, enterprise: true },
-        { name: 'Basic Reports', description: 'View sales and inventory summaries', basic: true, standard: true, professional: true, enterprise: true },
-        { name: 'User Management', description: 'Create and manage user accounts', basic: true, standard: true, professional: true, enterprise: true },
-        { name: 'Stock Adjustments', description: 'Adjust inventory quantities manually', basic: true, standard: true, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'sales',
-      name: 'Sales & POS',
-      icon: ShoppingCart,
-      description: 'Enhanced sales and checkout features',
-      features: [
-        { name: 'Sales Refunds', description: 'Process refunds on sales transactions', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Cart Holding', description: 'Hold and retrieve carts during checkout', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Barcode Scanning', description: 'Scan barcodes for quick product lookup', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Cash Reconciliation', description: 'Track cash drawer and reconcile sessions', basic: false, standard: true, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'customers',
-      name: 'Customer Management',
-      icon: Users,
-      description: 'Customer and prescription management',
-      features: [
-        { name: 'Customer Database', description: 'Store customer information and history', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Prescription Management', description: 'Manage prescriptions and refills', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Customer Purchase History', description: 'View customer transaction history', basic: false, standard: true, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'suppliers',
-      name: 'Supplier & Procurement',
-      icon: Truck,
-      description: 'Supplier and purchase order management',
-      features: [
-        { name: 'Supplier Management', description: 'Manage supplier information', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Purchase Orders', description: 'Create and track purchase orders', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Goods Receiving', description: 'Record and track incoming inventory', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Supplier Invoicing', description: 'Track and manage supplier invoices', basic: false, standard: true, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'inventory',
-      name: 'Inventory Management',
-      icon: Layers,
-      description: 'Advanced inventory features',
-      features: [
-        { name: 'FEFO Recommendations', description: 'First Expiry First Out suggestions', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Expiry Alerts', description: 'Automatic expiry date notifications', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Low Stock Alerts', description: 'Notifications for low inventory levels', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Inventory Reports', description: 'Detailed inventory analysis reports', basic: false, standard: true, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'analytics',
-      name: 'Analytics & Dashboard',
-      icon: BarChart3,
-      description: 'Business intelligence and insights',
-      features: [
-        { name: 'Dashboard Analytics', description: 'Sales trends, profit analysis charts', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Sales Analytics', description: 'Revenue trends, payment methods analysis', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Period Comparison', description: 'Compare performance across time periods', basic: false, standard: true, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'reports',
-      name: 'Reporting',
-      icon: FileText,
-      description: 'Comprehensive reporting capabilities',
-      features: [
-        { name: 'Basic Reports', description: 'Sales summaries and basic reports', basic: true, standard: true, professional: true, enterprise: true },
-        { name: 'Advanced Reporting', description: 'Detailed reports, trends, forecasting', basic: false, standard: false, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'notifications',
-      name: 'Notifications & Alerts',
-      icon: Bell,
-      description: 'System notifications and alerts',
-      features: [
-        { name: 'In-App Notifications', description: 'Real-time alerts and notifications', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Browser Notifications', description: 'Desktop push notifications', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Notification Settings', description: 'Customize notification preferences', basic: false, standard: true, professional: true, enterprise: true },
-      ],
-    },
-    {
-      id: 'security',
-      name: 'Security & Compliance',
-      icon: Shield,
-      description: 'Security and audit features',
-      features: [
-        { name: 'Audit Trail', description: 'Track all user actions and changes', basic: false, standard: false, professional: true, enterprise: true },
-        { name: 'Multi-User Access', description: 'Multiple user accounts with roles', basic: false, standard: true, professional: true, enterprise: true, note: 'Standard: 3 users, Professional: 10 users, Enterprise: Unlimited' },
-      ],
-    },
-    {
-      id: 'backup',
-      name: 'Backup & Recovery',
-      icon: HardDrive,
-      description: 'Data backup and restoration',
-      features: [
-        { name: 'Automatic Backups', description: 'Complete, verified backups while the app is open', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Copy to Another Drive', description: 'Each backup also copied to a USB drive, network folder or OneDrive folder', basic: false, standard: true, professional: true, enterprise: true },
-        { name: 'Restore', description: 'Restore on this PC or a new one, with a safety copy first', basic: false, standard: true, professional: true, enterprise: true },
-      ],
-    },
   ];
 
   const featureList = [
@@ -1054,211 +980,12 @@ export const Settings = () => {
                 </div>
               </Card>
 
-              {/* Available Plans */}
-              <Card title="Available Plans" subtitle="Compare features across tiers">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {allTiers.map((tier) => {
-                    const TierIcon = getTierIcon(tier.id);
-                    const isCurrentTier = licenseInfo?.tier === tier.id;
-                    return (
-                      <div
-                        key={tier.id}
-                        className={`bg-slate-50 dark:bg-slate-800 p-4 rounded-lg border-2 transition-all ${
-                          isCurrentTier
-                            ? 'border-blue-500 bg-blue-50'
-                            : 'border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center space-x-2 mb-3">
-                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${getTierColor(tier.id)}`}>
-                            <TierIcon className="w-4 h-4" />
-                          </div>
-                          <h4 className="font-semibold text-slate-900 dark:text-white">{tier.name}</h4>
-                        </div>
-                        <p className="text-sm text-slate-600 dark:text-slate-300 mb-3">{tier.description}</p>
-                        <div className="space-y-2">
-                          <div className="flex items-center text-sm">
-                            <Check className="w-4 h-4 text-green-500 mr-2" />
-                            <span>{tier.limits.users === -1 ? 'Unlimited' : tier.limits.users} users</span>
-                          </div>
-                          <div className="flex items-center text-sm">
-                            <Check className="w-4 h-4 text-green-500 mr-2" />
-                            <span>{tier.limits.branches === -1 ? 'Unlimited' : tier.limits.branches} branches</span>
-                          </div>
-                          <div className="flex items-center text-sm">
-                            <Check className="w-4 h-4 text-green-500 mr-2" />
-                            <span>{tier.limits.products === -1 ? 'Unlimited' : tier.limits.products.toLocaleString()} products</span>
-                          </div>
-                        </div>
-                        {isCurrentTier && (
-                          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700">
-                            <Badge variant="primary" size="sm">Current Plan</Badge>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </Card>
-
-              {/* Comprehensive Feature Comparison */}
-              <Card title="Feature Comparison" subtitle="See all features available in each tier">
-                <div className="space-y-2">
-                  {/* Header Row */}
-                  <div className="hidden md:grid grid-cols-12 gap-2 px-4 py-2 bg-slate-100 dark:bg-slate-700 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    <div className="col-span-4">Feature</div>
-                    <div className="col-span-2 text-center">Basic</div>
-                    <div className="col-span-2 text-center">Standard</div>
-                    <div className="col-span-2 text-center">Professional</div>
-                    <div className="col-span-2 text-center">Enterprise</div>
-                  </div>
-
-                  {featureGroups.map((group) => {
-                    const GroupIcon = group.icon;
-                    const isExpanded = expandedGroups[group.id];
-                    const availableInBasic = group.features.filter(f => f.basic).length;
-                    const totalFeatures = group.features.length;
-
-                    return (
-                      <div key={group.id} className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
-                        {/* Group Header */}
-                        <button
-                          onClick={() => toggleGroup(group.id)}
-                          className="w-full flex items-center justify-between px-4 py-3 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                        >
-                          <div className="flex items-center space-x-3">
-                            <div className="w-8 h-8 bg-blue-100 dark:bg-blue-900 rounded-lg flex items-center justify-center">
-                              <GroupIcon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                            </div>
-                            <div className="text-left">
-                              <h4 className="font-medium text-slate-900 dark:text-white">{group.name}</h4>
-                              <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {group.description}
-                                <span className="ml-2">
-                                  ({availableInBasic}/{totalFeatures} in Basic)
-                                </span>
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center space-x-3">
-                            {/* Quick availability badges */}
-                            <div className="hidden sm:flex items-center space-x-1">
-                              {availableInBasic === totalFeatures ? (
-                                <Badge variant="success" size="sm">All Included</Badge>
-                              ) : availableInBasic > 0 ? (
-                                <Badge variant="warning" size="sm">Partial</Badge>
-                              ) : (
-                                <Badge variant="secondary" size="sm">Standard+</Badge>
-                              )}
-                            </div>
-                            {isExpanded ? (
-                              <ChevronDown className="w-5 h-5 text-slate-400" />
-                            ) : (
-                              <ChevronRight className="w-5 h-5 text-slate-400" />
-                            )}
-                          </div>
-                        </button>
-
-                        {/* Feature Details */}
-                        {isExpanded && (
-                          <div className="divide-y divide-slate-100 dark:divide-slate-700">
-                            {group.features.map((feature, idx) => (
-                              <div
-                                key={idx}
-                                className="grid grid-cols-1 md:grid-cols-12 gap-2 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                              >
-                                {/* Feature Name & Description */}
-                                <div className="md:col-span-4">
-                                  <p className="font-medium text-slate-900 dark:text-white text-sm">{feature.name}</p>
-                                  <p className="text-xs text-slate-500 dark:text-slate-400">{feature.description}</p>
-                                  {feature.note && (
-                                    <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">{feature.note}</p>
-                                  )}
-                                </div>
-
-                                {/* Tier Availability - Desktop */}
-                                <div className="hidden md:contents">
-                                  <div className="col-span-2 flex items-center justify-center">
-                                    {feature.basic ? (
-                                      <Check className="w-5 h-5 text-green-500" />
-                                    ) : (
-                                      <X className="w-5 h-5 text-slate-300 dark:text-slate-600" />
-                                    )}
-                                  </div>
-                                  <div className="col-span-2 flex items-center justify-center">
-                                    {feature.standard ? (
-                                      <Check className="w-5 h-5 text-green-500" />
-                                    ) : (
-                                      <X className="w-5 h-5 text-slate-300 dark:text-slate-600" />
-                                    )}
-                                  </div>
-                                  <div className="col-span-2 flex items-center justify-center">
-                                    {feature.professional ? (
-                                      <Check className="w-5 h-5 text-green-500" />
-                                    ) : (
-                                      <X className="w-5 h-5 text-slate-300 dark:text-slate-600" />
-                                    )}
-                                  </div>
-                                  <div className="col-span-2 flex items-center justify-center">
-                                    {feature.enterprise ? (
-                                      <Check className="w-5 h-5 text-green-500" />
-                                    ) : (
-                                      <X className="w-5 h-5 text-slate-300 dark:text-slate-600" />
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Tier Availability - Mobile */}
-                                <div className="md:hidden flex items-center space-x-4 mt-2">
-                                  <div className="flex items-center space-x-1">
-                                    <span className="text-xs text-slate-500">Basic:</span>
-                                    {feature.basic ? (
-                                      <Check className="w-4 h-4 text-green-500" />
-                                    ) : (
-                                      <X className="w-4 h-4 text-slate-300" />
-                                    )}
-                                  </div>
-                                  <div className="flex items-center space-x-1">
-                                    <span className="text-xs text-slate-500">Std:</span>
-                                    {feature.standard ? (
-                                      <Check className="w-4 h-4 text-green-500" />
-                                    ) : (
-                                      <X className="w-4 h-4 text-slate-300" />
-                                    )}
-                                  </div>
-                                  <div className="flex items-center space-x-1">
-                                    <span className="text-xs text-slate-500">Pro:</span>
-                                    {feature.professional ? (
-                                      <Check className="w-4 h-4 text-green-500" />
-                                    ) : (
-                                      <X className="w-4 h-4 text-slate-300" />
-                                    )}
-                                  </div>
-                                  <div className="flex items-center space-x-1">
-                                    <span className="text-xs text-slate-500">Ent:</span>
-                                    {feature.enterprise ? (
-                                      <Check className="w-4 h-4 text-green-500" />
-                                    ) : (
-                                      <X className="w-4 h-4 text-slate-300" />
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700">
-                  <Alert
-                    type="info"
-                    message="Click on each category to expand and see all available features. Green checkmarks indicate the feature is available in that tier."
-                  />
-                </div>
-              </Card>
+              <PlanComparison
+                comparison={planComparison}
+                license={licenseInfo}
+                onRefresh={refreshPlans}
+                refreshing={loadingPlans}
+              />
 
               {/* License History */}
               {licenseHistory.length > 0 && (

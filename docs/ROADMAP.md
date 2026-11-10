@@ -39,13 +39,6 @@ These produce wrong numbers or lost data today. Do them before new features.
    - Electron's before-quit should wait for (or warn about) a running restore; today a quit
      mid-restore is recovered at the next start through restore-pending.json.
    - Encrypt backups: they hold password hashes and customer/prescription data.
-   - Plans: backups are switched on or off per plan in the admin platform (Tier Configs,
-     `backupRestore`), and activation copies the plan's features to the PC. But the
-     desktop's plan comparison table (Settings > License, `featureGroups`) and its offline
-     fallback (`TIER_FEATURES`) are hard-coded and tick Standard, while the admin defaults
-     give backups only to Professional and Enterprise. Build the table from the licence
-     server's `GET /api/public/license/tiers` so it always matches. A plan change reaches a
-     pharmacy only when its licence is activated again (no periodic re-check; see 7).
    - Not tested yet: an installer build (`npm run electron:dist:win`) with backups. Check
      that the worker thread (`backend/src/services/backupWorker.js`) runs under the bundled
      Node, and extend `scripts/verify-package.js` to make and check a backup with the
@@ -161,6 +154,17 @@ supplier returns with credit notes, reorder-to-PO.
 - Commit Prisma migrations (currently gitignored; production uses `db push`).
 - Signed licence tokens (see 1.6), device fingerprint stronger than localStorage +
   user agent, offline grace period, renewals and expiry reminders.
+- Re-check the licence now and then (`POST /api/public/license/verify` exists, but
+  `verifyLicenseWithServer` in `src/services/license.js` has no callers). Until then a
+  plan change in the admin platform reaches a licensed pharmacy only when it activates
+  again. PCs without a licence already follow the BASIC plan at each sign-in, and the
+  plan comparison in Settings > License follows the admin platform. The re-check should
+  also fill `licenses.plan_code` (it gets `tierCode`): a custom-plan licence activated
+  before migration 022 has only the legacy tier `basic`, so it shows as the BASIC plan.
+- Settings > Features lets a pharmacy admin switch on features its plan doesn't include:
+  of its six switches only Advanced Reports and Audit Log can be locked, and only while
+  the organization's tier is `basic`. Limit the switches to the features the licence (or
+  the free plan) includes. The backend checks only `backupRestore`.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
 - Business features: Paystack / mobile-money subscription billing, install heartbeat and

@@ -46,11 +46,15 @@ router.post('/store', requireRole('admin'), async (req, res, next) => {
       expires_at,
       duration,
       features,
-      limits
+      limits,
+      plan_code
     } = req.body;
 
     if (!license_key) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'License key is required'));
+    }
+    if (plan_code !== undefined && plan_code !== null && (typeof plan_code !== 'string' || plan_code.length > 100)) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'plan_code must be text of up to 100 characters'));
     }
 
     // Deactivate any existing active license for this organization
@@ -69,6 +73,8 @@ router.post('/store', requireRole('admin'), async (req, res, next) => {
       organization_id: req.organizationId,
       license_key,
       tier: tier || 'basic',
+      // The real plan (custom plans have a legacy tier of 'basic')
+      plan_code: plan_code ? plan_code.toLowerCase() : null,
       status: status || 'active',
       activation_id: activation_id || null,
       duration: duration || null,

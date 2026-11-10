@@ -2,6 +2,7 @@ import { useState, useEffect, createContext, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from './useAuth';
 import { getFeatureConfig, FEATURES } from '@/config/features';
+import { applyFreePlanIfUnlicensed } from '@/services/license';
 
 const FeaturesContext = createContext(null);
 
@@ -11,6 +12,8 @@ export function FeaturesProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
+
     async function loadFeatures() {
       if (!organizationId) {
         setLoading(false);
@@ -19,15 +22,28 @@ export function FeaturesProvider({ children }) {
 
       try {
         const config = await getFeatureConfig(organizationId);
-        setFeatures(config);
+        if (!cancelled) setFeatures(config);
       } catch (error) {
         console.error('Error loading feature config:', error);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
+      }
+
+      // Then, in the background: a PC without a licence follows the admin
+      // platform's free plan (BASIC), so changes to it arrive here
+      try {
+        if ((await applyFreePlanIfUnlicensed()) && !cancelled) {
+          setFeatures(await getFeatureConfig(organizationId));
+        }
+      } catch (error) {
+        console.warn('Could not apply the free plan:', error);
       }
     }
 
     loadFeatures();
+    return () => {
+      cancelled = true;
+    };
   }, [organizationId]);
 
   const isFeatureEnabled = (featureName) => {

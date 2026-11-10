@@ -42,6 +42,20 @@ export const FEATURES = {
 	},
 };
 
+// The plan features this app implements. The admin platform's feature
+// catalogue also has keys this app doesn't use (e.g. apiAccess).
+export const APP_FEATURE_KEYS = Object.values(FEATURES.MODULES);
+
+/**
+ * A plan's features from the licence server, as this app's feature config:
+ * every app feature, on only where the server turns it on (other keys, such
+ * as the maxUsers limits sent with them, are left out)
+ */
+export function toAppFeatures(serverFeatures) {
+	const source = serverFeatures && typeof serverFeatures === "object" ? serverFeatures : {};
+	return Object.fromEntries(APP_FEATURE_KEYS.map((key) => [key, source[key] === true]));
+}
+
 // Feature configurations per tier
 export const TIER_FEATURES = {
 	basic: {
@@ -184,8 +198,26 @@ export async function getFeatureConfig(organizationId) {
 	return TIER_FEATURES.basic;
 }
 
+/**
+ * The feature config saved for this pharmacy, or null if none was saved yet.
+ * Unlike getFeatureConfig it never falls back or uses the session's copy: it
+ * throws if the config can't be read (e.g. the user may not view settings),
+ * so a caller never replaces a config it couldn't see.
+ */
+export async function readSavedFeatureConfig() {
+	const response = await api.get("/system-settings/feature_config");
+	const value = response?.data?.setting_value;
+	if (value === undefined || value === null || value === "") return null;
+	const parsed = typeof value === "string" ? JSON.parse(value) : value;
+	if (!parsed || typeof parsed !== "object") {
+		throw new Error("The saved feature config is not valid");
+	}
+	return parsed;
+}
+
 // Update feature configuration
 // Can be called with just features (uses in-memory cache) or with organizationId and features
+// Resolves to true once saved in the database, false if only this session has it
 export async function updateFeatureConfig(featuresOrOrgId, features) {
 	// Handle both calling conventions:
 	// updateFeatureConfig(features) - from license.js
@@ -205,9 +237,11 @@ export async function updateFeatureConfig(featuresOrOrgId, features) {
 			setting_value: JSON.stringify(featuresToSave),
 			setting_type: "json",
 		});
+		return true;
 	} catch (error) {
 		console.warn("Could not persist feature config to API:", error.message);
 		// Continue anyway - in-memory cache is updated
+		return false;
 	}
 }
 
