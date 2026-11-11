@@ -112,11 +112,18 @@ export const LowStockAlerts = () => {
     {
       header: 'Units Needed',
       accessor: 'units_needed',
-      render: (row) => (
-        <span className={`font-medium ${row.units_needed > 0 ? 'text-red-600' : 'text-green-600'}`}>
-          {row.units_needed > 0 ? `+${row.units_needed}` : '0'}
-        </span>
-      ),
+      render: (row) => {
+        if (row.units_needed > 0) return <span className="font-medium text-red-600">+{row.units_needed}</span>;
+        // Out of stock with a reorder level of 0: there is no level to count up to
+        if (row.stock_status === STOCK_STATUS.OUT_OF_STOCK) {
+          return (
+            <span className="text-sm text-slate-500" title="Set a reorder level on the product to see how many to order">
+              No reorder level
+            </span>
+          );
+        }
+        return <span className="font-medium text-green-600">0</span>;
+      },
     },
     ...(canSeeCost
       ? [

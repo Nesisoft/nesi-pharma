@@ -106,6 +106,23 @@ describe('Low Stock Alerts page', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it('says there is no reorder level for an out-of-stock product with a level of 0', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    getLowStockAlerts.mockResolvedValue([
+      ...ROWS,
+      row({ product_id: 'j', product_name: 'Jelly Bandage', current_stock: 0, reorder_level: 0, units_needed: 0, restock_cost: 0, stock_status: 'out_of_stock' }),
+    ]);
+    renderPage();
+
+    const jelly = (await screen.findByText('Jelly Bandage')).closest('tr');
+    expect(within(jelly).getByText('Out of Stock')).toBeInTheDocument();
+    expect(within(jelly).getByText('No reorder level')).toBeInTheDocument();
+    // Not a green "0", as if nothing were needed
+    expect(jelly.querySelector('.text-green-600')).toBeNull();
+    const ketoconazole = screen.getByText('Ketoconazole').closest('tr');
+    expect(within(ketoconazole).getByText('+8')).toBeInTheDocument();
+  });
+
   it('filters by status', async () => {
     auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
     renderPage();
