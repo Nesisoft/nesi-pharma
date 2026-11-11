@@ -8,6 +8,7 @@ const auth = vi.hoisted(() => ({ isAdmin: true }));
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ isAdmin: auth.isAdmin }) }));
 
 import { LicenceNoticeBanner } from '../LicenceNoticeBanner';
+import { LICENCE_CHECKED_EVENT } from '@/services/license';
 
 let backend;
 function useBackend({ notice = null, licence = null } = {}) {
@@ -82,6 +83,30 @@ describe('LicenceNoticeBanner', () => {
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/licenses/current'));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('waits for the first licence check before telling an admin to connect to the internet', async () => {
+    const longAgo = new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString();
+    // A PC updated to this version: activated two months ago, never checked
+    useBackend({ licence: licenceRow({ activated_at: longAgo, last_verified_at: null, check_status: null }) });
+
+    renderBanner();
+
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/licenses/current'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // The check could not reach the licence server
+    backend.licence = licenceRow({
+      activated_at: longAgo,
+      last_verified_at: null,
+      check_status: null,
+      last_checked_at: recently(),
+      check_error: 'Could not reach the licence server (ENOTFOUND)',
+    });
+    window.dispatchEvent(new CustomEvent(LICENCE_CHECKED_EVENT, { detail: {} }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not reach the licence server at its last check/);
   });
 
   it('shows nothing to other staff', async () => {

@@ -746,22 +746,23 @@ export const licenceWarnings = (info, now = new Date()) => {
 		});
 	}
 	// Not confirmed by the licence server for a long time (never: since the
-	// activation). Only a connection problem when the last check got no answer
-	// (check_error is set then; an answer clears it) or there was none: a PC
-	// whose last check got the server's answer (revoked, expired...) reached
-	// the server, and that answer is its warning.
-	const serverAnsweredLastCheck = Boolean(SERVER_ANSWER_WARNINGS[info.checkStatus]) && !info.checkError;
+	// activation), and its last check got no answer (check_error is set then;
+	// an answer clears it). Not before a check was tried: a PC updated to this
+	// version has none yet (the first runs at sign-in or a minute after the
+	// start), and it may well be online. A PC whose last check got the
+	// server's answer (revoked, expired...) reached the server, and that
+	// answer is its warning.
+	const lastCheckGotNoAnswer = Boolean(info.lastCheckedAt) && Boolean(info.checkError);
 	const verifiedAt = info.lastVerifiedAt || info.activatedAt;
 	const age = verifiedAt ? now.getTime() - new Date(verifiedAt).getTime() : NaN;
-	if (!serverAnsweredLastCheck && Number.isFinite(age) && age >= UNVERIFIED_WARNING_DAYS * DAY_MS) {
+	if (lastCheckGotNoAnswer && Number.isFinite(age) && age >= UNVERIFIED_WARNING_DAYS * DAY_MS) {
 		const since = info.lastVerifiedAt
 			? formatDate(info.lastVerifiedAt)
 			: `it was activated on ${formatDate(info.activatedAt)}`;
-		const why = info.checkError ? ": this PC could not reach the licence server at its last check" : "";
 		warnings.push({
 			kind: "unverified",
 			severity: "warning",
-			message: `The licence server has not confirmed this licence since ${since}${why}. Connect this PC to the internet so the licence can be checked.`,
+			message: `The licence server has not confirmed this licence since ${since}: this PC could not reach the licence server at its last check. Connect this PC to the internet so the licence can be checked.`,
 		});
 	}
 	return warnings;

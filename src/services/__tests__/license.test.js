@@ -461,12 +461,25 @@ describe('License service', () => {
     });
 
     it('warns once the licence has not been verified for 30 days', () => {
-      expect(licenceWarnings(licensed({ lastVerifiedAt: '2026-10-13T00:00:00.000Z' }), now)).toEqual([]);
-      const [warning] = licenceWarnings(licensed({ lastVerifiedAt: '2026-10-11T00:00:00.000Z' }), now);
+      // The last check (an hour ago) got no answer
+      const unreachable = (extra) =>
+        licensed({ lastCheckedAt: '2026-11-11T11:00:00.000Z', checkError: 'Could not reach the licence server (ENOTFOUND)', ...extra });
+      expect(licenceWarnings(unreachable({ lastVerifiedAt: '2026-10-13T00:00:00.000Z' }), now)).toEqual([]);
+      const [warning] = licenceWarnings(unreachable({ lastVerifiedAt: '2026-10-11T00:00:00.000Z' }), now);
       expect(warning).toMatchObject({ kind: 'unverified', severity: 'warning' });
       expect(warning.message).toMatch(/^The licence server has not confirmed this licence since .+\. Connect this PC to the internet/);
       // Never verified: counted from the activation
-      expect(licenceWarnings(licensed({ lastVerifiedAt: null, activatedAt: '2026-09-01T00:00:00.000Z' }), now)[0].message).toMatch(/since it was activated/);
+      expect(licenceWarnings(unreachable({ lastVerifiedAt: null, activatedAt: '2026-09-01T00:00:00.000Z' }), now)[0].message).toMatch(/since it was activated/);
+    });
+
+    it('does not warn before a check was tried (a PC updated to this version)', () => {
+      // Activated months ago, never checked: the first check is on its way
+      expect(
+        licenceWarnings(
+          licensed({ activatedAt: '2026-09-01T00:00:00.000Z', lastVerifiedAt: null, lastCheckedAt: null, checkStatus: null, checkError: null }),
+          now
+        )
+      ).toEqual([]);
     });
 
     it('says when the last check could not reach the server', () => {
