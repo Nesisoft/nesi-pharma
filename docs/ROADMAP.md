@@ -48,7 +48,11 @@ These produce wrong numbers or lost data today. Do them before new features.
    Backups turn every copy into a single DELETE-mode file and a restore resets the live
    file to `APP_JOURNAL_MODE` (`backend/src/services/backups.js`): change that constant
    with the switch.
-5. **CSV product import** posts to `/products/bulk`, which doesn't exist.
+5. **Product import (follow-ups)**: Products > Import CSV with opening stock shipped
+   (`POST /products/bulk`, `backend/src/services/productImport.js`). Still to do: choose
+   the branch for the opening stock (today: the importing user's branch); update existing
+   products from a file (today they are left as they are and only new batches are added);
+   read .xlsx directly.
 6. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
    DB. Have the admin server return a signed licence (Ed25519/JWS) and verify it with an
    embedded public key.
@@ -83,7 +87,7 @@ report, daily register, cashier performance, stock valuation; end-of-day per ten
 (cash by denomination, MoMo by network), blind count, supervisor approval; Settings split
 into routed sub-pages with unsaved-changes guard; first-run wizard: "How will this PC be
 used?" (standalone / connect to server / restore) + business identity (TIN, Pharmacy
-Council licence, GhanaPost GPS); opening-stock import; audit-trail filters and export.
+Council licence, GhanaPost GPS); audit-trail filters and export.
 
 Later: stock take with variance approval, inter-branch transfers, expenses and simple
 P&L, price history and margin guard, scheduled email/SMS/WhatsApp owner reports,

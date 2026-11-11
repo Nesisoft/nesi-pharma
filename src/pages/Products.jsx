@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { Card, Button, Input, Select, Modal, Table, Badge, ExportButton } from '@/components/common';
 import { ProductImport, CategoryManager } from '@/components/features';
 import { Plus, Search, Edit2, Trash2, Package, Upload, Tag, Loader2 } from 'lucide-react';
-import { api } from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useDataService } from '@/hooks/useDataAccess';
 import { useFormValidation } from '@/hooks/useFormValidation';
@@ -10,7 +9,8 @@ import { ValidationRules } from '@/utils/validation';
 import toast from 'react-hot-toast';
 
 export const Products = () => {
-  const { userId, organizationId, branchId } = useAuth();
+  const { organizationId, hasPermission } = useAuth();
+  const canImport = hasPermission('products.create');
   const productsService = useDataService('products');
   const categoriesService = useDataService('productCategories');
 
@@ -149,33 +149,10 @@ export const Products = () => {
     }
   };
 
-  const handleImportComplete = async (productsData) => {
-    try {
-      // Import products via API
-      // Note: organization_id is derived from JWT on backend
-      const response = await api.post('/products/bulk', {
-        products: productsData,
-      });
-
-      const results = response.data || { success: 0, failed: 0, skipped: 0 };
-
-      if (results.success > 0) {
-        await loadProducts();
-        await loadCategories();
-      }
-
-      if (results.failed > 0 || results.skipped > 0) {
-        toast.error(
-          `Imported ${results.success} products. Failed: ${results.failed}, Skipped: ${results.skipped}`,
-          { duration: 5000 }
-        );
-      }
-
-      return results;
-    } catch (error) {
-      console.error('Import error:', error);
-      throw error;
-    }
+  // After a CSV import: show the new products and categories
+  const handleImported = () => {
+    loadProducts();
+    loadCategories();
   };
 
   const filteredProducts = products.filter(p =>
@@ -258,13 +235,15 @@ export const Products = () => {
             >
               Categories
             </Button>
-            <Button
-              variant="secondary"
-              icon={Upload}
-              onClick={() => setShowImportModal(true)}
-            >
-              Import CSV
-            </Button>
+            {canImport && (
+              <Button
+                variant="secondary"
+                icon={Upload}
+                onClick={() => setShowImportModal(true)}
+              >
+                Import CSV
+              </Button>
+            )}
             <Button
               variant="primary"
               icon={Plus}
@@ -451,7 +430,7 @@ export const Products = () => {
       <ProductImport
         isOpen={showImportModal}
         onClose={() => setShowImportModal(false)}
-        onImportComplete={handleImportComplete}
+        onImported={handleImported}
       />
 
       {/* Category Manager Modal */}

@@ -51,6 +51,7 @@ export async function startTestServer({ dbFile, dataDir, seed = true, setupFlow 
     'supplier-invoices': '../src/routes/supplierInvoices.js',
     'supplier-payments': '../src/routes/supplierPayments.js',
     inventory: '../src/routes/inventory.js',
+    products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',
   };

@@ -168,42 +168,45 @@ describe('Products Service', () => {
   });
 
   describe('bulkImportProducts', () => {
-    it('should import products successfully', async () => {
-      const productsData = [
-        { name: 'Product 1', sku: 'P1' },
-        { name: 'Product 2', sku: 'P2' },
-      ];
-      const importResult = { success: 2, failed: 0, skipped: 0, errors: [] };
-      api.post.mockResolvedValue({ data: importResult });
+    const rows = [
+      { row: 2, name: 'Product 1', quantity: '10' },
+      { row: 3, name: 'Product 2' },
+    ];
+    const plan = { imported: false, summary: { productsToCreate: 2 }, errors: [], warnings: [] };
 
-      const result = await bulkImportProducts(productsData, 'org-1');
+    it('checks the rows without importing them (dry run)', async () => {
+      api.post.mockResolvedValue({ data: plan });
 
-      expect(api.post).toHaveBeenCalledWith('/products/bulk', {
-        products: productsData,
-      });
-      expect(result.success).toBe(2);
+      const result = await bulkImportProducts(rows, { dryRun: true, fileName: 'stock.csv' });
+
+      expect(api.post).toHaveBeenCalledWith('/products/bulk', { products: rows, dryRun: true, fileName: 'stock.csv', pcMonthFirst: false });
+      expect(result).toEqual(plan);
     });
 
-    it('should throw error for empty products array', async () => {
-      await expect(bulkImportProducts([], 'org-1')).rejects.toThrow(
-        'No products to import'
-      );
-      await expect(bulkImportProducts(null, 'org-1')).rejects.toThrow(
-        'No products to import'
-      );
+    it('imports the rows', async () => {
+      api.post.mockResolvedValue({ data: { ...plan, imported: true } });
+
+      const result = await bulkImportProducts(rows, { fileName: 'stock.csv' });
+
+      expect(api.post).toHaveBeenCalledWith('/products/bulk', { products: rows, dryRun: false, fileName: 'stock.csv', pcMonthFirst: false });
+      expect(result.imported).toBe(true);
     });
 
-    it('should return default values if response data is null', async () => {
-      api.post.mockResolvedValue({ data: null });
+    it('refuses an empty file before calling the API', async () => {
+      await expect(bulkImportProducts([])).rejects.toThrow('The file has no product rows');
+      await expect(bulkImportProducts(null)).rejects.toThrow('The file has no product rows');
+      expect(api.post).not.toHaveBeenCalled();
+    });
 
-      const result = await bulkImportProducts([{ name: 'Test' }], 'org-1');
-
-      expect(result).toEqual({
-        success: 0,
-        failed: 0,
-        skipped: 0,
-        errors: [],
+    it('passes on a refused import with its row-by-row problems', async () => {
+      const refusal = Object.assign(new Error('1 row(s) have problems'), {
+        code: 'IMPORT_INVALID',
+        status: 422,
+        details: { ...plan, errors: [{ row: 3, message: 'Product name is required' }] },
       });
+      api.post.mockRejectedValue(refusal);
+
+      await expect(bulkImportProducts(rows)).rejects.toMatchObject({ code: 'IMPORT_INVALID', details: refusal.details });
     });
   });
 });

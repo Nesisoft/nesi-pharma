@@ -45,6 +45,8 @@ async function request(endpoint, options = {}) {
 		const error = new Error(data.error?.message || "API request failed");
 		error.code = data.error?.code || "API_ERROR";
 		error.status = response.status;
+		// e.g. the row-by-row problems of a refused product import
+		if (data.error?.details !== undefined) error.details = data.error.details;
 		throw error;
 	}
 
