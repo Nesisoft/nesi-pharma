@@ -20,8 +20,8 @@ describe('Document numbers', () => {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   /**
-   * A pharmacy of its own (organization, branch, an admin and a cashier), so
-   * each test starts with empty sequences
+   * A pharmacy of its own (organization, branch, an admin and two cashiers),
+   * so each test starts with empty sequences
    */
   async function newPharmacy() {
     const stamp = new Date().toISOString();
@@ -34,21 +34,25 @@ describe('Document numbers', () => {
       return id;
     };
     pharmacy.branchId = await pharmacy.addBranch('Main');
-    for (const role of ['admin', 'cashier']) {
+    for (const [name, role] of [
+      ['admin', 'admin'],
+      ['cashier', 'cashier'],
+      ['cashier2', 'cashier'],
+    ]) {
       const user = {
         id: crypto.randomUUID(),
         organization_id: organizationId,
         branch_id: pharmacy.branchId,
-        username: `${role}-${organizationId.slice(0, 8)}`,
+        username: `${name}-${organizationId.slice(0, 8)}`,
         password_hash: 'not used',
-        full_name: `Numbers ${role}`,
+        full_name: `Numbers ${name}`,
         role,
         created_at: stamp,
         updated_at: stamp,
       };
       await t.db('users').insert(user);
-      pharmacy.users[role] = user;
-      pharmacy.tokens[role] = await t.tokenFor(user);
+      pharmacy.users[name] = user;
+      pharmacy.tokens[name] = await t.tokenFor(user);
     }
     pharmacy.owner = { organizationId, branchId: pharmacy.branchId, userId: pharmacy.users.admin.id };
     pharmacy.request = (method, path, { as = 'admin', ...options } = {}) =>
@@ -427,12 +431,14 @@ describe('Document numbers', () => {
       });
     }
 
-    it('get different numbers: cash sessions of two users of one branch', async () => {
+    it('get different numbers: cash sessions of two cashiers of one branch', async () => {
       const pharmacy = await newPharmacy();
 
+      // Two users with the same role: an admin skips the permission queries,
+      // which would put the requests out of step and hide the race
       const results = await whileConnectionBusy(() => [
-        pharmacy.request('POST', '/cash-sessions/open', { as: 'admin', body: { opening_balance: 10 } }),
         pharmacy.request('POST', '/cash-sessions/open', { as: 'cashier', body: { opening_balance: 10 } }),
+        pharmacy.request('POST', '/cash-sessions/open', { as: 'cashier2', body: { opening_balance: 10 } }),
       ]);
 
       assert.deepEqual(results.map(({ status }) => status), [201, 201]);
