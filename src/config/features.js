@@ -1,7 +1,22 @@
 import api from "@/api/client";
+// The plan features and the rules for applying a plan live in ONE place,
+// shared with the backend that applies them - never copy them here
+import {
+	FEATURE_MODULES,
+	APP_FEATURE_KEYS,
+	toAppFeatures,
+	mergePlanFeatures,
+	sameAppFeatures,
+} from "../../backend/src/constants/features.js";
+
+export { APP_FEATURE_KEYS, toAppFeatures, mergePlanFeatures, sameAppFeatures };
 
 // In-memory feature cache (fallback when API is unavailable)
 let featureCache = null;
+
+// Sent on window when this session's features changed (a licence check, the
+// free plan, an activation), so every useFeature() reads them again
+export const FEATURES_CHANGED_EVENT = "adurofie:features-changed";
 
 export const FEATURES = {
 	// Core features (always enabled)
@@ -13,48 +28,40 @@ export const FEATURES = {
 		USERS: "users",
 	},
 
-	// Optional modules
-	MODULES: {
-		CUSTOMERS: "customers",
-		PRESCRIPTIONS: "prescriptions",
-		SUPPLIERS: "suppliers",
-		BARCODE_SCANNING: "barcodeScanning",
-		MULTI_USER: "multiUser",
-		ADVANCED_REPORTS: "advancedReporting",
-		STOCK_ADJUSTMENTS: "stockAdjustments",
-		AUDIT_LOG: "auditLog",
-		NOTIFICATIONS: "notifications",
-		CART_HOLDING: "cartHolding",
-		CASH_RECONCILIATION: "cashReconciliation",
-		EXPIRY_ALERTS: "expiryAlerts",
-		LOW_STOCK_ALERTS: "lowStockAlerts",
-		PURCHASE_ORDERS: "purchaseOrders",
-		GOODS_RECEIVING: "goodsReceiving",
-		SUPPLIER_INVOICING: "supplierInvoicing",
-		// Tier-restricted features
-		DASHBOARD_ANALYTICS: "dashboardAnalytics",
-		SALES_REFUND: "salesRefund",
-		FEFO_RECOMMENDATIONS: "fefoRecommendations",
-		INVENTORY_REPORTS: "inventoryReports",
-		PERIOD_COMPARISON: "periodComparison",
-		SALES_ANALYTICS: "salesAnalytics",
-		BACKUP_RESTORE: "backupRestore",
-	},
+	// Optional modules (backend/src/constants/features.js)
+	MODULES: FEATURE_MODULES,
 };
 
-// The plan features this app implements. The admin platform's feature
-// catalogue also has keys this app doesn't use (e.g. apiAccess).
-export const APP_FEATURE_KEYS = Object.values(FEATURES.MODULES);
+// Names to show for the plan features (e.g. in the notice that features
+// outside the plan were switched off)
+export const FEATURE_LABELS = {
+	customers: "Customer Management",
+	prescriptions: "Prescription Management",
+	suppliers: "Supplier Management",
+	barcodeScanning: "Barcode Scanning",
+	multiUser: "Multiple Users",
+	advancedReporting: "Advanced Reporting",
+	stockAdjustments: "Stock Adjustments",
+	auditLog: "Audit Logging",
+	notifications: "Notifications",
+	cartHolding: "Cart Holding",
+	cashReconciliation: "Cash Reconciliation",
+	expiryAlerts: "Expiry Alerts",
+	lowStockAlerts: "Low Stock Alerts",
+	purchaseOrders: "Purchase Orders",
+	goodsReceiving: "Goods Receiving",
+	supplierInvoicing: "Supplier Invoicing",
+	dashboardAnalytics: "Dashboard Analytics",
+	salesRefund: "Sales Refunds",
+	fefoRecommendations: "FEFO Recommendations",
+	inventoryReports: "Inventory Reports",
+	periodComparison: "Period Comparison",
+	salesAnalytics: "Sales Analytics",
+	backupRestore: "Backup & Restore",
+};
 
-/**
- * A plan's features from the licence server, as this app's feature config:
- * every app feature, on only where the server turns it on (other keys, such
- * as the maxUsers limits sent with them, are left out)
- */
-export function toAppFeatures(serverFeatures) {
-	const source = serverFeatures && typeof serverFeatures === "object" ? serverFeatures : {};
-	return Object.fromEntries(APP_FEATURE_KEYS.map((key) => [key, source[key] === true]));
-}
+export const featureLabel = (key) =>
+	FEATURE_LABELS[key] || String(key).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toUpperCase());
 
 // Feature configurations per tier
 export const TIER_FEATURES = {
@@ -167,28 +174,24 @@ export const TIER_FEATURES = {
 	},
 };
 
-// Get feature configuration
-export async function getFeatureConfig(organizationId) {
+/**
+ * The pharmacy's feature switches (system_settings.feature_config), kept for
+ * this session until they change (refreshFeatureConfig). Every signed-in
+ * role may read them (GET /licenses/features), so the till gets the real
+ * flags too. Falls back to the built-in Basic plan, without keeping it.
+ */
+export async function getFeatureConfig() {
 	// Return cached features if available
 	if (featureCache) {
 		return featureCache;
 	}
 
 	try {
-		// Try to get from API
-		const response = await api.get("/system-settings/feature_config");
-		if (response.success && response.data?.setting_value) {
-			try {
-				const parsed = typeof response.data.setting_value === 'string'
-					? JSON.parse(response.data.setting_value)
-					: response.data.setting_value;
-				if (parsed && typeof parsed === "object") {
-					featureCache = parsed;
-					return parsed;
-				}
-			} catch (e) {
-				console.warn("Invalid feature config from API, using defaults");
-			}
+		const response = await api.get("/licenses/features");
+		const parsed = response?.data?.features;
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			featureCache = parsed;
+			return parsed;
 		}
 	} catch (error) {
 		console.warn("Could not fetch feature config from API:", error.message);
@@ -196,6 +199,46 @@ export async function getFeatureConfig(organizationId) {
 
 	// Default to basic tier
 	return TIER_FEATURES.basic;
+}
+
+/**
+ * Tell this session's feature hooks (useFeature, FeaturesProvider) that the
+ * features changed
+ */
+export function notifyFeaturesChanged(features) {
+	if (typeof window === "undefined") return;
+	window.dispatchEvent(new CustomEvent(FEATURES_CHANGED_EVENT, { detail: features }));
+}
+
+/**
+ * Read the features again after the backend changed them (a licence check,
+ * the free plan, an activation), and tell the feature hooks. Resolves to the
+ * new features.
+ */
+export async function refreshFeatureConfig() {
+	featureCache = null;
+	const features = await getFeatureConfig();
+	notifyFeaturesChanged(features);
+	return features;
+}
+
+/**
+ * Pick up features the backend changed while the app is open (its licence
+ * check runs on a timer): tells the feature hooks only if they differ from
+ * this session's. Resolves to true when they changed.
+ */
+export async function reloadFeatureConfigIfChanged() {
+	try {
+		const response = await api.get("/licenses/features");
+		const latest = response?.data?.features;
+		if (!latest || typeof latest !== "object" || Array.isArray(latest)) return false;
+		if (featureCache && sameAppFeatures(featureCache, latest)) return false;
+		featureCache = latest;
+		notifyFeaturesChanged(latest);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -229,6 +272,7 @@ export async function updateFeatureConfig(featuresOrOrgId, features) {
 
 	// Update in-memory cache immediately
 	featureCache = featuresToSave;
+	notifyFeaturesChanged(featuresToSave);
 
 	// Try to persist to backend API
 	try {

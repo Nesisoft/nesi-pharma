@@ -84,6 +84,21 @@ export const getDeviceInfo = () => {
 };
 
 /**
+ * An error from the licence server: status is the HTTP status (undefined
+ * when no answer came), body the parsed answer, network true when the server
+ * could not be reached at all, unexpected true for an answer that isn't the
+ * server's own (an HTML error page from a proxy, say)
+ */
+const serverError = (message, { status, body = null, network = false, unexpected = false } = {}) =>
+	Object.assign(new Error(message), {
+		status,
+		body,
+		code: body && typeof body.code === "string" ? body.code : undefined,
+		network,
+		unexpected,
+	});
+
+/**
  * Make API request with error handling
  */
 const apiRequest = async (endpoint, options = {}) => {
@@ -94,8 +109,9 @@ const apiRequest = async (endpoint, options = {}) => {
 		Accept: "application/json",
 	};
 
+	let response;
 	try {
-		const response = await fetch(url, {
+		response = await fetch(url, {
 			...options,
 			mode: "cors",
 			headers: {
@@ -103,43 +119,60 @@ const apiRequest = async (endpoint, options = {}) => {
 				...options.headers,
 			},
 		});
-
-		const data = await response.json();
-
-		if (!response.ok) {
-			throw new Error(
-				data.message ||
-					data.error ||
-					`API request failed with status ${response.status}`
-			);
-		}
-
-		// Handle wrapped response format: { success, data, message }
-		if (data.success !== undefined) {
-			if (!data.success) {
-				throw new Error(data.message || data.error || "API request failed");
-			}
-			// Return the data property if it exists, otherwise return the whole response
-			return data.data !== undefined
-				? { ...data.data, message: data.message }
-				: data;
-		}
-
-		return data;
 	} catch (error) {
-		// Check for CORS errors
-		if (
-			error.name === "TypeError" &&
-			(error.message.includes("fetch") ||
-				error.message.includes("NetworkError") ||
-				error.message.includes("Failed to fetch"))
-		) {
-			throw new Error(
-				"CORS_ERROR: Unable to connect to license server. This may be a CORS configuration issue."
-			);
-		}
-		throw error;
+		// No answer at all: offline, DNS, a blocked connection (or CORS)
+		throw serverError(
+			`CORS_ERROR: Unable to connect to license server (${error.message}).`,
+			{ network: true }
+		);
 	}
+
+	// An HTML error page (a proxy, a server waking up) is not JSON
+	let text;
+	try {
+		text = await response.text();
+	} catch (error) {
+		throw serverError(`CORS_ERROR: The connection to the license server broke (${error.message}).`, {
+			status: response.status,
+			network: true,
+		});
+	}
+	let data = null;
+	try {
+		data = text ? JSON.parse(text) : null;
+	} catch {
+		data = null;
+	}
+
+	if (!response.ok) {
+		throw serverError(
+			data?.error || data?.message || `The licence server answered with an error (${response.status})`,
+			// An error page that isn't the server's own answer says nothing about the key
+			{ status: response.status, body: data, unexpected: !data }
+		);
+	}
+	if (!data || typeof data !== "object") {
+		throw serverError("The licence server sent an answer this app does not understand", {
+			status: response.status,
+			unexpected: true,
+		});
+	}
+
+	// Handle wrapped response format: { success, data, message }
+	if (data.success !== undefined) {
+		if (!data.success) {
+			throw serverError(data.message || data.error || "API request failed", {
+				status: response.status,
+				body: data,
+			});
+		}
+		// Return the data property if it exists, otherwise return the whole response
+		return data.data !== undefined
+			? { ...data.data, message: data.message }
+			: data;
+	}
+
+	return data;
 };
 
 /**

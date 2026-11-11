@@ -26,6 +26,9 @@ import {
   verifyLicenseKey,
   checkServerConnection,
   applyFreePlanIfUnlicensed,
+  runLicenceCheck,
+  licenceWarnings,
+  LICENCE_CHECKED_EVENT,
 } from '@/services/license';
 import {
   getNotificationSettings,
@@ -45,10 +48,34 @@ const SYSTEM_TAB_DEFAULTS = {
   require_cash_session: false,
 };
 
+// The licence server's last answer about this PC's licence (licenceCheck.js)
+const CHECK_STATUS_LABELS = {
+  valid: 'Valid',
+  revoked: 'Revoked',
+  suspended: 'Suspended',
+  expired: 'Expired',
+  pharmacy_inactive: 'Pharmacy account not active',
+  not_found: 'Licence key not recognised',
+};
+
+// A plan limit: -1 is unlimited; a missing one shows a dash
+const formatLimit = (value) => {
+  if (value === -1) return '∞';
+  return typeof value === 'number' ? value.toLocaleString() : '–';
+};
+
+const formatDateTime = (value) => {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+};
+
 export const Settings = () => {
-  const { user, organizationId, hasPermission } = useAuth();
+  const { organizationId, hasPermission, isAdmin } = useAuth();
   const { hasCashReconciliation, hasNotifications, refreshFeatures } = useFeatures();
   const canManageBackups = hasPermission('settings.manage_backups');
+  // Activating, deactivating and checking the licence on demand are for admins
+  const canManageLicence = Boolean(isAdmin);
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
   const location = useLocation();
   const [activeTab, setActiveTab] = useState(() => new URLSearchParams(location.search).get('tab') || 'pharmacy');
@@ -87,6 +114,7 @@ export const Settings = () => {
   const [licenseVerification, setLicenseVerification] = useState(null);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
   const [serverConnected, setServerConnected] = useState(null);
+  const [checkingLicence, setCheckingLicence] = useState(false);
   // Plans on offer: from the licence server (the admin platform), else the
   // last answer, else the built-in table (src/services/plans.js)
   const {
@@ -354,6 +382,43 @@ export const Settings = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
+
+  // A licence check finished (e.g. the one at sign-in): show what it found
+  useEffect(() => {
+    if (activeTab !== 'license' && activeTab !== 'features') return undefined;
+    const onChecked = () => loadLicenseInfo();
+    window.addEventListener(LICENCE_CHECKED_EVENT, onChecked);
+    return () => window.removeEventListener(LICENCE_CHECKED_EVENT, onChecked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  // Settings > License > Check now (admins): ask the licence server at once
+  const handleCheckLicenceNow = async () => {
+    setCheckingLicence(true);
+    try {
+      const { result } = await runLicenceCheck({ force: true, pollMs: 2000 });
+      const outcome = result?.outcome;
+      if (!result) {
+        toast('The licence server has not answered yet. The result will show here when it does.');
+      } else if (outcome === 'valid') {
+        toast.success(result.changed ? 'Licence checked: your plan was updated.' : 'Licence checked: it is valid.');
+      } else if (outcome === 'unreachable') {
+        toast.error('Could not reach the licence server. Check the internet connection and try again.');
+      } else if (['revoked', 'suspended', 'expired', 'pharmacy_inactive', 'not_found'].includes(outcome)) {
+        toast.error('The licence server has a problem with this licence. See the warning below.');
+      } else if (outcome === 'busy') {
+        toast.error('A backup or restore is running. Try again in a minute.');
+      } else if (outcome === 'disabled') {
+        toast.error('This copy of the app has no licence server address, so it cannot check the licence.');
+      }
+      await loadLicenseInfo();
+    } catch (error) {
+      console.error('Error checking the licence:', error);
+      toast.error(error.message || 'Could not check the licence');
+    } finally {
+      setCheckingLicence(false);
+    }
+  };
 
   // License Functions
   const loadLicenseInfo = async () => {
@@ -790,13 +855,17 @@ export const Settings = () => {
                                     <span className="text-slate-500"> • Expires: {new Date(licenseInfo.expiresAt).toLocaleDateString()}</span>
                                   )}
                                 </>
+                              ) : licenseInfo.licensed && licenseInfo.isExpired ? (
+                                <span className="text-red-600 font-medium">
+                                  Expired on {new Date(licenseInfo.expiresAt).toLocaleDateString()}
+                                </span>
                               ) : (
                                 <span className="text-slate-500">Free tier - No license</span>
                               )}
                             </p>
                           </div>
                         </div>
-                        {licenseInfo.active && (
+                        {licenseInfo.licensed && canManageLicence && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -840,36 +909,77 @@ export const Settings = () => {
                       <div className="grid grid-cols-3 gap-4">
                         <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
                           <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {licenseInfo.limits.users === -1 ? '∞' : licenseInfo.limits.users}
+                            {formatLimit(licenseInfo.limits?.users)}
                           </p>
                           <p className="text-sm text-slate-600 dark:text-slate-300">Users</p>
                         </div>
                         <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
                           <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {licenseInfo.limits.branches === -1 ? '∞' : licenseInfo.limits.branches}
+                            {formatLimit(licenseInfo.limits?.branches)}
                           </p>
                           <p className="text-sm text-slate-600 dark:text-slate-300">Branches</p>
                         </div>
                         <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
                           <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {licenseInfo.limits.products === -1 ? '∞' : licenseInfo.limits.products.toLocaleString()}
+                            {formatLimit(licenseInfo.limits?.products)}
                           </p>
                           <p className="text-sm text-slate-600 dark:text-slate-300">Products</p>
                         </div>
                       </div>
 
-                      {licenseInfo.isExpired && (
-                        <Alert
-                          type="error"
-                          message="Your license has expired. Please renew to continue using premium features."
-                        />
+                      {/* What the last check with the licence server found */}
+                      {licenseInfo.licensed && (
+                        <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg space-y-3" data-testid="licence-check">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="space-y-1 text-sm">
+                              <p className="font-medium text-slate-900 dark:text-white">Licence check</p>
+                              <p className="text-slate-600 dark:text-slate-300">
+                                Last checked: {formatDateTime(licenseInfo.lastCheckedAt) || 'not yet'}
+                                {licenseInfo.lastCheckedAt && licenseInfo.checkError && (
+                                  <span className="text-amber-700 dark:text-amber-300"> (could not reach the licence server)</span>
+                                )}
+                              </p>
+                              <p className="text-slate-600 dark:text-slate-300">
+                                Last verified by the licence server: {formatDateTime(licenseInfo.lastVerifiedAt) || 'not yet'}
+                              </p>
+                              {licenseInfo.checkStatus && (
+                                <p className="text-slate-600 dark:text-slate-300">
+                                  Licence server's answer: <span className="font-medium">{CHECK_STATUS_LABELS[licenseInfo.checkStatus] || licenseInfo.checkStatus}</span>
+                                </p>
+                              )}
+                            </div>
+                            {canManageLicence && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={RefreshCw}
+                                onClick={handleCheckLicenceNow}
+                                disabled={checkingLicence}
+                              >
+                                {checkingLicence ? 'Checking...' : 'Check now'}
+                              </Button>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            The app checks the licence with the licence server when someone signs in (at most once an hour) and every 12 hours while it runs.
+                          </p>
+                        </div>
                       )}
+
+                      {licenceWarnings(licenseInfo).map((warning) => (
+                        <Alert key={warning.kind} type={warning.severity} message={warning.message} />
+                      ))}
                     </>
                   )}
                 </div>
               </Card>
 
-              {/* Activate License */}
+              {/* Activate License (admins only) */}
+              {!canManageLicence ? (
+                <Card title="Activate License" subtitle="Enter a license key to unlock features">
+                  <Alert type="info" message="Only an administrator can activate or deactivate the licence." />
+                </Card>
+              ) : (
               <Card title="Activate License" subtitle="Enter a license key to unlock features">
                 <div className="space-y-4">
                   {/* Step 1: Check Server Connection */}
@@ -993,6 +1103,7 @@ export const Settings = () => {
                   </p>
                 </div>
               </Card>
+              )}
 
               <PlanComparison
                 comparison={planComparison}

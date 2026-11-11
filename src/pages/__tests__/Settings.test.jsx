@@ -16,8 +16,9 @@ vi.hoisted(() => {
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
 vi.mock('@/api/client', () => ({ default: api, api }));
+const auth = vi.hoisted(() => ({ isAdmin: true }));
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => ({ user: { id: 'u1' }, organizationId: 'o1', hasPermission: () => true }),
+  useAuth: () => ({ user: { id: 'u1' }, organizationId: 'o1', hasPermission: () => true, isAdmin: auth.isAdmin }),
 }));
 vi.mock('@/hooks/useFeatures', () => ({
   useFeatures: () => ({ hasCashReconciliation: false, hasNotifications: false, refreshFeatures: vi.fn() }),
@@ -38,23 +39,36 @@ vi.mock('@/services/notifications', () => ({
 }));
 vi.mock('@/components/backup/BackupSettings', () => ({ default: () => null }));
 const license = vi.hoisted(() => ({ current: null }));
-vi.mock('@/services/license', () => ({
-  getCurrentLicense: vi.fn(async () => license.current),
-  getLicenseHistory: vi.fn(async () => []),
-  applyFreePlanIfUnlicensed: vi.fn(async () => false),
-  activateLicense: vi.fn(),
-  deactivateLicense: vi.fn(),
-  verifyLicenseKey: vi.fn(),
-  checkServerConnection: vi.fn(),
-}));
+vi.mock('@/services/license', async () => {
+  const actual = await vi.importActual('@/services/license');
+  return {
+    getCurrentLicense: vi.fn(async () => license.current),
+    getLicenseHistory: vi.fn(async () => []),
+    applyFreePlanIfUnlicensed: vi.fn(async () => false),
+    activateLicense: vi.fn(),
+    deactivateLicense: vi.fn(),
+    verifyLicenseKey: vi.fn(),
+    checkServerConnection: vi.fn(),
+    runLicenceCheck: vi.fn(),
+    // The real warnings, so the page shows what a pharmacist would read
+    licenceWarnings: actual.licenceWarnings,
+    LICENCE_CHECKED_EVENT: actual.LICENCE_CHECKED_EVENT,
+  };
+});
 const plans = vi.hoisted(() => ({ comparison: null }));
 vi.mock('@/hooks/usePlanComparison', () => ({
   usePlanComparison: () => ({ comparison: plans.comparison, refreshing: false, refresh: vi.fn(async () => null) }),
 }));
-vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('react-hot-toast', () => ({ default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 
 import toast from 'react-hot-toast';
-import { getCurrentLicense } from '@/services/license';
+import {
+  getCurrentLicense,
+  runLicenceCheck,
+  verifyLicenseKey,
+  checkServerConnection,
+  LICENCE_CHECKED_EVENT,
+} from '@/services/license';
 import { Settings } from '../Settings';
 import { clearFeatureCache } from '@/config/features';
 import { normalizePlans } from '@/services/plans';
@@ -76,6 +90,9 @@ function useBackend(initial) {
     if (path.startsWith('/system-settings/')) {
       const key = path.split('/').pop();
       return { success: true, data: settings[key] ? { setting_key: key, setting_value: shown(settings[key]) } : null };
+    }
+    if (path === '/licenses/features') {
+      return { success: true, data: { features: settings.feature_config ? shown(settings.feature_config) : null } };
     }
     return { success: true, data: null };
   });
@@ -105,6 +122,8 @@ describe('Settings', () => {
     api.get.mockReset();
     api.post.mockReset();
     toast.success.mockReset();
+    toast.error.mockReset();
+    auth.isAdmin = true;
     license.current = { active: false, tier: 'basic', planCode: 'basic', tierName: 'Basic (Free)', features: {}, limits: { users: 1, branches: 1, products: 500 } };
     plans.comparison = { plans: [], groups: [], source: 'server' };
   });
@@ -226,5 +245,151 @@ describe('Settings', () => {
 
     await waitFor(() => expect(screen.getByTestId('plan-gold_tier')).toHaveTextContent('Current Plan'));
     expect(screen.getByTestId('plan-basic')).not.toHaveTextContent('Current Plan');
+  });
+
+  describe('License tab: the licence check', () => {
+    const recently = () => new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+    const goldLicence = (extra = {}) => ({
+      id: 'l1',
+      active: true,
+      licensed: true,
+      status: 'active',
+      tier: 'basic',
+      planCode: 'gold_tier',
+      tierName: 'Gold',
+      licenseKey: 'GOLD-****-****-DDDD-EEEE',
+      activatedAt: '2026-10-01T08:00:00.000Z',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      features: { customers: true },
+      limits: { users: 10, branches: 3, products: -1 },
+      lastCheckedAt: recently(),
+      lastVerifiedAt: recently(),
+      checkStatus: 'valid',
+      checkError: null,
+      ...extra,
+    });
+
+    it('shows when the licence was last checked and verified, and the server\'s answer', async () => {
+      useBackend({});
+      license.current = goldLicence();
+
+      renderTab('license');
+
+      const check = await screen.findByTestId('licence-check');
+      expect(check).toHaveTextContent('Last checked:');
+      expect(check).toHaveTextContent('Last verified by the licence server:');
+      expect(check).toHaveTextContent("Licence server's answer: Valid");
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('warns, without switching anything off, when the server says the licence was revoked', async () => {
+      useBackend({});
+      license.current = goldLicence({ checkStatus: 'revoked' });
+
+      renderTab('license');
+
+      expect(await screen.findByText(/says this licence has been revoked/)).toBeInTheDocument();
+      expect(screen.getByTestId('licence-check')).toHaveTextContent("Licence server's answer: Revoked");
+      // Still shown as active (warn only)
+      expect(screen.getByText('Active')).toBeInTheDocument();
+    });
+
+    it('warns when the licence could not be verified for 30 days, and says the server was unreachable', async () => {
+      useBackend({});
+      license.current = goldLicence({ lastVerifiedAt: '2026-01-01T00:00:00.000Z', checkError: 'Could not reach the licence server (ENOTFOUND)' });
+
+      renderTab('license');
+
+      expect(await screen.findByText(/has not been able to check its licence with the licence server since/)).toBeInTheDocument();
+      expect(screen.getByTestId('licence-check')).toHaveTextContent('could not reach the licence server');
+    });
+
+    it('lets an admin check the licence now', async () => {
+      useBackend({});
+      license.current = goldLicence();
+      runLicenceCheck.mockResolvedValue({ result: { outcome: 'valid', changed: true }, licence: null, checking: false });
+
+      renderTab('license');
+      fireEvent.click(await screen.findByRole('button', { name: /check now/i }));
+
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Licence checked: your plan was updated.'));
+      expect(runLicenceCheck).toHaveBeenCalledWith(expect.objectContaining({ force: true }));
+    });
+
+    it('shows a licence check finished elsewhere (e.g. at sign-in)', async () => {
+      useBackend({});
+      license.current = goldLicence({ checkStatus: null, lastCheckedAt: null, lastVerifiedAt: null });
+      renderTab('license');
+      await screen.findByTestId('licence-check');
+
+      license.current = goldLicence({ checkStatus: 'suspended' });
+      window.dispatchEvent(new CustomEvent(LICENCE_CHECKED_EVENT, { detail: {} }));
+
+      expect(await screen.findByText(/says this licence has been suspended/)).toBeInTheDocument();
+    });
+
+    it('shows an expired licence as expired, and lets an admin deactivate it', async () => {
+      useBackend({});
+      license.current = goldLicence({ active: false, isExpired: true, expiresAt: '2026-01-31T00:00:00.000Z' });
+
+      renderTab('license');
+
+      expect(await screen.findByText(/^Expired on/)).toBeInTheDocument();
+      expect(screen.getByText(/This licence expired on/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Deactivate' })).toBeInTheDocument();
+      expect(screen.queryByText('Free tier - No license')).not.toBeInTheDocument();
+    });
+
+    it('lets other staff see the licence but not activate, deactivate or force a check', async () => {
+      auth.isAdmin = false;
+      useBackend({});
+      license.current = goldLicence();
+
+      renderTab('license');
+
+      await screen.findByTestId('licence-check');
+      expect(screen.getByText('Only an administrator can activate or deactivate the licence.')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /check now/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Deactivate' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /check server/i })).not.toBeInTheDocument();
+    });
+
+    it('shows a dash instead of crashing when the stored limits are incomplete', async () => {
+      useBackend({});
+      license.current = goldLicence({ limits: {} });
+
+      renderTab('license');
+
+      await screen.findByTestId('licence-check');
+      expect(screen.getAllByText('–')).toHaveLength(3);
+    });
+  });
+
+  describe('License tab: the Verify step', () => {
+    async function verify(result) {
+      checkServerConnection.mockResolvedValue({ connected: true });
+      verifyLicenseKey.mockResolvedValue(result);
+      renderTab('license');
+      fireEvent.click(await screen.findByRole('button', { name: /check server/i }));
+      fireEvent.change(await screen.findByPlaceholderText('XXXX-XXXX-XXXX-XXXX-XXXX'), { target: { value: 'BQ2W-ABCD-EFGH-JKLM-NPQR' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    }
+
+    it('shows a key the licence server refused as not valid, with no way to activate it', async () => {
+      useBackend({});
+      await verify({ valid: false, error: 'License has been revoked' });
+
+      expect(await screen.findByText('Invalid License')).toBeInTheDocument();
+      expect(screen.getByText('License has been revoked')).toBeInTheDocument();
+      expect(screen.queryByText('Step 3: Activate License')).not.toBeInTheDocument();
+    });
+
+    it('says a key was only checked offline when the server was unavailable', async () => {
+      useBackend({});
+      await verify({ valid: true, tier: 'basic', tierName: 'Basic', offlineValidation: true });
+
+      expect(await screen.findByText('License Format Valid (Offline)')).toBeInTheDocument();
+      expect(screen.getByText('Step 3: Activate License')).toBeInTheDocument();
+    });
   });
 });

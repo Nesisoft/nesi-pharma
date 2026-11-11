@@ -1,0 +1,97 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
+vi.mock('@/api/client', () => ({ default: api, api }));
+const auth = vi.hoisted(() => ({ isAdmin: true }));
+vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ isAdmin: auth.isAdmin }) }));
+
+import { LicenceNoticeBanner } from '../LicenceNoticeBanner';
+
+let backend;
+function useBackend({ notice = null, licence = null } = {}) {
+  backend = { notice, licence, posts: [] };
+  api.get.mockImplementation(async (path) => {
+    if (path === '/licenses/notice') return { success: true, data: backend.notice };
+    if (path === '/licenses/current') return { success: true, data: backend.licence };
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  api.post.mockImplementation(async (path, body) => {
+    backend.posts.push([path, body]);
+    if (path === '/licenses/notice/dismiss') backend.notice = null;
+    return { success: true, data: {} };
+  });
+}
+
+const recently = () => new Date(Date.now() - 3600 * 1000).toISOString();
+const licenceRow = (extra = {}) => ({
+  id: 'l1',
+  tier: 'basic',
+  plan_code: 'gold_tier',
+  status: 'active',
+  license_key: 'GOLD-AAAA-BBBB-CCCC-DDDD',
+  activated_at: recently(),
+  last_verified_at: recently(),
+  check_status: 'valid',
+  features: {},
+  limits: { users: 1, branches: 1, products: 1 },
+  ...extra,
+});
+
+const renderBanner = () =>
+  render(
+    <MemoryRouter>
+      <LicenceNoticeBanner />
+    </MemoryRouter>
+  );
+
+describe('LicenceNoticeBanner', () => {
+  beforeEach(() => {
+    api.get.mockReset();
+    api.post.mockReset();
+    localStorage.getItem.mockReturnValue(null);
+    auth.isAdmin = true;
+  });
+
+  it('tells an admin once which features were switched off', async () => {
+    useBackend({ notice: { id: 'n1', features: ['backupRestore'], planCode: 'gold_tier', source: 'licence' }, licence: licenceRow() });
+
+    renderBanner();
+
+    expect(await screen.findByText(/Backup & Restore is not in your plan \(Gold Tier\) and was switched off\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+    await waitFor(() => expect(screen.queryByText(/was switched off/)).not.toBeInTheDocument());
+    expect(backend.posts).toContainEqual(['/licenses/notice/dismiss', { id: 'n1' }]);
+  });
+
+  it('warns an admin about what the licence check found', async () => {
+    useBackend({ licence: licenceRow({ check_status: 'expired' }) });
+
+    renderBanner();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The licence server says this licence has expired.');
+  });
+
+  it('says nothing when the licence is fine', async () => {
+    useBackend({ licence: licenceRow() });
+
+    renderBanner();
+
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/licenses/current'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('shows nothing to other staff', async () => {
+    auth.isAdmin = false;
+    useBackend({ notice: { id: 'n1', features: ['backupRestore'] }, licence: licenceRow({ check_status: 'revoked' }) });
+
+    renderBanner();
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.get).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
 vi.mock('../../api/client', () => ({ default: api, api }));
@@ -16,12 +16,28 @@ import * as licenseApi from '../licenseApi';
 import {
   activateLicense,
   deactivateLicense,
+  finishPendingActivation,
   getCurrentLicense,
   applyFreePlanIfUnlicensed,
-  mergeFreePlanChanges,
+  verifyLicenseKey,
+  runLicenceCheck,
+  licenceWarnings,
+  switchedOffMessage,
+  getLicenceNotice,
+  LICENCE_CHECKED_EVENT,
 } from '../license';
+import * as licenseService from '../license';
 import { getPlanComparison } from '../plans';
-import { APP_FEATURE_KEYS, TIER_FEATURES, clearFeatureCache } from '@/config/features';
+import {
+  APP_FEATURE_KEYS,
+  TIER_FEATURES,
+  FEATURES_CHANGED_EVENT,
+  clearFeatureCache,
+  getFeatureConfig,
+  mergePlanFeatures,
+  sameAppFeatures,
+  toAppFeatures,
+} from '@/config/features';
 
 const CATALOGUE = [
   { key: 'stockAdjustments', name: 'Stock Adjustments', category: 'inventory' },
@@ -33,10 +49,10 @@ const CATALOGUE = [
 ];
 
 // GET /api/public/license/plans, with the admin platform's BASIC plan as given
-function plansResponse(basicFeatures = { stockAdjustments: true, lowStockAlerts: true }) {
+function plansResponse(basicFeatures = { stockAdjustments: true, lowStockAlerts: true }, basicLimits = { maxUsers: 1, maxBranches: 1, maxProducts: 500 }) {
   return {
     plans: [
-      { code: 'BASIC', name: 'Starter', limits: { maxUsers: 1, maxBranches: 1, maxProducts: 500 }, features: basicFeatures },
+      { code: 'BASIC', name: 'Starter', limits: basicLimits, features: basicFeatures },
       {
         code: 'GOLD_TIER',
         name: 'Gold',
@@ -48,31 +64,56 @@ function plansResponse(basicFeatures = { stockAdjustments: true, lowStockAlerts:
   };
 }
 
-// The local backend: the stored licence, the saved feature config and what was written
+// A fake local backend: the stored licence, the saved feature config, the
+// plan record the backend keeps, and what was written. The licence routes
+// behave as backend/src/routes/licenses.js does (with the shared merge rule).
 let backend;
 
-function useBackend({ license = null, savedFeatures = null, canReadSettings = true, canSaveSettings = true } = {}) {
-  backend = { license, savedFeatures, canReadSettings, canSaveSettings, writes: [] };
+function useBackend({ license = null, savedFeatures = null, role = 'admin', canSaveSettings = true } = {}) {
+  backend = { license, savedFeatures, role, canSaveSettings, planRecord: null, writes: [], check: null, storeFails: false, clearFails: false };
   api.get.mockImplementation(async (path) => {
+    if (path === '/auth/me') return { success: true, data: { user: { id: 'u1', role: backend.role } } };
     if (path === '/licenses/current') return { success: true, data: backend.license };
     if (path === '/licenses/history') return { success: true, data: [] };
-    if (path === '/system-settings/feature_config') {
-      if (!backend.canReadSettings) throw Object.assign(new Error('Forbidden'), { status: 403 });
-      return { success: true, data: backend.savedFeatures ? { setting_value: backend.savedFeatures } : null };
-    }
+    if (path === '/licenses/features') return { success: true, data: { features: backend.savedFeatures } };
+    if (path === '/licenses/notice') return { success: true, data: backend.notice || null };
+    if (path === '/licenses/check') return { success: true, data: backend.check.poll() };
     throw new Error(`Unexpected GET ${path}`);
   });
   api.post.mockImplementation(async (path, body) => {
     backend.writes.push([path, body]);
-    if (path === '/system-settings' && body.setting_key === 'feature_config') {
-      if (!backend.canSaveSettings) throw Object.assign(new Error('Forbidden'), { status: 403 });
-      backend.savedFeatures = JSON.parse(body.setting_value);
+    if (path === '/licenses/store') {
+      if (backend.storeFails) throw Object.assign(new Error('Network down'), { status: 500 });
+      if (backend.role !== 'admin') throw Object.assign(new Error('Forbidden'), { status: 403 });
+      backend.license = { id: 'l-new', status: 'active', ...body, license_key: body.license_key };
+      backend.savedFeatures = toAppFeatures(JSON.parse(body.features));
+      return { success: true, data: backend.license };
     }
-    return { success: true, data: {} };
+    if (path === '/licenses/clear') {
+      if (backend.clearFails) throw Object.assign(new Error('Database is busy'), { status: 500 });
+      backend.license = null;
+      backend.savedFeatures = toAppFeatures(body.free_features);
+      backend.planRecord = { source: 'free', features: backend.savedFeatures };
+      return { success: true, data: { message: 'License deactivated successfully' } };
+    }
+    if (path === '/licenses/free-plan') {
+      if (!backend.canSaveSettings) throw Object.assign(new Error('Forbidden'), { status: 403 });
+      if (backend.license) return { success: true, data: { applied: false, changed: false, switchedOff: [] } };
+      const plan = toAppFeatures(body.features);
+      const previous = backend.planRecord?.source === 'free' ? backend.planRecord.features : body.previous ? toAppFeatures(body.previous) : plan;
+      const saved = backend.savedFeatures;
+      const next = saved ? mergePlanFeatures(saved, previous, plan) : { ...plan };
+      const changed = !saved || !sameAppFeatures(saved, next);
+      if (changed) backend.savedFeatures = next;
+      backend.planRecord = { source: 'free', features: plan };
+      return { success: true, data: { applied: true, changed, switchedOff: [] } };
+    }
+    if (path === '/licenses/check') return { success: true, data: backend.check.start(body) };
+    throw new Error(`Unexpected POST ${path}`);
   });
 }
 
-const featureWrites = () => backend.writes.filter(([path, body]) => path === '/system-settings' && body.setting_key === 'feature_config');
+const freePlanWrites = () => backend.writes.filter(([path]) => path === '/licenses/free-plan');
 
 function useWorkingLocalStorage() {
   const store = {};
@@ -92,6 +133,24 @@ async function reachServer(response = plansResponse()) {
   await getPlanComparison();
 }
 
+// An error from licenseApi, shaped as its apiRequest throws them
+const serverError = (status, message, extra = {}) =>
+  Object.assign(new Error(message), { status, body: { success: false, error: message }, network: false, unexpected: false, ...extra });
+const networkError = () => Object.assign(new Error('CORS_ERROR: Unable to connect to license server (Failed to fetch).'), { network: true });
+
+const goldRow = (extra = {}) => ({
+  id: 'l1',
+  tier: 'basic',
+  plan_code: 'gold_tier',
+  status: 'active',
+  license_key: 'GOLD-AAAA-BBBB-CCCC-DDDD',
+  activation_id: 'act-1',
+  activated_at: '2026-11-01T08:00:00.000Z',
+  features: { customers: true, backupRestore: true },
+  limits: { users: 10, branches: 3, products: -1 },
+  ...extra,
+});
+
 describe('License service', () => {
   let store;
 
@@ -105,34 +164,39 @@ describe('License service', () => {
   });
 
   describe('activation', () => {
+    const goldActivation = () => ({
+      success: true,
+      activation: { id: 'act-1', activatedAt: '2026-11-10T08:00:00Z' },
+      license: {
+        // Custom plans have the legacy tier BASIC (lowercased by licenseApi)
+        tier: 'basic',
+        tierCode: 'GOLD_TIER',
+        // The server sends the limits with the features (-1 = unlimited)
+        features: { customers: true, backupRestore: true, apiAccess: true, maxUsers: 10, maxBranches: 3, maxProducts: -1 },
+        expiresAt: '2027-11-10T08:00:00Z',
+      },
+    });
+
     it('stores the real plan of a custom plan, with the limits and features the server sends', async () => {
       await reachServer();
       licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'basic', license: { tier: 'basic', tierCode: 'GOLD_TIER' } });
-      licenseApi.activateLicense.mockResolvedValue({
-        success: true,
-        activation: { id: 'act-1', activatedAt: '2026-11-10T08:00:00Z' },
-        license: {
-          // Custom plans have the legacy tier BASIC (lowercased by licenseApi)
-          tier: 'basic',
-          tierCode: 'GOLD_TIER',
-          // The server sends the limits with the features (-1 = unlimited)
-          features: { customers: true, backupRestore: true, apiAccess: true, maxUsers: 10, maxBranches: 3, maxProducts: -1 },
-          expiresAt: '2027-11-10T08:00:00Z',
-        },
-      });
+      licenseApi.activateLicense.mockResolvedValue(goldActivation());
 
       const result = await activateLicense('gold-aaaa-bbbb-cccc-dddd');
 
       const stored = backend.writes.find(([path]) => path === '/licenses/store')[1];
+      expect(stored.license_key).toBe('GOLD-AAAA-BBBB-CCCC-DDDD');
       expect(stored.tier).toBe('basic');
       expect(stored.plan_code).toBe('gold_tier');
       expect(JSON.parse(stored.limits)).toEqual({ users: 10, branches: 3, products: -1 });
       const features = JSON.parse(stored.features);
       expect(Object.keys(features).sort()).toEqual([...APP_FEATURE_KEYS].sort());
       expect(features).toMatchObject({ customers: true, backupRestore: true, auditLog: false });
-      // The feature config the app and the backend read
-      expect(backend.savedFeatures).toEqual(features);
+      // The backend saved the plan's features with the licence; this session uses them
+      expect(await getFeatureConfig()).toEqual(features);
       expect(result).toMatchObject({ planCode: 'gold_tier', tierName: 'Gold' });
+      // The database is the record of the licence, not localStorage
+      expect(store.pms_license_key).toBeUndefined();
     });
 
     it('falls back to the built-in limits when the server sends none', async () => {
@@ -149,6 +213,90 @@ describe('License service', () => {
       expect(stored.plan_code).toBe('standard');
       expect(JSON.parse(stored.limits)).toEqual({ users: 3, branches: 1, products: 5000 });
     });
+
+    it('refuses a user who is not an admin before contacting the licence server', async () => {
+      useBackend({ role: 'pharmacist' });
+
+      await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow(/Only an administrator/);
+
+      expect(licenseApi.verifyLicense).not.toHaveBeenCalled();
+      expect(licenseApi.activateLicense).not.toHaveBeenCalled();
+    });
+
+    it('does not carry on when this PC cannot save the licence, and saves it later without activating again', async () => {
+      licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'basic', license: { tier: 'basic', tierCode: 'GOLD_TIER' } });
+      licenseApi.activateLicense.mockResolvedValue(goldActivation());
+      backend.storeFails = true;
+
+      await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow(/could not save it/);
+      expect(backend.savedFeatures).toBeNull();
+      expect(backend.license).toBeNull();
+
+      // Activate again: the licence server already activated it
+      backend.storeFails = false;
+      const result = await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
+
+      expect(result.success).toBe(true);
+      expect(licenseApi.activateLicense).toHaveBeenCalledTimes(1);
+      expect(backend.license.license_key).toBe('GOLD-AAAA-BBBB-CCCC-DDDD');
+      expect(backend.savedFeatures.customers).toBe(true);
+      expect(store.pms_pending_licence_store).toBeUndefined();
+    });
+
+    it('saves a licence left unsaved at the next admin sign-in', async () => {
+      licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'basic' });
+      licenseApi.activateLicense.mockResolvedValue(goldActivation());
+      backend.storeFails = true;
+      await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow();
+
+      backend.storeFails = false;
+      expect(await finishPendingActivation()).toBe(true);
+      expect(backend.license.plan_code).toBe('gold_tier');
+      expect(await finishPendingActivation()).toBe(false);
+    });
+  });
+
+  describe('verifyLicenseKey (Settings > License > Verify)', () => {
+    it.each([
+      [403, 'License has been revoked'],
+      [403, 'License has been suspended'],
+      [403, 'License has expired'],
+      [403, 'Pharmacy account is not active'],
+      [404, 'License key not found'],
+      [400, 'Invalid license key checksum'],
+    ])('reports the server\'s answer %i "%s" as not valid', async (status, message) => {
+      licenseApi.verifyLicense.mockRejectedValue(serverError(status, message));
+
+      const result = await verifyLicenseKey('BQ2W-ABCD-EFGH-JKLM-NPQR');
+
+      expect(result).toEqual({ valid: false, error: message });
+    });
+
+    it.each([
+      ['no network', networkError()],
+      ['too many requests', serverError(429, 'Too many verification requests, please try again later.')],
+      ['a server error', serverError(500, 'License verification failed')],
+      ['a server waking up', serverError(503, 'Service unavailable')],
+      ['an HTML error page', Object.assign(new Error('The licence server answered with an error (502)'), { status: 502, body: null, unexpected: true })],
+    ])('checks only the key\'s format when the server is unavailable (%s)', async (_, error) => {
+      licenseApi.verifyLicense.mockRejectedValue(error);
+
+      const result = await verifyLicenseKey('BQ2W-ABCD-EFGH-JKLM-NPQR');
+
+      expect(result).toMatchObject({ valid: true, offlineValidation: true });
+    });
+
+    it('gives the plan name for a valid key', async () => {
+      await reachServer();
+      licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'basic', license: { tier: 'BASIC', tierCode: 'GOLD_TIER', status: 'ACTIVE' } });
+
+      expect(await verifyLicenseKey('GOLD-AAAA-BBBB-CCCC-DDDD')).toMatchObject({ valid: true, tierName: 'Gold', status: 'active' });
+    });
+
+    it('no longer has the check that put a PC on the free plan without its licence', () => {
+      expect(licenseService.verifyLicenseWithServer).toBeUndefined();
+      expect(licenseService.default.verifyLicenseWithServer).toBeUndefined();
+    });
   });
 
   describe('getCurrentLicense', () => {
@@ -160,13 +308,47 @@ describe('License service', () => {
 
       const info = await getCurrentLicense();
 
-      expect(info).toMatchObject({ active: true, tier: 'basic', planCode: 'gold_tier', tierName: 'Gold' });
+      expect(info).toMatchObject({ active: true, licensed: true, tier: 'basic', planCode: 'gold_tier', tierName: 'Gold' });
     });
 
     it('uses the tier as the plan for licences stored before plan codes', async () => {
       useBackend({ license: { id: 'l2', tier: 'professional', plan_code: null, status: 'active', features: {}, limits: {} } });
 
       expect(await getCurrentLicense()).toMatchObject({ planCode: 'professional', tierName: 'Professional' });
+    });
+
+    it('gives what the last licence check found', async () => {
+      useBackend({
+        license: goldRow({
+          last_checked_at: '2026-11-11T08:00:00.000Z',
+          last_verified_at: '2026-11-10T08:00:00.000Z',
+          check_status: 'revoked',
+          check_error: null,
+        }),
+      });
+
+      expect(await getCurrentLicense()).toMatchObject({
+        lastCheckedAt: '2026-11-11T08:00:00.000Z',
+        lastVerifiedAt: '2026-11-10T08:00:00.000Z',
+        checkStatus: 'revoked',
+        // Warn only: still active
+        active: true,
+      });
+    });
+
+    it('shows an expired licence as a licence that expired, not as no licence', async () => {
+      useBackend({ license: goldRow({ expires_at: '2020-01-01T00:00:00.000Z' }) });
+
+      expect(await getCurrentLicense()).toMatchObject({ active: false, licensed: true, isExpired: true });
+    });
+
+    it.each([
+      ['empty', {}],
+      ['from the old mock route', { max_users: 10, max_branches: 5, max_products: 10000 }],
+    ])('uses the built-in limits when the stored ones are %s', async (_, limits) => {
+      useBackend({ license: goldRow({ tier: 'standard', limits }) });
+
+      expect((await getCurrentLicense()).limits).toEqual({ users: 3, branches: 1, products: 5000 });
     });
 
     it('describes a PC without a licence with the admin platform\'s free plan', async () => {
@@ -176,6 +358,7 @@ describe('License service', () => {
 
       expect(info).toMatchObject({
         active: false,
+        licensed: false,
         planCode: 'basic',
         tierName: 'Starter (Free)',
         limits: { users: 1, branches: 1, products: 500 },
@@ -191,6 +374,131 @@ describe('License service', () => {
     });
   });
 
+  describe('licenceWarnings', () => {
+    const now = new Date('2026-11-11T12:00:00.000Z');
+    const licensed = (extra = {}) => ({ licensed: true, activatedAt: '2026-11-01T00:00:00.000Z', lastVerifiedAt: '2026-11-10T00:00:00.000Z', ...extra });
+
+    it('has nothing to say about a licence verified recently, or a PC without one', () => {
+      expect(licenceWarnings(licensed({ checkStatus: 'valid' }), now)).toEqual([]);
+      expect(licenceWarnings({ licensed: false, checkStatus: 'revoked' }, now)).toEqual([]);
+    });
+
+    it.each(['revoked', 'suspended', 'expired', 'pharmacy_inactive'])('warns about a licence the server says is %s', (status) => {
+      const [warning, ...rest] = licenceWarnings(licensed({ checkStatus: status }), now);
+
+      expect(rest).toEqual([]);
+      expect(warning).toMatchObject({ kind: status, severity: 'error' });
+      expect(warning.message).toMatch(/Your features still work for now/);
+    });
+
+    it('warns about a key the server does not recognise', () => {
+      expect(licenceWarnings(licensed({ checkStatus: 'not_found' }), now)[0]).toMatchObject({ kind: 'not_found', severity: 'warning' });
+    });
+
+    it('warns once the licence has not been verified for 30 days', () => {
+      expect(licenceWarnings(licensed({ lastVerifiedAt: '2026-10-13T00:00:00.000Z' }), now)).toEqual([]);
+      const [warning] = licenceWarnings(licensed({ lastVerifiedAt: '2026-10-11T00:00:00.000Z' }), now);
+      expect(warning).toMatchObject({ kind: 'unverified', severity: 'warning' });
+      expect(warning.message).toMatch(/has not been able to check its licence/);
+      // Never verified: counted from the activation
+      expect(licenceWarnings(licensed({ lastVerifiedAt: null, activatedAt: '2026-09-01T00:00:00.000Z' }), now)[0].message).toMatch(/since it was activated/);
+    });
+
+    it('warns about a licence past its expiry date on this PC', () => {
+      const [warning] = licenceWarnings(licensed({ isExpired: true, expiresAt: '2026-11-01T00:00:00.000Z' }), now);
+      expect(warning).toMatchObject({ kind: 'expired_locally', severity: 'error' });
+    });
+  });
+
+  describe('runLicenceCheck', () => {
+    function useCheck({ result, pollsBeforeDone = 0 }) {
+      let polls = 0;
+      backend.check = {
+        start: () => (pollsBeforeDone ? { checking: true, runId: 7, result: null, licence: null } : { checking: false, runId: 7, result, licence: { checkStatus: result.outcome } }),
+        poll: () => {
+          polls += 1;
+          return polls >= pollsBeforeDone
+            ? { checking: false, runId: 7, result, licence: { checkStatus: result.outcome } }
+            : { checking: true, runId: 7, result: { id: 6, outcome: 'valid' }, licence: null };
+        },
+      };
+    }
+
+    it('refreshes this session\'s features when the check changed them, and tells listeners', async () => {
+      useBackend({ license: goldRow(), savedFeatures: { customers: true, backupRestore: true } });
+      expect((await getFeatureConfig()).backupRestore).toBe(true);
+      useCheck({ result: { id: 7, ran: true, outcome: 'valid', changed: true, switchedOff: ['backupRestore'] } });
+      backend.savedFeatures = { customers: true, backupRestore: false };
+      const featuresChanged = vi.fn();
+      const checked = vi.fn();
+      window.addEventListener(FEATURES_CHANGED_EVENT, featuresChanged);
+      window.addEventListener(LICENCE_CHECKED_EVENT, checked);
+
+      try {
+        const outcome = await runLicenceCheck();
+
+        expect(outcome.result.outcome).toBe('valid');
+        expect((await getFeatureConfig()).backupRestore).toBe(false);
+        expect(featuresChanged).toHaveBeenCalledTimes(1);
+        expect(featuresChanged.mock.calls[0][0].detail).toEqual({ customers: true, backupRestore: false });
+        expect(checked).toHaveBeenCalledTimes(1);
+        expect(backend.writes).toContainEqual(['/licenses/check', {}]);
+      } finally {
+        window.removeEventListener(FEATURES_CHANGED_EVENT, featuresChanged);
+        window.removeEventListener(LICENCE_CHECKED_EVENT, checked);
+      }
+    });
+
+    it('keeps the session\'s features when nothing changed', async () => {
+      useBackend({ license: goldRow(), savedFeatures: { customers: true } });
+      await getFeatureConfig();
+      useCheck({ result: { id: 7, ran: false, outcome: 'throttled', changed: false } });
+      const featuresChanged = vi.fn();
+      window.addEventListener(FEATURES_CHANGED_EVENT, featuresChanged);
+
+      try {
+        await runLicenceCheck();
+        expect(featuresChanged).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener(FEATURES_CHANGED_EVENT, featuresChanged);
+      }
+    });
+
+    it('waits for a slow licence server, and asks for a forced check when told to', async () => {
+      useBackend({ license: goldRow() });
+      useCheck({ result: { id: 7, ran: true, outcome: 'unreachable', changed: false }, pollsBeforeDone: 2 });
+
+      const outcome = await runLicenceCheck({ force: true, pollMs: 1 });
+
+      expect(outcome.result).toMatchObject({ id: 7, outcome: 'unreachable' });
+      expect(backend.writes).toContainEqual(['/licenses/check', { force: true }]);
+    });
+
+    it('gives up waiting after a while and says it is still checking', async () => {
+      useBackend({ license: goldRow() });
+      useCheck({ result: { id: 7, outcome: 'valid' }, pollsBeforeDone: 1000 });
+
+      const outcome = await runLicenceCheck({ pollMs: 1, maxWaitMs: 20 });
+
+      expect(outcome).toMatchObject({ result: null, checking: true });
+    });
+  });
+
+  describe('licence notice', () => {
+    it('names the features that were switched off', async () => {
+      await reachServer();
+      backend.notice = { id: 'n1', features: ['backupRestore', 'customers'], planCode: 'gold_tier', source: 'licence' };
+
+      const notice = await getLicenceNotice();
+
+      expect(notice.featureNames).toEqual(['Backup & Restore', 'Customer Management']);
+      expect(switchedOffMessage(notice)).toBe('Backup & Restore and Customer Management are not in your plan (Gold) and were switched off.');
+      expect(switchedOffMessage({ features: ['barcodeScanning'], planCode: 'basic', source: 'free' })).toBe(
+        'Barcode Scanning is not in the free plan (Starter) and was switched off.'
+      );
+    });
+  });
+
   describe('applyFreePlanIfUnlicensed', () => {
     it('gives a PC without a licence the free plan from the admin platform', async () => {
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse());
@@ -199,20 +507,28 @@ describe('License service', () => {
 
       expect(backend.savedFeatures).toMatchObject({ stockAdjustments: true, lowStockAlerts: true, backupRestore: false });
       expect(Object.keys(backend.savedFeatures).sort()).toEqual([...APP_FEATURE_KEYS].sort());
+      // The whole plan is sent, limits included; the first time with the
+      // built-in Basic plan as the plan applied before
+      const [, body] = freePlanWrites()[0];
+      expect(body.limits).toEqual({ users: 1, branches: 1, products: 500 });
+      expect(body.plan_code).toBe('BASIC');
+      expect(body.previous).toEqual(TIER_FEATURES.basic);
+      // This session has the new features
+      expect((await getFeatureConfig()).lowStockAlerts).toBe(true);
       // Nothing more to do next time
       expect(await applyFreePlanIfUnlicensed()).toBe(false);
-      expect(featureWrites()).toHaveLength(1);
     });
 
-    it('keeps features the pharmacy switched on or off, and applies only what the admin platform changed', async () => {
-      // Built-in Basic, with Customers switched on and Stock Adjustments off in Settings > Features
-      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, customers: true, stockAdjustments: false } });
+    it('switches off features outside the free plan and keeps the pharmacy\'s own switches', async () => {
+      // Built-in Basic, with Customers and Backups switched on and Stock Adjustments off
+      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, customers: true, backupRestore: true, stockAdjustments: false } });
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true, lowStockAlerts: true }));
 
       await applyFreePlanIfUnlicensed();
 
-      // Low stock alerts are new in the free plan; the pharmacy's own choices stay
-      expect(backend.savedFeatures).toMatchObject({ lowStockAlerts: true, customers: true, stockAdjustments: false });
+      // Low stock alerts are new in the free plan; the pharmacy's off-switch
+      // stays; features outside the plan go off
+      expect(backend.savedFeatures).toMatchObject({ lowStockAlerts: true, stockAdjustments: false, customers: false, backupRestore: false });
 
       // Later the admin platform adds Barcode Scanning to BASIC
       licenseApi.getLicensePlans.mockResolvedValue(
@@ -220,7 +536,7 @@ describe('License service', () => {
       );
       await applyFreePlanIfUnlicensed();
 
-      expect(backend.savedFeatures).toMatchObject({ barcodeScanning: true, lowStockAlerts: true, customers: true, stockAdjustments: false });
+      expect(backend.savedFeatures).toMatchObject({ barcodeScanning: true, lowStockAlerts: true, stockAdjustments: false, customers: false });
     });
 
     it('never touches a PC with an active licence, even an expired one', async () => {
@@ -229,36 +545,44 @@ describe('License service', () => {
 
       expect(await applyFreePlanIfUnlicensed()).toBe(false);
 
-      expect(featureWrites()).toHaveLength(0);
+      expect(freePlanWrites()).toHaveLength(0);
       // Licensed PCs don't ask the licence server for the plans either
       expect(licenseApi.getLicensePlans).not.toHaveBeenCalled();
     });
 
-    it('never touches a PC holding a licence key, even if its licence row is missing', async () => {
+    it('is not blocked by a licence key an earlier version left without a licence row, and clears it', async () => {
       store.pms_license_key = 'GOLD-AAAA-BBBB-CCCC-DDDD';
+      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, customers: true } });
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse());
 
-      expect(await applyFreePlanIfUnlicensed()).toBe(false);
+      expect(await applyFreePlanIfUnlicensed()).toBe(true);
 
-      expect(api.get).not.toHaveBeenCalled();
-      expect(featureWrites()).toHaveLength(0);
+      expect(backend.savedFeatures).toMatchObject({ customers: false, lowStockAlerts: true });
+      expect(store.pms_license_key).toBeUndefined();
     });
 
-    it('does nothing when the licence or the saved features can\'t be read', async () => {
+    it('does nothing when the licence can\'t be read or the free plan can\'t be saved', async () => {
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse());
       api.get.mockRejectedValueOnce(new Error('Backend not ready'));
       expect(await applyFreePlanIfUnlicensed()).toBe(false);
 
-      useBackend({ canReadSettings: false });
+      useBackend({ canSaveSettings: false, savedFeatures: { customers: true } });
       expect(await applyFreePlanIfUnlicensed()).toBe(false);
-      expect(featureWrites()).toHaveLength(0);
+      expect(backend.savedFeatures).toEqual({ customers: true });
     });
 
     it('does nothing before the PC first reaches the licence server', async () => {
       licenseApi.getLicensePlans.mockRejectedValue(new Error('Failed to fetch'));
 
       expect(await applyFreePlanIfUnlicensed()).toBe(false);
-      expect(featureWrites()).toHaveLength(0);
+      expect(freePlanWrites()).toHaveLength(0);
+    });
+
+    it('does nothing with a free plan whose limits the server did not send', async () => {
+      licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true }, { maxUsers: 1 }));
+
+      expect(await applyFreePlanIfUnlicensed()).toBe(false);
+      expect(freePlanWrites()).toHaveLength(0);
     });
 
     it('can use the plans already fetched instead of asking the server again', async () => {
@@ -281,106 +605,98 @@ describe('License service', () => {
       answer(plansResponse({ lowStockAlerts: true }));
 
       expect(await applying).toBe(false);
-      expect(featureWrites()).toHaveLength(0);
+      expect(freePlanWrites()).toHaveLength(0);
       expect(backend.savedFeatures).toEqual(TIER_FEATURES.professional);
-    });
-
-    it('does not write if the licence key is stored just before the write', async () => {
-      licenseApi.getLicensePlans.mockResolvedValue(plansResponse());
-      const answer = api.get.getMockImplementation();
-      api.get.mockImplementation(async (path) => {
-        // Activation stores the key while the saved features are being read
-        if (path === '/system-settings/feature_config') store.pms_license_key = 'GOLD-AAAA-BBBB-CCCC-DDDD';
-        return answer(path);
-      });
-
-      expect(await applyFreePlanIfUnlicensed()).toBe(false);
-      expect(featureWrites()).toHaveLength(0);
-    });
-
-    it('records a free plan the pharmacy already matched, so its later switch stays', async () => {
-      // Applied before: BASIC without Customers. The pharmacy switched Customers on.
-      store.pms_free_plan_applied = JSON.stringify({ ...TIER_FEATURES.basic, lowStockAlerts: true });
-      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, lowStockAlerts: true, customers: true } });
-      // The admin platform adds Customers to BASIC: nothing to write
-      licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true, lowStockAlerts: true, customers: true }));
-      expect(await applyFreePlanIfUnlicensed()).toBe(false);
-
-      // The pharmacy then switches Customers off, and it stays off
-      backend.savedFeatures.customers = false;
-      expect(await applyFreePlanIfUnlicensed()).toBe(false);
-      expect(backend.savedFeatures.customers).toBe(false);
-      expect(featureWrites()).toHaveLength(0);
     });
 
     it.each([
       ['unreadable', '{"customers":tr'],
       ['not a list of features', '[]'],
-    ])('leaves the pharmacy\'s features alone when its record of the last free plan is %s', async (_, damaged) => {
+    ])('keeps the pharmacy\'s switches for the plan\'s features when its old record of the free plan is %s', async (_, damaged) => {
       store.pms_free_plan_applied = damaged;
       const mine = { ...TIER_FEATURES.basic, customers: true, barcodeScanning: false };
       useBackend({ savedFeatures: mine });
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true, barcodeScanning: true }));
 
-      expect(await applyFreePlanIfUnlicensed()).toBe(false);
-
-      expect(featureWrites()).toHaveLength(0);
-      expect(backend.savedFeatures).toEqual(mine);
-      // It starts again from today's free plan
-      expect(JSON.parse(store.pms_free_plan_applied).barcodeScanning).toBe(true);
-    });
-
-    it('still gives a PC with no saved features the free plan when that record is damaged', async () => {
-      store.pms_free_plan_applied = '{"customers":tr';
-      licenseApi.getLicensePlans.mockResolvedValue(plansResponse());
-
-      expect(await applyFreePlanIfUnlicensed()).toBe(true);
-      expect(backend.savedFeatures).toMatchObject({ lowStockAlerts: true });
-    });
-
-    it('tries again later if the features could not be saved', async () => {
-      useBackend({ canSaveSettings: false });
-      licenseApi.getLicensePlans.mockResolvedValue(plansResponse());
-
-      // This session gets the free plan, but it was not saved
-      expect(await applyFreePlanIfUnlicensed()).toBe(true);
-      expect(backend.savedFeatures).toBeNull();
-
-      backend.canSaveSettings = true;
       await applyFreePlanIfUnlicensed();
-      expect(backend.savedFeatures).toMatchObject({ lowStockAlerts: true });
+
+      // The plan itself counts as applied before: only features outside it change
+      expect(freePlanWrites()[0][1].previous).toMatchObject({ stockAdjustments: true, barcodeScanning: true });
+      expect(backend.savedFeatures).toMatchObject({ barcodeScanning: false, stockAdjustments: true, customers: false });
+    });
+
+    it('sends the free plan an earlier version applied, the first time', async () => {
+      store.pms_free_plan_applied = JSON.stringify({ ...TIER_FEATURES.basic, lowStockAlerts: true });
+      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, lowStockAlerts: false } });
+      licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true, lowStockAlerts: true }));
+
+      await applyFreePlanIfUnlicensed();
+
+      // Low stock alerts were in the plan before and the pharmacy switched them off: they stay off
+      expect(backend.savedFeatures.lowStockAlerts).toBe(false);
     });
   });
 
   describe('deactivation', () => {
     it('puts the PC back on the free plan from the admin platform', async () => {
       await reachServer();
-      store.pms_license_key = 'GOLD-AAAA-BBBB-CCCC-DDDD';
-      useBackend({ license: { id: 'l1', tier: 'basic', plan_code: 'gold_tier', status: 'active', activation_id: 'act-1' } });
+      store.pms_license_key = 'OLD-KEY';
+      useBackend({ license: goldRow(), savedFeatures: { customers: true, backupRestore: true } });
       licenseApi.deactivateLicense.mockResolvedValue({ success: true });
 
       await deactivateLicense();
 
+      // The key and activation come from this PC's database
+      expect(licenseApi.deactivateLicense).toHaveBeenCalledWith('GOLD-AAAA-BBBB-CCCC-DDDD', 'act-1');
+      const [, body] = backend.writes.find(([path]) => path === '/licenses/clear');
+      expect(body.free_features).toMatchObject({ lowStockAlerts: true, customers: false, backupRestore: false });
       expect(backend.savedFeatures).toMatchObject({ lowStockAlerts: true, customers: false, backupRestore: false });
+      expect((await getFeatureConfig()).customers).toBe(false);
       expect(store.pms_license_key).toBeUndefined();
       // Already on the free plan: nothing to change at the next start
-      backend.license = null;
       expect(await applyFreePlanIfUnlicensed({ refresh: false })).toBe(false);
     });
-  });
 
-  describe('mergeFreePlanChanges', () => {
-    it('changes only the features the free plan changed, and adds missing ones', () => {
-      const previous = { customers: false, lowStockAlerts: false };
-      const plan = { customers: false, lowStockAlerts: true };
-      const stored = { customers: true };
+    it.each([
+      [404, 'Active activation not found'],
+      [404, 'License key not found'],
+      [403, 'License has been revoked'],
+    ])('still clears a licence the server no longer has active (%i %s)', async (status, message) => {
+      useBackend({ license: goldRow() });
+      licenseApi.deactivateLicense.mockRejectedValue(serverError(status, message));
 
-      const next = mergeFreePlanChanges(stored, previous, plan);
+      await deactivateLicense();
 
-      expect(next.customers).toBe(true);
-      expect(next.lowStockAlerts).toBe(true);
-      expect(next.backupRestore).toBe(false);
-      expect(stored).toEqual({ customers: true });
+      expect(backend.license).toBeNull();
+    });
+
+    it('keeps the licence when the licence server had a problem', async () => {
+      useBackend({ license: goldRow() });
+      licenseApi.deactivateLicense.mockRejectedValue(serverError(500, 'Deactivation failed'));
+
+      await expect(deactivateLicense()).rejects.toThrow('Deactivation failed');
+
+      expect(backend.writes.find(([path]) => path === '/licenses/clear')).toBeUndefined();
+      expect(backend.license).not.toBeNull();
+    });
+
+    it('says so when this PC could not remove the licence', async () => {
+      useBackend({ license: goldRow() });
+      licenseApi.deactivateLicense.mockResolvedValue({ success: true });
+      backend.clearFails = true;
+
+      await expect(deactivateLicense()).rejects.toThrow(/could not remove it/);
+    });
+
+    it('refuses a user who is not an admin before contacting the licence server', async () => {
+      useBackend({ license: goldRow(), role: 'pharmacist' });
+
+      await expect(deactivateLicense()).rejects.toThrow(/Only an administrator/);
+      expect(licenseApi.deactivateLicense).not.toHaveBeenCalled();
     });
   });
+});
+
+afterEach(() => {
+  clearFeatureCache();
 });

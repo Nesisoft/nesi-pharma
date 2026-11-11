@@ -1,15 +1,37 @@
 import { useState, useEffect, createContext, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from './useAuth';
-import { getFeatureConfig, FEATURES } from '@/config/features';
-import { applyFreePlanIfUnlicensed } from '@/services/license';
+import {
+  getFeatureConfig,
+  reloadFeatureConfigIfChanged,
+  FEATURES,
+  FEATURES_CHANGED_EVENT,
+} from '@/config/features';
+import { applyFreePlanIfUnlicensed, finishPendingActivation, runLicenceCheck } from '@/services/license';
 
 const FeaturesContext = createContext(null);
 
+// How often an open app looks for features the backend changed (its licence
+// check runs every 12 hours)
+export const FEATURES_WATCH_MS = 10 * 60 * 1000;
+
 export function FeaturesProvider({ children }) {
-  const { organizationId } = useAuth();
+  const { organizationId, user } = useAuth();
   const [features, setFeatures] = useState({});
   const [loading, setLoading] = useState(true);
+  const isAdmin = user?.role === 'admin';
+  // Saving the free plan's features needs the same permission as saving settings
+  const canApplyFreePlan = isAdmin || Boolean(user?.permissions?.includes('settings.edit_general'));
+
+  // Features changed in this session (a licence check, the free plan,
+  // Settings > Features): the sidebar and every page follow
+  useEffect(() => {
+    const onChanged = (event) => {
+      if (event.detail && typeof event.detail === 'object') setFeatures(event.detail);
+    };
+    window.addEventListener(FEATURES_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(FEATURES_CHANGED_EVENT, onChanged);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -29,22 +51,45 @@ export function FeaturesProvider({ children }) {
         if (!cancelled) setLoading(false);
       }
 
-      // Then, in the background: a PC without a licence follows the admin
-      // platform's free plan (BASIC), so changes to it arrive here
-      try {
-        if ((await applyFreePlanIfUnlicensed()) && !cancelled) {
-          setFeatures(await getFeatureConfig(organizationId));
+      // Then, in the background (nobody waits for these):
+      // - a licence an admin activated but this PC could not save yet
+      if (isAdmin) {
+        try {
+          await finishPendingActivation();
+        } catch (error) {
+          console.warn('Could not save the activated licence:', error);
         }
+      }
+      // - the licence check with the licence server (at most once an hour);
+      //   changed features arrive through FEATURES_CHANGED_EVENT
+      try {
+        await runLicenceCheck();
       } catch (error) {
-        console.warn('Could not apply the free plan:', error);
+        console.warn('Could not check the licence:', error);
+      }
+      if (cancelled) return;
+      // - a PC without a licence follows the admin platform's free plan
+      //   (BASIC), so changes to it arrive here
+      if (canApplyFreePlan) {
+        try {
+          await applyFreePlanIfUnlicensed();
+        } catch (error) {
+          console.warn('Could not apply the free plan:', error);
+        }
       }
     }
 
     loadFeatures();
+    const watch = organizationId
+      ? setInterval(() => {
+          reloadFeatureConfigIfChanged();
+        }, FEATURES_WATCH_MS)
+      : null;
     return () => {
       cancelled = true;
+      if (watch) clearInterval(watch);
     };
-  }, [organizationId]);
+  }, [organizationId, isAdmin, canApplyFreePlan]);
 
   const isFeatureEnabled = (featureName) => {
     return features[featureName] ?? false;
