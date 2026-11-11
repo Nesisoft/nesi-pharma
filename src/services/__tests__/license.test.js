@@ -140,7 +140,8 @@ async function reachServer(response = plansResponse()) {
 // An error from licenseApi, shaped as its apiRequest throws them
 const serverError = (status, message, extra = {}) =>
   Object.assign(new Error(message), { status, body: { success: false, error: message }, network: false, unexpected: false, ...extra });
-const networkError = () => Object.assign(new Error('CORS_ERROR: Unable to connect to license server (Failed to fetch).'), { network: true });
+const networkError = () =>
+  Object.assign(new Error('Could not reach the licence server. Check the internet connection and try again.'), { network: true });
 
 const goldRow = (extra = {}) => ({
   id: 'l1',
@@ -780,14 +781,29 @@ describe('License service', () => {
       expect(backend.license).toBeNull();
     });
 
-    it('keeps the licence when the licence server had a problem', async () => {
+    it.each([
+      ['Deactivation failed'],
+      // An answer is an answer, whatever its words (it is not "no connection")
+      ['Failed to fetch the activation record'],
+      ['CORS policy check failed'],
+    ])('keeps the licence when the licence server had a problem (500 %s)', async (message) => {
       useBackend({ license: goldRow() });
-      licenseApi.deactivateLicense.mockRejectedValue(serverError(500, 'Deactivation failed'));
+      licenseApi.deactivateLicense.mockRejectedValue(serverError(500, message));
 
-      await expect(deactivateLicense()).rejects.toThrow('Deactivation failed');
+      await expect(deactivateLicense()).rejects.toThrow(message);
 
       expect(backend.writes.find(([path]) => path === '/licenses/clear')).toBeUndefined();
       expect(backend.license).not.toBeNull();
+    });
+
+    it('still removes the licence from this PC when the licence server can\'t be reached', async () => {
+      useBackend({ license: goldRow() });
+      licenseApi.deactivateLicense.mockRejectedValue(networkError());
+
+      await deactivateLicense();
+
+      expect(backend.writes.find(([path]) => path === '/licenses/clear')).toBeDefined();
+      expect(backend.license).toBeNull();
     });
 
     it('says so when this PC could not remove the licence', async () => {

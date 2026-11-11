@@ -1037,28 +1037,24 @@ export const Settings = () => {
                       {licenseVerification && (
                         <div className={`p-4 rounded-lg ${
                           licenseVerification.valid
-                            ? licenseVerification.corsError || licenseVerification.offlineValidation
+                            ? licenseVerification.offlineValidation
                               ? 'bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800'
                               : 'bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800'
                             : 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800'
                         }`}>
                           {licenseVerification.valid ? (
                             <div className="flex items-center space-x-3">
-                              <CheckCircle className={`w-5 h-5 ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-600' : 'text-green-600'}`} />
+                              <CheckCircle className={`w-5 h-5 ${licenseVerification.offlineValidation ? 'text-yellow-600' : 'text-green-600'}`} />
                               <div>
-                                <p className={`font-medium ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-800 dark:text-yellow-200' : 'text-green-800 dark:text-green-200'}`}>
-                                  {licenseVerification.corsError ? 'License Format Valid (CORS Issue)' :
-                                   licenseVerification.offlineValidation ? 'License Format Valid (Offline)' :
-                                   'License Valid'}
+                                <p className={`font-medium ${licenseVerification.offlineValidation ? 'text-yellow-800 dark:text-yellow-200' : 'text-green-800 dark:text-green-200'}`}>
+                                  {licenseVerification.offlineValidation ? 'License Format Valid (Offline)' : 'License Valid'}
                                 </p>
-                                <p className={`text-sm ${licenseVerification.corsError || licenseVerification.offlineValidation ? 'text-yellow-600 dark:text-yellow-300' : 'text-green-600 dark:text-green-300'}`}>
+                                <p className={`text-sm ${licenseVerification.offlineValidation ? 'text-yellow-600 dark:text-yellow-300' : 'text-green-600 dark:text-green-300'}`}>
                                   Tier: {licenseVerification.tierName} | Status: {licenseVerification.status || 'Ready to activate'}
                                 </p>
-                                {(licenseVerification.corsError || licenseVerification.offlineValidation) && (
+                                {licenseVerification.offlineValidation && (
                                   <p className="text-xs text-yellow-600 dark:text-yellow-400 mt-1">
-                                    {licenseVerification.corsError
-                                      ? 'Server CORS configuration issue. Please configure your server to allow requests from this origin.'
-                                      : 'Server unavailable. Online verification recommended before activation.'}
+                                    Server unavailable. Online verification recommended before activation.
                                   </p>
                                 )}
                               </div>

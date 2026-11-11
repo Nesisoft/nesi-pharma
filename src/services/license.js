@@ -522,7 +522,9 @@ export const deactivateLicense = async () => {
 		log.error("Remote deactivation failed:", remoteError.message);
 		const message = String(remoteError.message || "").trim();
 		const alreadyFree = ALREADY_FREE_ON_SERVER.includes(message);
-		const noConnection = remoteError.network === true || message.includes("CORS") || message.includes("fetch");
+		// licenseApi marks a request that got no answer with network: true
+		// (never guess from the message: an answer can mention "fetch" too)
+		const noConnection = remoteError.network === true;
 		// No connection: clean up here anyway (as before). Any other problem
 		// means the licence may still be active on the server.
 		if (!alreadyFree && !noConnection) {

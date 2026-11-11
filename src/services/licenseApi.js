@@ -98,6 +98,13 @@ const serverError = (message, { status, body = null, network = false, unexpected
 		unexpected,
 	});
 
+// What a pharmacist sees when the licence server can't be reached (the
+// error also has network: true, which is what code should test)
+export const NO_CONNECTION_MESSAGE =
+	"Could not reach the licence server. Check the internet connection and try again.";
+const CONNECTION_LOST_MESSAGE =
+	"The connection to the licence server was cut off. Check the internet connection and try again.";
+
 /**
  * Make API request with error handling
  */
@@ -120,11 +127,10 @@ const apiRequest = async (endpoint, options = {}) => {
 			},
 		});
 	} catch (error) {
-		// No answer at all: offline, DNS, a blocked connection (or CORS)
-		throw serverError(
-			`CORS_ERROR: Unable to connect to license server (${error.message}).`,
-			{ network: true }
-		);
+		// No answer at all: offline, DNS, a blocked connection (or CORS). The
+		// message is shown to the pharmacist as it is (e.g. on Activate); the
+		// technical reason stays in cause.
+		throw Object.assign(serverError(NO_CONNECTION_MESSAGE, { network: true }), { cause: error });
 	}
 
 	// An HTML error page (a proxy, a server waking up) is not JSON
@@ -132,10 +138,10 @@ const apiRequest = async (endpoint, options = {}) => {
 	try {
 		text = await response.text();
 	} catch (error) {
-		throw serverError(`CORS_ERROR: The connection to the license server broke (${error.message}).`, {
-			status: response.status,
-			network: true,
-		});
+		throw Object.assign(
+			serverError(CONNECTION_LOST_MESSAGE, { status: response.status, network: true }),
+			{ cause: error }
+		);
 	}
 	let data = null;
 	try {
@@ -434,11 +440,11 @@ export const checkServerConnection = async () => {
 		await getLicenseTiers();
 		return { connected: true };
 	} catch (error) {
-		const isCorsError = error.message.includes("CORS");
 		return {
 			connected: false,
 			error: error.message,
-			isCorsError,
+			// No answer at all (offline, blocked), as opposed to an error answer
+			network: error.network === true,
 		};
 	}
 };
