@@ -66,11 +66,13 @@ export class ApiError extends Error {
 
 /**
  * Answer with an ApiError's status and errorResponse(); pass any other error
- * on to the error-handling middleware
+ * on to the error-handling middleware. A document saved with a number that
+ * is already used (the unique index refused it) is answered as a 409.
  */
 export function handleRouteError(error, res, next) {
-  if (error instanceof ApiError) {
-    return res.status(error.status).json(errorResponse(error.code, error.message));
+  const apiError = error instanceof ApiError ? error : documentNumberConflict(error);
+  if (apiError) {
+    return res.status(apiError.status).json(errorResponse(apiError.code, apiError.message));
   }
   next(error);
 }
@@ -121,37 +123,215 @@ export function parsePagination(query) {
 }
 
 /**
- * Generate a reference number with prefix
- * Format: PREFIX-YYYY-NNNN
- * @param {object} db - Knex database instance
- * @param {string} table - Table name
- * @param {string} column - Column name for the reference number
- * @param {string} prefix - Prefix for the reference number (e.g., 'SL', 'PO')
- * @param {string} scopeId - The ID value for scoping (organization_id or branch_id)
- * @param {string} scopeColumn - The column to use for scoping (defaults to 'organization_id', can be 'branch_id')
+ * The numbered documents: PREFIX-YYYY-NNNN, one sequence per type, scope
+ * (branch or organization, as below) and year. Sales, returns and cash
+ * sessions are numbered per branch; the others per organization.
+ * (Migration 023 has its own frozen copy of this list.)
  */
-export async function generateReferenceNumber(db, table, column, prefix, scopeId, scopeColumn = 'organization_id') {
-  const year = new Date().getFullYear();
-  const pattern = `${prefix}-${year}-%`;
+export const DOCUMENT_TYPES = Object.freeze({
+  sale: { table: 'sales', column: 'sale_number', prefix: 'SL', scope: 'branch_id', label: 'sale' },
+  return: { table: 'returns', column: 'return_number', prefix: 'RET', scope: 'branch_id', label: 'return' },
+  cash_session: { table: 'cash_sessions', column: 'session_number', prefix: 'CS', scope: 'branch_id', label: 'cash session' },
+  prescription: { table: 'prescriptions', column: 'prescription_number', prefix: 'RX', scope: 'organization_id', label: 'prescription' },
+  purchase_order: { table: 'purchase_orders', column: 'po_number', prefix: 'PO', scope: 'organization_id', label: 'purchase order' },
+  goods_receipt: { table: 'goods_receipts', column: 'grn_number', prefix: 'GRN', scope: 'organization_id', label: 'goods receipt' },
+  supplier_invoice: { table: 'supplier_invoices', column: 'invoice_number', prefix: 'SI', scope: 'organization_id', label: 'supplier invoice' },
+  supplier_payment: { table: 'supplier_payments', column: 'payment_reference', prefix: 'PAY', scope: 'organization_id', label: 'supplier payment' },
+});
 
-  let query = db(table).where(column, 'like', pattern);
+// How many numbers already in use nextDocumentNumber() steps over before it
+// gives up (only rows written outside the counter can be in the way)
+export const DOCUMENT_NUMBER_SKIP_LIMIT = 1000;
 
-  // Only add scope filter if scopeId is provided and the column exists
-  if (scopeId && scopeColumn) {
-    query = query.where(scopeColumn, scopeId);
+// Counter seeds ignore longer numbers: they can't come from this app, and a
+// huge one would stop the sequence (and overflow SQLite's integers)
+const SEED_NUMBER = /^\d{1,9}$/;
+
+function documentType(type) {
+  const spec = DOCUMENT_TYPES[type];
+  if (!spec) {
+    throw new Error(`Unknown document type: ${type}`);
   }
+  return spec;
+}
 
-  const lastRecord = await query.orderBy(column, 'desc').first();
+export function formatDocumentNumber(type, year, number) {
+  return `${documentType(type).prefix}-${year}-${String(number).padStart(4, '0')}`;
+}
 
-  let nextNumber = 1;
-  if (lastRecord && lastRecord[column]) {
-    const match = lastRecord[column].match(/-(\d+)$/);
-    if (match) {
-      nextNumber = parseInt(match[1]) + 1;
+/**
+ * The name of the unique (scope, number) index of a document table
+ * (created by migration 023, re-created by ensureDocumentNumberIndexes())
+ */
+export function documentNumberIndexName(type) {
+  const { table, scope, column } = documentType(type);
+  return `${table}_${scope}_${column}_unique`;
+}
+
+function documentNumberConflictError(spec) {
+  return new ApiError(
+    409,
+    'DOCUMENT_NUMBER_CONFLICT',
+    `This ${spec.label} wasn't saved because its number is already used by another ${spec.label}. ` +
+      'Try again. If it keeps happening, contact Adurofie support.'
+  );
+}
+
+/**
+ * The highest number used for this type, scope and year, from the documents
+ * themselves (0 if none). Counts only numbers in the exact PREFIX-YYYY-N
+ * format with 1 to 9 digits, compared as numbers, never sorted as text.
+ */
+async function highestUsedNumber(trx, spec, scopeId, year) {
+  const start = `${spec.prefix}-${year}-`;
+  // Every number starting with "PREFIX-YYYY-": "." is the character after "-"
+  const numbers = await trx(spec.table)
+    .where(spec.scope, scopeId)
+    .where(spec.column, '>=', start)
+    .where(spec.column, '<', `${spec.prefix}-${year}.`)
+    .pluck(spec.column);
+
+  let highest = 0;
+  for (const value of numbers) {
+    if (typeof value !== 'string' || !value.startsWith(start)) continue;
+    const digits = value.slice(start.length);
+    if (SEED_NUMBER.test(digits)) {
+      highest = Math.max(highest, Number(digits));
     }
   }
+  return highest;
+}
 
-  return `${prefix}-${year}-${String(nextNumber).padStart(4, '0')}`;
+async function documentNumberTaken(trx, spec, scopeId, number) {
+  // Looked up by number alone so SQLite uses the number's index (with the
+  // scope in the WHERE it may scan the whole branch instead); a number is
+  // shared by at most a few branches or organizations
+  const scopes = await trx(spec.table).where(spec.column, number).pluck(spec.scope);
+  return scopes.includes(scopeId);
+}
+
+/**
+ * The next number for a new document, e.g. SL-2026-0042 (four digits or more:
+ * SL-2026-9999 is followed by SL-2026-10000). Call it inside the transaction
+ * that saves the document: the counter row is updated in that transaction, so
+ * a document that isn't saved gives its number back, and the single SQLite
+ * connection serialises concurrent requests.
+ *
+ * - The counter (document_counters) starts at the highest number already
+ *   used, the first time a scope and year is numbered.
+ * - Numbers that are already used (rows written outside the counter, e.g. by
+ *   an import or a hand edit) are skipped. After DOCUMENT_NUMBER_SKIP_LIMIT
+ *   of them it jumps past the highest number used; if even that is taken the
+ *   request fails with a 409 instead of saving a duplicate.
+ *
+ * @param {object} trx - Knex transaction (db.transaction(async (trx) => ...))
+ * @param {string} type - A key of DOCUMENT_TYPES ('sale', 'purchase_order', ...)
+ * @param {string} scopeId - The branch id (sales, returns, cash sessions) or organization id
+ * @param {Date} [date] - Its year goes into the number (this computer's local year)
+ */
+export async function nextDocumentNumber(trx, type, scopeId, date = new Date()) {
+  const spec = documentType(type);
+  if (!trx || !trx.isTransaction) {
+    throw new Error('nextDocumentNumber() must be called with a transaction (db.transaction(async (trx) => ...))');
+  }
+  if (!scopeId) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      spec.scope === 'branch_id'
+        ? `A branch is needed to number this ${spec.label}. Choose a branch, or ask an administrator to assign you one.`
+        : `An organization is needed to number this ${spec.label}.`
+    );
+  }
+
+  const year = date.getFullYear();
+  const key = { document_type: type, scope_id: scopeId, year };
+  const counter = await trx('document_counters').where(key).first('last_number');
+  let number = (counter ? Number(counter.last_number) : await highestUsedNumber(trx, spec, scopeId, year)) + 1;
+
+  let skipped = 0;
+  let restarted = false;
+  while (await documentNumberTaken(trx, spec, scopeId, formatDocumentNumber(type, year, number))) {
+    number += 1;
+    skipped += 1;
+    if (skipped >= DOCUMENT_NUMBER_SKIP_LIMIT) {
+      // Far behind the documents: carry on after the highest number used
+      if (restarted) {
+        log.error({ type, scopeId, year, number }, 'No free document number after the counter');
+        throw documentNumberConflictError(spec);
+      }
+      restarted = true;
+      skipped = 0;
+      number = Math.max(number, (await highestUsedNumber(trx, spec, scopeId, year)) + 1);
+    }
+  }
+  if (!Number.isSafeInteger(number)) {
+    throw documentNumberConflictError(spec);
+  }
+  if (skipped > 0 || restarted) {
+    log.warn({ type, scopeId, year, number }, 'Skipped document numbers that were already used');
+  }
+
+  await trx('document_counters')
+    .insert({ ...key, last_number: number, updated_at: now() })
+    .onConflict(['document_type', 'scope_id', 'year'])
+    .merge(['last_number', 'updated_at']);
+
+  return formatDocumentNumber(type, year, number);
+}
+
+/**
+ * The 409 ApiError for a database error that is a document saved with a
+ * number already used in its scope (the unique index refused it), or null
+ */
+export function documentNumberConflict(error) {
+  if (!error || error instanceof ApiError) return null;
+  const message = String(error.message || '');
+  if (error.code !== 'SQLITE_CONSTRAINT_UNIQUE' && !message.includes('UNIQUE constraint failed')) {
+    return null;
+  }
+  const spec = Object.values(DOCUMENT_TYPES).find(
+    (candidate) =>
+      message.includes(`${candidate.table}.${candidate.column}`) ||
+      message.includes(`'${candidate.table}_${candidate.scope}_${candidate.column}_unique'`)
+  );
+  if (!spec) return null;
+  log.error({ err: error }, 'A document number was already used');
+  return documentNumberConflictError(spec);
+}
+
+/**
+ * Re-create a unique document number index that migration 023 couldn't
+ * create (it logged why). Runs at every start, after the migrations; covers
+ * documents created from now on. Never throws: the counter keeps numbers
+ * unique without the index.
+ */
+export async function ensureDocumentNumberIndexes(db) {
+  const created = [];
+  try {
+    if (!/sqlite/i.test(db.client.config.client || '')) return created;
+    if (!(await db.schema.hasTable('document_counters'))) return created;
+    const existing = new Set(
+      await db('sqlite_master').where('type', 'index').pluck('name')
+    );
+    for (const type of Object.keys(DOCUMENT_TYPES)) {
+      const name = documentNumberIndexName(type);
+      if (existing.has(name)) continue;
+      const { table, scope, column } = DOCUMENT_TYPES[type];
+      try {
+        await db.raw(
+          `CREATE UNIQUE INDEX IF NOT EXISTS ${name} ON ${table} (${scope}, ${column}) WHERE created_at >= '${now()}'`
+        );
+        created.push(name);
+        log.warn({ index: name }, 'Added a missing unique document number index');
+      } catch (error) {
+        log.error({ err: error, index: name }, 'Could not add the unique document number index; numbers still come from document_counters');
+      }
+    }
+  } catch (error) {
+    log.error({ err: error }, 'Could not check the unique document number indexes');
+  }
+  return created;
 }
 
 /**
