@@ -224,6 +224,42 @@ describe('Reports page', () => {
     expect(within(labels).getByText('31 Oct 2026')).toBeInTheDocument();
   });
 
+  it('draws the net sales trend from a zero line, refund-only days below it', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    const trend = (revenues) =>
+      reports.getSalesSummary.mockResolvedValue({
+        totalRevenue: 40,
+        totalRefunds: 15,
+        refundCount: 2,
+        netRevenue: 25,
+        totalTransactions: 3,
+        averageTransaction: 13.33,
+        paymentBreakdown: {},
+        dailyTrend: revenues.map((revenue, index) => ({ date: `2026-11-0${index + 1}`, revenue })),
+      });
+    const bar = (title) => screen.getByTitle(title).querySelector('[data-testid="trend-bar"]');
+
+    // A day with sales, a day with nothing, a day with only a refund
+    trend([10, 0, -10]);
+    const { unmount } = renderReports();
+    await screen.findByTitle('1 Nov 2026: GHS 10.00');
+    // The empty day has no bar (it used to be drawn half height, like a day with sales)
+    expect(bar('2 Nov 2026: GHS 0.00')).toBeNull();
+    // The zero line is half way: the sale goes up from it, the refund down
+    expect(bar('1 Nov 2026: GHS 10.00').style).toMatchObject({ bottom: '50%', height: '50%' });
+    expect(bar('3 Nov 2026: GHS -10.00').style).toMatchObject({ top: '50%', height: '50%' });
+    expect(bar('3 Nov 2026: GHS -10.00').style.backgroundColor).toBe('rgb(239, 68, 68)');
+    unmount();
+
+    // Without refund-only days the zero line is the bottom and the best day is full height
+    trend([1000, 10, 500]);
+    renderReports();
+    await screen.findByTitle('1 Nov 2026: GHS 1000.00');
+    expect(bar('1 Nov 2026: GHS 1000.00').style).toMatchObject({ bottom: '0%', height: '100%' });
+    expect(bar('2 Nov 2026: GHS 10.00').style).toMatchObject({ bottom: '0%', height: '1%' });
+    expect(bar('3 Nov 2026: GHS 500.00').style).toMatchObject({ bottom: '0%', height: '50%' });
+  });
+
   it('shows the dead stock period selector and the card badges', async () => {
     auth.isAdmin = true;
     const { container } = renderReports();

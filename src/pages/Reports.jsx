@@ -99,33 +99,47 @@ const ChangeBadge = ({ value }) => (
   </span>
 );
 
-// One bar per day of the period; the bars get thinner for long periods
+// One bar per day of the period, the bars thinner for long periods. Bars start
+// at a zero line: sales go up from it, a day with more refunds than sales (red)
+// goes down from it, and a day with nothing has no bar.
 const TrendSparkline = ({ data }) => {
   if (!data || data.length === 0) return null;
-  const values = data.map((day) => day.revenue);
-  const max = Math.max(...values);
+  const values = data.map((day) => Number(day.revenue) || 0);
+  const max = Math.max(0, ...values);
   const min = Math.min(0, ...values);
   const range = max - min || 1;
+  // Where the zero line is, as a share of the height from the top
+  const zeroLine = (max / range) * 100;
   const gap = data.length <= 31 ? 'gap-1' : data.length <= 120 ? 'gap-px' : 'gap-0';
 
   return (
     <div
       role="img"
       aria-label={`Net sales per day, ${formatRange(data[0].date, data[data.length - 1].date)}`}
-      className={`flex items-end ${gap} h-16`}
+      className={`relative flex ${gap} h-16`}
     >
-      {data.map((day) => (
-        <div
-          key={day.date}
-          className="flex-1 min-w-0 rounded-t transition-all duration-300"
-          style={{
-            height: `${((day.revenue - min) / range) * 100}%`,
-            minHeight: '4px',
-            backgroundColor: day.revenue < 0 ? '#ef4444' : '#3b82f6',
-          }}
-          title={`${formatDay(day.date)}: ${formatCurrency(day.revenue)}`}
-        />
-      ))}
+      {min < 0 && (
+        <div className="absolute inset-x-0 border-t border-slate-300 dark:border-slate-600" style={{ top: `${zeroLine}%` }} />
+      )}
+      {data.map((day, index) => {
+        const value = values[index];
+        const height = `${(Math.abs(value) / range) * 100}%`;
+        return (
+          <div key={day.date} className="relative flex-1 min-w-0 h-full" title={`${formatDay(day.date)}: ${formatCurrency(day.revenue)}`}>
+            {value !== 0 && (
+              <div
+                data-testid="trend-bar"
+                className={`absolute inset-x-0 transition-all duration-300 ${value < 0 ? 'rounded-b' : 'rounded-t'}`}
+                style={
+                  value < 0
+                    ? { top: `${zeroLine}%`, height, minHeight: '2px', backgroundColor: '#ef4444' }
+                    : { bottom: `${100 - zeroLine}%`, height, minHeight: '2px', backgroundColor: '#3b82f6' }
+                }
+              />
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 };
