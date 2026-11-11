@@ -54,6 +54,7 @@ export async function startTestServer({ dbFile, dataDir, seed = true, setupFlow 
     products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',
+    'system-settings': '../src/routes/systemSettings.js',
   };
 
   const app = express();
