@@ -71,9 +71,10 @@ npm run electron:dist:win   # output in release/
 
 `electron:dist:*` downloads the Node.js runtime that ships inside the installer
 (`scripts/download-node.js`, checked against the nodejs.org checksums), does a clean
-install of the backend's dependencies, and after packaging starts the packaged backend
-with that runtime (`scripts/verify-package.js`). Build with Node.js 22, the same major
-version as the bundled runtime, or the build stops.
+install of the backend's dependencies, and after packaging checks the packaged backend
+with that runtime (`scripts/verify-package.js`): it starts, makes a backup and restores it
+on a fresh install, or the build stops. Build with Node.js 22, the same major version as
+the bundled runtime, or the build stops.
 
 Builds talk to the licence server at https://pharma.nesisoft.com (`.env.production`, baked
 in at build time); `npm run dev` uses `.env` instead (the local admin platform).
@@ -107,6 +108,15 @@ both read its latest release.
 | Safety copies (before updates and restores) | `%APPDATA%\Adurofie PMS\data\safety-copies\` |
 | Backend log | `%APPDATA%\Adurofie PMS\logs\backend.log` |
 | Window size/position | `%APPDATA%\Adurofie PMS\window-state.json` |
+
+Development runs (`npm run electron:dev`) keep everything in `%APPDATA%\Adurofie PMS (dev)`
+instead, so testing on a PC with an installed copy never touches its pharmacy data. To try
+an installer build on such a PC, start it with its own folder (a copy started this way
+never checks for updates, so it can't update the installed copy):
+
+```powershell
+$env:ADUROFIE_USER_DATA_DIR = "C:\temp\adurofie-test"; & "release\win-unpacked\Adurofie PMS.exe"
+```
 
 The backend listens only on `127.0.0.1`, on a free port chosen at every launch, so
 port conflicts with other software are not possible.
