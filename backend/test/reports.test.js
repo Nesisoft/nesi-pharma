@@ -562,6 +562,32 @@ describe('Periods', () => {
     assert.equal((await get('sales-summary?period=month', { branch })).totalTransactions, 3);
   });
 
+  it('compares 29 February with 28 February last year, not with an empty day', async () => {
+    const { localPeriod, previousWindow, sameWindowLastYear, windowDates } = await import('../src/services/reportPeriods.js');
+    const lastYear = (period, now) => {
+      const window = sameWindowLastYear(localPeriod(period, now));
+      return { ...windowDates(window), days: window.days };
+    };
+    const at = (year, month, day) => new Date(year, month - 1, day, 12);
+
+    // 29 Feb 2028 used to give 1 Mar 2027 to 28 Feb 2027 (end before start)
+    assert.deepEqual(lastYear('today', at(2028, 2, 29)), { from: '2027-02-28', to: '2027-02-28', days: 1 });
+    assert.deepEqual(lastYear('yesterday', at(2028, 3, 1)), { from: '2027-02-28', to: '2027-02-28', days: 1 });
+    // The day before stays a whole day
+    assert.deepEqual(lastYear('today', at(2028, 2, 28)), { from: '2027-02-28', to: '2027-02-28', days: 1 });
+    assert.deepEqual(lastYear('today', at(2028, 3, 1)), { from: '2027-03-01', to: '2027-03-01', days: 1 });
+    // A week starting on 29 Feb keeps all its days
+    assert.deepEqual(lastYear('week', at(2028, 3, 6)), { from: '2027-02-28', to: '2027-03-06', days: 7 });
+    // Into a leap year: 28 Feb 2029 against 28 Feb 2028
+    assert.deepEqual(lastYear('today', at(2029, 2, 28)), { from: '2028-02-28', to: '2028-02-28', days: 1 });
+    assert.deepEqual(lastYear('today', at(2026, 11, 11)), { from: '2025-11-11', to: '2025-11-11', days: 1 });
+
+    // Last 12 Months on 29 Feb starts the day after 28 Feb last year
+    assert.deepEqual(windowDates(localPeriod('year', at(2028, 2, 29))), { from: '2027-03-01', to: '2028-02-29' });
+    assert.deepEqual(windowDates(localPeriod('year', at(2026, 11, 11))), { from: '2025-11-12', to: '2026-11-11' });
+    assert.deepEqual(windowDates(previousWindow(localPeriod('today', at(2028, 3, 1)))), { from: '2028-02-29', to: '2028-02-29' });
+  });
+
   it('refuses parameters it cannot use instead of failing', async () => {
     await get('daily-trend?days=100000', { status: 400 });
     await get('daily-trend?days=abc', { status: 400 });

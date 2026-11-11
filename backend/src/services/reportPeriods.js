@@ -31,6 +31,13 @@ export function startOfLocalDay(date) {
   return addDays(date, 0);
 }
 
+// Midnight at the start of the same local date one year earlier. 29 February
+// becomes 28 February (new Date() would roll it over to 1 March).
+export function sameDateLastYear(date) {
+  const shifted = new Date(date.getFullYear() - 1, date.getMonth(), date.getDate());
+  return shifted.getMonth() === date.getMonth() ? shifted : new Date(date.getFullYear() - 1, date.getMonth() + 1, 0);
+}
+
 // YYYY-MM-DD of a local day
 export function localDateKey(date) {
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -70,7 +77,7 @@ export function localPeriod(period, now = new Date()) {
     case 'quarter':
       return lastDays(90, now);
     case 'year':
-      return windowOf(new Date(today.getFullYear() - 1, today.getMonth(), today.getDate() + 1), tomorrow);
+      return windowOf(addDays(sameDateLastYear(today), 1), tomorrow);
     default:
       throw new ApiError(
         400,
@@ -85,10 +92,16 @@ export function previousWindow(window) {
   return windowOf(addDays(window.start, -window.days), window.start);
 }
 
-// The same dates one year earlier
+/**
+ * The same dates one year earlier. The window's first and last days are
+ * moved (not its end, which is the day after): a window holding only
+ * 28 February ends on 29 February in a leap year, and moving that end to
+ * 28 February would leave an empty window. 29 February compares with
+ * 28 February.
+ */
 export function sameWindowLastYear(window) {
-  const shift = (date) => new Date(date.getFullYear() - 1, date.getMonth(), date.getDate());
-  return windowOf(shift(window.start), shift(window.end));
+  const lastDay = sameDateLastYear(addDays(window.end, -1));
+  return windowOf(sameDateLastYear(window.start), addDays(lastDay, 1));
 }
 
 // First and last local day of a window, for labels (YYYY-MM-DD)
