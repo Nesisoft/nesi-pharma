@@ -17,6 +17,20 @@ const CRITICAL_PERCENT = Math.round(CRITICAL_SHARE * 100);
 
 const formatCurrency = (amount) => `GHS ${(Number(amount) || 0).toFixed(2)}`;
 
+// Out of stock with a reorder level of 0: there is no level to count up to, so
+// the API's 0 units needed (and 0 cost) would read as "nothing to order"
+const NO_REORDER_LEVEL = 'No reorder level';
+const NO_REORDER_LEVEL_HINT = 'Set a reorder level on the product to see how many to order';
+const hasNoReorderLevel = (row) => row.stock_status === STOCK_STATUS.OUT_OF_STOCK && !(Number(row.reorder_level) > 0);
+
+// Rows for the export files: say so there too, with the costs left blank
+const exportRows = (rows) =>
+  rows.map((row) =>
+    hasNoReorderLevel(row)
+      ? { ...row, units_needed: NO_REORDER_LEVEL, suggested_order: NO_REORDER_LEVEL, restock_cost: null, estimated_cost: null }
+      : row
+  );
+
 const getStatusBadge = (status) => {
   switch (status) {
     case STOCK_STATUS.OUT_OF_STOCK:
@@ -114,11 +128,10 @@ export const LowStockAlerts = () => {
       accessor: 'units_needed',
       render: (row) => {
         if (row.units_needed > 0) return <span className="font-medium text-red-600">+{row.units_needed}</span>;
-        // Out of stock with a reorder level of 0: there is no level to count up to
-        if (row.stock_status === STOCK_STATUS.OUT_OF_STOCK) {
+        if (hasNoReorderLevel(row)) {
           return (
-            <span className="text-sm text-slate-500" title="Set a reorder level on the product to see how many to order">
-              No reorder level
+            <span className="text-sm text-slate-500" title={NO_REORDER_LEVEL_HINT}>
+              {NO_REORDER_LEVEL}
             </span>
           );
         }
@@ -130,9 +143,12 @@ export const LowStockAlerts = () => {
           {
             header: 'Restock Cost',
             accessor: 'restock_cost',
-            render: (row) => (
-              <span className="font-medium text-slate-900 dark:text-white">{formatCurrency(row.restock_cost)}</span>
-            ),
+            render: (row) =>
+              hasNoReorderLevel(row) ? (
+                <span className="text-slate-500" title={NO_REORDER_LEVEL_HINT}>-</span>
+              ) : (
+                <span className="font-medium text-slate-900 dark:text-white">{formatCurrency(row.restock_cost)}</span>
+              ),
           },
         ]
       : []),
@@ -283,7 +299,7 @@ export const LowStockAlerts = () => {
             ))}
           </div>
           <ExportButton
-            data={alerts}
+            data={exportRows(alerts)}
             columns={[
               { key: 'product_name', header: 'Product' },
               { key: 'product_generic', header: 'Generic Name' },
@@ -299,10 +315,10 @@ export const LowStockAlerts = () => {
             ]}
             filename="low-stock-alerts"
             sheetName="Low Stock Alerts"
-            buttonText="Export Alerts"
+            label="Export Alerts"
           />
           <ExportButton
-            data={reorderList}
+            data={exportRows(reorderList)}
             columns={[
               { key: 'product_name', header: 'Product' },
               { key: 'product_generic', header: 'Generic Name' },
@@ -314,7 +330,7 @@ export const LowStockAlerts = () => {
             ]}
             filename="reorder-list"
             sheetName="Reorder List"
-            buttonText="Export Reorder List"
+            label="Export Reorder List"
           />
         </div>
       </Card>

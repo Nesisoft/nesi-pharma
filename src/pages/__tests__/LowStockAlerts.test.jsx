@@ -32,8 +32,14 @@ vi.mock('@/services/lowStockAlerts', async (importOriginal) => ({
   generateReorderList: vi.fn(),
 }));
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/services/export', () => ({
+  saveCSVNative: vi.fn(async () => ({ canceled: false })),
+  saveExcelNative: vi.fn(async () => ({ canceled: false })),
+  isNativeSaveAvailable: () => false,
+}));
 
 import toast from 'react-hot-toast';
+import { saveCSVNative } from '@/services/export';
 import { getLowStockAlerts, getLowStockSummary, generateReorderList } from '@/services/lowStockAlerts';
 import { ROLE_DEFAULT_PERMISSIONS } from '../../../backend/src/constants/permissions.js';
 import { LowStockAlerts } from '../LowStockAlerts';
@@ -108,19 +114,48 @@ describe('Low Stock Alerts page', () => {
 
   it('says there is no reorder level for an out-of-stock product with a level of 0', async () => {
     auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
-    getLowStockAlerts.mockResolvedValue([
-      ...ROWS,
-      row({ product_id: 'j', product_name: 'Jelly Bandage', current_stock: 0, reorder_level: 0, units_needed: 0, restock_cost: 0, stock_status: 'out_of_stock' }),
-    ]);
+    // As the API returns it: nothing to count up to, so 0 needed and 0 cost
+    const jellyRow = row({
+      product_id: 'j',
+      product_name: 'Jelly Bandage',
+      current_stock: 0,
+      reorder_level: 0,
+      units_needed: 0,
+      suggested_order: 0,
+      restock_cost: 0,
+      estimated_cost: 0,
+      stock_status: 'out_of_stock',
+      priority: 'Out of Stock',
+    });
+    getLowStockAlerts.mockResolvedValue([...ROWS, jellyRow]);
+    generateReorderList.mockResolvedValue([...ROWS, jellyRow]);
     renderPage();
 
     const jelly = (await screen.findByText('Jelly Bandage')).closest('tr');
     expect(within(jelly).getByText('Out of Stock')).toBeInTheDocument();
     expect(within(jelly).getByText('No reorder level')).toBeInTheDocument();
-    // Not a green "0", as if nothing were needed
+    // Not a green "0", as if nothing were needed, nor a restock cost of GHS 0.00
     expect(jelly.querySelector('.text-green-600')).toBeNull();
+    expect(within(jelly).queryByText(/GHS/)).toBeNull();
     const ketoconazole = screen.getByText('Ketoconazole').closest('tr');
     expect(within(ketoconazole).getByText('+8')).toBeInTheDocument();
+    expect(within(ketoconazole).getByText('GHS 40.00')).toBeInTheDocument();
+
+    // The exported files say so too, instead of an order quantity of 0
+    const exported = async (button) => {
+      fireEvent.click(screen.getByRole('button', { name: button }));
+      fireEvent.click(screen.getByRole('button', { name: 'Export as CSV' }));
+      await waitFor(() => expect(saveCSVNative).toHaveBeenCalled());
+      const [data] = saveCSVNative.mock.lastCall;
+      saveCSVNative.mockClear();
+      return Object.fromEntries(data.map((line) => [line.product_name, line]));
+    };
+    const reorder = await exported('Export Reorder List');
+    expect(reorder['Jelly Bandage']).toMatchObject({ suggested_order: 'No reorder level', estimated_cost: null });
+    expect(reorder.Ketoconazole).toMatchObject({ units_needed: 8 });
+    const alertRows = await exported('Export Alerts');
+    expect(alertRows['Jelly Bandage']).toMatchObject({ units_needed: 'No reorder level', restock_cost: null });
+    expect(alertRows.Ketoconazole).toMatchObject({ units_needed: 8, restock_cost: 40 });
   });
 
   it('filters by status', async () => {
