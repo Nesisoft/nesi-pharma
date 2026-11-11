@@ -100,7 +100,7 @@ export async function initializeDatabase() {
     }
     log.info('Migrations completed successfully');
     // An index migration 023 couldn't create (it logged why): try again, and
-    // say so in Settings > Backups while one is still missing
+    // say so in Settings > Backup & Restore while one is still missing
     const { missing } = await ensureDocumentNumberIndexes(db);
     if (backups && missing) {
       await backups.setStartupNotice('DOCUMENT_NUMBER_CHECK_OFF', documentNumberIndexNotice(missing));

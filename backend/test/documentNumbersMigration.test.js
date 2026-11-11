@@ -240,40 +240,65 @@ describe('Document counters migration', () => {
       assert.deepEqual(uniqueIndexesIn(dbFile).map(({ name }) => name).sort(), [...UNIQUE_INDEXES].sort());
     });
 
-    it('shows a notice in Settings > Backups while an index can\'t be added, until it is added', async () => {
-      const { initializeDatabase } = await import('../src/config/database.js');
-      const statusFile = path.join(dataDir, 'backup-status.json');
-      const notices = () =>
-        (fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')).notices || [] : []).filter(
-          ({ code }) => code === 'DOCUMENT_NUMBER_CHECK_OFF'
-        );
-      assert.deepEqual(notices(), []);
+    const statusFile = () => path.join(dataDir, 'backup-status.json');
+    const NOTICE =
+      'Adurofie couldn\'t switch on its extra check against repeated purchase order numbers. ' +
+      'New numbers still come from a counter, so they don\'t repeat. ' +
+      'It tries again at every start; if this message stays, contact Adurofie support.';
 
-      // Two orders saved while the PC's clock was years ahead: "newer" than
-      // any start, so the index can't be built over them
+    /** The startup notices about a missing index in backup-status.json */
+    function checkOffNotices() {
+      const file = statusFile();
+      const notices = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).notices : [];
+      return (Array.isArray(notices) ? notices : []).filter((notice) => notice?.code === 'DOCUMENT_NUMBER_CHECK_OFF');
+    }
+
+    /**
+     * Two orders saved while the PC's clock was years ahead: "newer" than any
+     * start, so the purchase order index can't be built over them. Returns
+     * the two rows.
+     */
+    async function blockPurchaseOrderIndex() {
       await t.db.raw('DROP INDEX purchase_orders_organization_id_po_number_unique');
       const future = '2099-01-01T00:00:00.000Z';
       const rows = [1, 2].map(() => documentRow('purchase_order', owner, `PO-${YEAR}-0099`, { createdAt: future }));
       await t.db('purchase_orders').insert(rows);
+      return rows;
+    }
+
+    it('shows a notice in Settings > Backup & Restore while an index can\'t be added, until it is added', async () => {
+      const { initializeDatabase } = await import('../src/config/database.js');
+      assert.deepEqual(checkOffNotices(), []);
+      const rows = await blockPurchaseOrderIndex();
 
       await initializeDatabase();
-      const shown = notices();
+      const shown = checkOffNotices();
       assert.equal(shown.length, 1);
-      assert.equal(
-        shown[0].message,
-        'Adurofie couldn\'t switch on its extra check against repeated purchase order numbers. ' +
-          'New numbers still come from a counter, so they don\'t repeat. ' +
-          'It tries again at every start; if this message stays, contact Adurofie support.'
-      );
+      assert.equal(shown[0].message, NOTICE);
 
       // Another start that still can't add it keeps that one notice
       await initializeDatabase();
-      assert.deepEqual(notices(), shown);
+      assert.deepEqual(checkOffNotices(), shown);
 
       await t.db('purchase_orders').where('id', rows[1].id).delete();
       await initializeDatabase();
-      assert.deepEqual(notices(), []);
+      assert.deepEqual(checkOffNotices(), []);
       assert.deepEqual(uniqueIndexesIn(dbFile).map(({ name }) => name).sort(), [...UNIQUE_INDEXES].sort());
+      await t.db('purchase_orders').where('id', rows[0].id).delete();
+    });
+
+    it('still starts, and shows the notice, when the backup status file is damaged', async () => {
+      const { initializeDatabase } = await import('../src/config/database.js');
+      const rows = await blockPurchaseOrderIndex();
+      const before = fs.existsSync(statusFile()) ? JSON.parse(fs.readFileSync(statusFile(), 'utf8')) : {};
+      fs.writeFileSync(statusFile(), JSON.stringify({ ...before, notices: 'not a list' }));
+
+      await initializeDatabase();
+
+      assert.deepEqual(checkOffNotices().map(({ message }) => message), [NOTICE]);
+      await t.db('purchase_orders').where('id', rows[1].id).delete();
+      await initializeDatabase();
+      assert.deepEqual(checkOffNotices(), []);
       await t.db('purchase_orders').where('id', rows[0].id).delete();
     });
   });
