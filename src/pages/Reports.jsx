@@ -1048,6 +1048,14 @@ export const Reports = () => {
                 />
               </div>
             </div>
+            {/* Every period but Yesterday ends today, which is compared as a whole day */}
+            {comparePeriod !== 'yesterday' && (
+              <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
+                {comparePeriod === 'today'
+                  ? 'Today is not over yet: it counts sales up to now, against a whole earlier day.'
+                  : `${PERIOD_OPTIONS.find((option) => option.value === comparePeriod)?.label} includes today, which counts sales only up to now.`}
+              </p>
+            )}
           </Card>
 
           {periodComparison && (

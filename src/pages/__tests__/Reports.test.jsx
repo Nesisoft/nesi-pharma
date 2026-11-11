@@ -204,6 +204,22 @@ describe('Reports page', () => {
     await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b1', 'today', 'last_year'));
   });
 
+  it('says when the compared period is not over yet', async () => {
+    auth.isAdmin = true;
+    const { container } = renderReports();
+    fireEvent.click(await screen.findByText('Period Comparison'));
+
+    // Last 7 Days ends today, compared with 7 whole days
+    expect(await screen.findByText('Last 7 Days includes today, which counts sales only up to now.')).toBeInTheDocument();
+
+    fireEvent.change(container.querySelector('select[name="comparePeriod"]'), { target: { value: 'today' } });
+    expect(await screen.findByText('Today is not over yet: it counts sales up to now, against a whole earlier day.')).toBeInTheDocument();
+
+    // Yesterday is a whole day: no note
+    fireEvent.change(container.querySelector('select[name="comparePeriod"]'), { target: { value: 'yesterday' } });
+    await waitFor(() => expect(screen.queryByText(/up to now/)).toBeNull());
+  });
+
   it('draws every day of the period in the net sales trend', async () => {
     auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
     // The last 30 days: 2 Oct to 31 Oct 2026, one refund-only day
