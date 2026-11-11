@@ -172,6 +172,13 @@ changes to backups/restore (they rely on Windows file locking).
   `amount`, `reference`; one `sale_payments` row each) against its own total. Discounts
   need `pos.apply_discount`; `idempotency_key` makes a repeated checkout return the first
   sale.
+- Products have no price: price, cost, batch and expiry live on `inventory` rows (stock
+  batches), and the till sells from a batch. Products > Import CSV (`POST /products/bulk`,
+  rules in `backend/src/services/productImport.js`, file mapping in `src/utils/productCsv.js`)
+  creates products and, for rows with a quantity, opening-stock batches with an
+  `opening_stock` stock movement. It is all or nothing, `dryRun: true` is the screen's
+  check step, and batches already in stock are skipped so a file can be imported twice.
+  Dates are day first (31/03/2027).
 - Money is still stored as floats (REAL): round amounts the server computes with
   `roundMoney()` and read request numbers with `parseNumber()` (`backend/src/utils/helpers.js`).
 - Backups (`backend/src/services/backups.js`, routes `/api/v1/backups`, first-run restore

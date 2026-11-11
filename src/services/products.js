@@ -103,32 +103,25 @@ export const deleteProduct = async (
 };
 
 /**
- * Bulk import products from CSV data
- * Note: organization_id is derived from JWT on backend
+ * Import products and opening stock from CSV rows (src/utils/productCsv.js).
+ * dryRun: only check the rows ("Check file"); nothing is saved.
+ * Resolves with { imported, summary, errors, warnings }. A real import with
+ * problems in the file is refused (status 422); the result is then on
+ * error.details.
  */
-export const bulkImportProducts = async (
-	productsData,
-	organizationId,
-	userId = null,
-	branchId = null
-) => {
-	if (!productsData || productsData.length === 0) {
-		throw new Error("No products to import");
+export const bulkImportProducts = async (rows, { dryRun = false, fileName, pcMonthFirst = false } = {}) => {
+	if (!rows || rows.length === 0) {
+		throw new Error("The file has no product rows");
 	}
 
 	try {
 		const response = await api.post("/products/bulk", {
-			products: productsData,
+			products: rows,
+			dryRun,
+			fileName,
+			pcMonthFirst,
 		});
-
-		return (
-			response.data || {
-				success: 0,
-				failed: 0,
-				skipped: 0,
-				errors: [],
-			}
-		);
+		return response.data;
 	} catch (error) {
 		log.error("Bulk import error:", error);
 		throw error;

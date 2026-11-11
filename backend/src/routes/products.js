@@ -1,9 +1,13 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
+import { requirePermission, hasPermission } from '../middleware/permissions.js';
+import {
+  generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog,
+  ApiError, handleRouteError,
+} from '../utils/helpers.js';
+import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImport.js';
 
 const router = express.Router();
 
@@ -121,6 +125,95 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
     res.status(201).json(successResponse(product));
   } catch (error) {
     next(error);
+  }
+});
+
+/**
+ * POST /api/v1/products/bulk
+ * { products: [row, ...], dryRun?: boolean, fileName?: string }
+ *
+ * Import products and their opening stock from the rows of a CSV file (rules
+ * in services/productImport.js). dryRun: true only checks the rows and says
+ * what would happen ("Check file"); the answer is the same plan either way.
+ * All or nothing: if any row has an error, nothing is imported.
+ */
+router.post('/bulk', requirePermission('products.create'), async (req, res, next) => {
+  try {
+    const { products: rows, dryRun = false, fileName, pcMonthFirst = false } = req.body || {};
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'The file has no product rows.');
+    }
+    if (rows.length > MAX_IMPORT_ROWS) {
+      throw new ApiError(
+        400,
+        'TOO_MANY_ROWS',
+        `The file has ${rows.length} rows; import at most ${MAX_IMPORT_ROWS} at a time by splitting it into smaller files.`
+      );
+    }
+
+    const context = {
+      organizationId: req.organizationId,
+      branchId: req.branchId,
+      canCreateCategories: await hasPermission(req, 'products.manage_categories'),
+      // The screen's PC shows dates month first (US region): see planImport
+      pcMonthFirst: pcMonthFirst === true,
+    };
+
+    const check = async (database) => {
+      const plan = await planImport(database, rows, context);
+      if (plan.batches.length && !(await hasPermission(req, 'inventory.add_stock'))) {
+        throw new ApiError(
+          403,
+          'FORBIDDEN',
+          'Your account can import products but not stock. Remove the quantities from the file, or ask an administrator to import it.'
+        );
+      }
+      if (plan.batches.length && !req.branchId) {
+        throw new ApiError(400, 'NO_BRANCH', 'Your account has no branch, so stock can\'t be added. Ask an administrator to set your branch.');
+      }
+      return plan;
+    };
+
+    const report = (plan, imported) => ({
+      imported,
+      summary: plan.summary,
+      errors: plan.errors,
+      warnings: plan.warnings,
+    });
+
+    if (dryRun) {
+      return res.json(successResponse(report(await check(db), false)));
+    }
+
+    const plan = await db.transaction(async (trx) => {
+      const checked = await check(trx);
+      if (checked.errors.length) {
+        return checked;
+      }
+      await applyImport(trx, checked, {
+        organizationId: req.organizationId,
+        branchId: req.branchId,
+        userId: req.user.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+        fileName: typeof fileName === 'string' ? fileName.slice(0, 200) : null,
+      });
+      return checked;
+    });
+
+    if (plan.errors.length) {
+      return res.status(422).json({
+        success: false,
+        error: {
+          code: 'IMPORT_INVALID',
+          message: `${plan.summary.errorRows} row(s) have problems, so nothing was imported. Fix them and try again.`,
+          details: report(plan, false),
+        },
+      });
+    }
+    res.status(201).json(successResponse(report(plan, true)));
+  } catch (error) {
+    handleRouteError(error, res, next);
   }
 });
 
