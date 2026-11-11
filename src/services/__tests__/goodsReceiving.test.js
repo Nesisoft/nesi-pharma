@@ -3,7 +3,6 @@ import {
   GRN_STATUS,
   GRN_STATUS_LABELS,
   GRN_STATUS_COLORS,
-  generateGRNNumber,
   createGoodsReceiptDraft,
   postGoodsReceipt,
   quickReceive,
@@ -53,24 +52,6 @@ describe('Goods Receiving Service', () => {
       expect(GRN_STATUS_COLORS[GRN_STATUS.DRAFT]).toBe('warning');
       expect(GRN_STATUS_COLORS[GRN_STATUS.POSTED]).toBe('success');
       expect(GRN_STATUS_COLORS[GRN_STATUS.CANCELLED]).toBe('danger');
-    });
-  });
-
-  describe('generateGRNNumber', () => {
-    it('returns GRN number from API', async () => {
-      api.get.mockResolvedValue({ data: { grn_number: 'GRN-0001' } });
-
-      const result = await generateGRNNumber('org-1');
-
-      expect(result).toBe('GRN-0001');
-    });
-
-    it('returns fallback number on API error', async () => {
-      api.get.mockRejectedValue(new Error('Network error'));
-
-      const result = await generateGRNNumber('org-1');
-
-      expect(result).toMatch(/^GRN-\d+$/);
     });
   });
 

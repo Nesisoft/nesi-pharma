@@ -472,9 +472,6 @@ export const POS = () => {
         submittingRef.current = true;
         setIsSubmitting(true);
         try {
-            // Create sale
-            const saleNumber = `SALE-${Date.now()}`;
-
             // Determine payment method display for mixed payments
             const displayPaymentMethod = paymentMethod === 'Mixed'
                 ? 'Mixed (' + paymentSplits.map(s => s.method).join(', ') + ')'
@@ -491,12 +488,12 @@ export const POS = () => {
                 changeAmount = change;
             }
 
-            // Create sale using service (includes audit logging)
+            // Create sale using service (includes audit logging); the backend
+            // gives the sale its number
             const { id: saleId } = await createSale({
                 branchId,
                 organizationId,
                 userId,
-                saleNumber,
                 subtotal,
                 discountAmount,
                 totalAmount: total,
