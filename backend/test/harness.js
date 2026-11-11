@@ -27,8 +27,16 @@ export const TEST_PASSWORD = 'Test-password-1';
  * - setupFlow: also mount the setup routes and the setup guard, in the same
  *   order as src/index.js
  * - migrate: run the migrations (default true)
+ * - roles: the users to seed, one per role (default admin, cashier, pharmacist)
  */
-export async function startTestServer({ dbFile, dataDir, seed = true, setupFlow = false, migrate = true } = {}) {
+export async function startTestServer({
+  dbFile,
+  dataDir,
+  seed = true,
+  setupFlow = false,
+  migrate = true,
+  roles = ['admin', 'cashier', 'pharmacist'],
+} = {}) {
   if (dbFile) process.env.TEST_DB_PATH = dbFile;
   if (dataDir) process.env.DATA_DIR = dataDir;
 
@@ -54,6 +62,8 @@ export async function startTestServer({ dbFile, dataDir, seed = true, setupFlow 
     products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',
+    reports: '../src/routes/reports.js',
+    alerts: '../src/routes/alerts.js',
   };
 
   const app = express();
@@ -117,7 +127,7 @@ export async function startTestServer({ dbFile, dataDir, seed = true, setupFlow 
     await db('branches').insert(branch);
 
     const passwordHash = await bcrypt.hash(TEST_PASSWORD, 4);
-    for (const role of ['admin', 'cashier', 'pharmacist']) {
+    for (const role of roles) {
       const user = {
         id: generateId(),
         organization_id: organization.id,
