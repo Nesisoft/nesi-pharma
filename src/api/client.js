@@ -271,8 +271,6 @@ export const api = {
 
 	// Reports
 	reports: {
-		sales: (params) => api.get("/reports/sales", params),
-		inventory: (params) => api.get("/reports/inventory", params),
 		expiry: (params) => api.get("/reports/expiry", params),
 	},
 

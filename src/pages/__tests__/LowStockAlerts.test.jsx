@@ -1,0 +1,131 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+// The common components pull in the theme store, which reads matchMedia at import time
+vi.hoisted(() => {
+  window.matchMedia ??= (query) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  });
+});
+
+const auth = vi.hoisted(() => ({ permissions: [] }));
+vi.mock('@/hooks/useAuth', () => ({
+  useAuth: () => ({
+    branchId: 'b1',
+    hasPermission: (...required) => required.some((p) => auth.permissions.includes(p)),
+  }),
+}));
+vi.mock('@/hooks/useFeature', () => ({
+  useFeature: () => ({ isEnabled: true, loading: false }),
+}));
+vi.mock('@/api/client', () => ({ default: {}, api: {} }));
+vi.mock('@/services/lowStockAlerts', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getLowStockAlerts: vi.fn(),
+  getLowStockSummary: vi.fn(),
+  generateReorderList: vi.fn(),
+}));
+vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+
+import toast from 'react-hot-toast';
+import { getLowStockAlerts, getLowStockSummary, generateReorderList } from '@/services/lowStockAlerts';
+import { ROLE_DEFAULT_PERMISSIONS } from '../../../backend/src/constants/permissions.js';
+import { LowStockAlerts } from '../LowStockAlerts';
+
+// Rows as GET /alerts/stock returns them (see backend/test/stockAlerts.test.js)
+const row = (fields) => ({
+  product_generic: null,
+  expired_stock: 0,
+  reorder_level: 10,
+  batch_count: 1,
+  unit_cost: 5,
+  ...fields,
+});
+
+const ROWS = [
+  row({ product_id: 'd', product_name: 'Doxycycline', current_stock: 0, expired_stock: 50, batch_count: 0, units_needed: 10, restock_cost: 50, stock_status: 'out_of_stock' }),
+  row({ product_id: 'k', product_name: 'Ketoconazole', current_stock: 2, units_needed: 8, restock_cost: 40, stock_status: 'critical' }),
+  row({ product_id: 'b', product_name: 'Bisacodyl', current_stock: 9, batch_count: 2, units_needed: 1, restock_cost: 5, stock_status: 'low' }),
+];
+
+const SUMMARY = {
+  out_of_stock: { count: 1, restock_cost: 50 },
+  critical: { count: 1, restock_cost: 40 },
+  low: { count: 1, restock_cost: 5 },
+  total: { count: 3, restock_cost: 95 },
+};
+
+const withoutCosts = (object) => ({ ...object, unit_cost: null, restock_cost: null, estimated_cost: null });
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <LowStockAlerts />
+    </MemoryRouter>
+  );
+}
+
+describe('Low Stock Alerts page', () => {
+  beforeEach(() => {
+    getLowStockAlerts.mockResolvedValue(ROWS);
+    getLowStockSummary.mockResolvedValue(SUMMARY);
+    generateReorderList.mockResolvedValue(ROWS);
+  });
+
+  it('shows the counts, statuses, units needed and restock costs', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    renderPage();
+
+    const table = (await screen.findByText('Ketoconazole')).closest('table');
+    expect(screen.getByRole('button', { name: 'Out of Stock (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Critical (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Low Stock (1)' })).toBeInTheDocument();
+    expect(screen.getByText('25% of reorder level or less')).toBeInTheDocument();
+    expect(screen.getAllByText('GHS 95.00').length).toBeGreaterThan(0);
+
+    const ketoconazole = within(table).getByText('Ketoconazole').closest('tr');
+    expect(within(ketoconazole).getByText('Critical')).toBeInTheDocument();
+    expect(within(ketoconazole).getByText('+8')).toBeInTheDocument();
+    expect(within(ketoconazole).getByText('GHS 40.00')).toBeInTheDocument();
+    expect(within(ketoconazole).getByText('1 batch')).toBeInTheDocument();
+
+    const bisacodyl = within(table).getByText('Bisacodyl').closest('tr');
+    expect(within(bisacodyl).getByText('Low Stock')).toBeInTheDocument();
+    expect(within(bisacodyl).getByText('2 batches')).toBeInTheDocument();
+
+    const doxycycline = within(table).getByText('Doxycycline').closest('tr');
+    expect(within(doxycycline).getByText('Out of Stock')).toBeInTheDocument();
+    expect(within(doxycycline).getByText('50 expired units not counted')).toBeInTheDocument();
+    expect(within(table).queryByText('Adequate')).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('filters by status', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Critical (1)' }));
+    await waitFor(() =>
+      expect(getLowStockAlerts).toHaveBeenLastCalledWith('b1', { status: 'critical', searchTerm: '' })
+    );
+  });
+
+  it('hides restock costs from users who cannot see cost prices', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.cashier;
+    getLowStockAlerts.mockResolvedValue(ROWS.map(withoutCosts));
+    getLowStockSummary.mockResolvedValue(
+      Object.fromEntries(Object.entries(SUMMARY).map(([key, tally]) => [key, { ...tally, restock_cost: null }]))
+    );
+    renderPage();
+
+    expect(await screen.findByText('Ketoconazole')).toBeInTheDocument();
+    expect(screen.queryByText('Restock Cost')).toBeNull();
+    expect(screen.queryByText('Est. Restock Cost')).toBeNull();
+    expect(screen.queryByText(/GHS/)).toBeNull();
+  });
+});

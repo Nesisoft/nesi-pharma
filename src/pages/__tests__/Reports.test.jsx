@@ -1,0 +1,207 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+// The common components pull in the theme store, which reads matchMedia at import time
+vi.hoisted(() => {
+  window.matchMedia ??= (query) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  });
+});
+
+// Permissions of the signed-in user (role defaults from the catalogue)
+const auth = vi.hoisted(() => ({ permissions: [], isAdmin: false }));
+vi.mock('@/hooks/useAuth', () => ({
+  useAuth: () => ({
+    branchId: 'b1',
+    hasPermission: (...required) => auth.isAdmin || required.some((p) => auth.permissions.includes(p)),
+  }),
+}));
+vi.mock('@/hooks/useFeatures', () => ({
+  useFeatures: () => ({
+    hasAdvancedReports: true,
+    hasInventoryReports: true,
+    hasPeriodComparison: true,
+    hasSalesAnalytics: true,
+  }),
+}));
+vi.mock('@/api/client', () => ({ default: {}, api: {} }));
+vi.mock('@/services/receipt', () => ({
+  formatCurrency: (amount) => `GHS ${Number(amount).toFixed(2)}`,
+}));
+vi.mock('@/services/reports', () => ({
+  getSalesSummary: vi.fn(),
+  getTopSellingProducts: vi.fn(),
+  getLowStockReport: vi.fn(),
+  getExpiringProductsReport: vi.fn(),
+  getOutOfStockReport: vi.fn(),
+  getInventoryValueReport: vi.fn(),
+  getSalesByHourReport: vi.fn(),
+  getProfitMarginReport: vi.fn(),
+  getSalesByCategoryReport: vi.fn(),
+  getBatchWiseStockReport: vi.fn(),
+  getPeriodComparisonReport: vi.fn(),
+  getDeadStockReport: vi.fn(),
+}));
+vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+
+import toast from 'react-hot-toast';
+import * as reports from '@/services/reports';
+import { ROLE_DEFAULT_PERMISSIONS } from '../../../backend/src/constants/permissions.js';
+import { Reports } from '../Reports';
+
+const periodStats = (label, netRevenue, extra = {}) => ({
+  label,
+  from: '2026-11-05',
+  to: '2026-11-11',
+  totalRevenue: netRevenue,
+  totalRefunds: 0,
+  netRevenue,
+  transactions: 3,
+  itemsSold: 4,
+  avgTransaction: 10,
+  ...extra,
+});
+
+function mockReports() {
+  reports.getSalesSummary.mockResolvedValue({
+    totalRevenue: 40,
+    totalRefunds: 15,
+    refundCount: 2,
+    netRevenue: 25,
+    totalTransactions: 3,
+    averageTransaction: 13.33,
+    paymentBreakdown: { Cash: { amount: 40, count: 3 } },
+    dailyTrend: [{ date: '2026-11-11', revenue: 25 }],
+  });
+  reports.getTopSellingProducts.mockResolvedValue([]);
+  reports.getLowStockReport.mockResolvedValue([
+    { id: 'p1', name: 'Paracetamol', genericName: null, currentStock: 2, reorderLevel: 10, status: 'critical' },
+    { id: 'p2', name: 'Ibuprofen', genericName: null, currentStock: 9, reorderLevel: 10, status: 'low' },
+  ]);
+  reports.getExpiringProductsReport.mockResolvedValue([]);
+  reports.getOutOfStockReport.mockResolvedValue([]);
+  reports.getInventoryValueReport.mockResolvedValue({
+    totalCostValue: 100,
+    totalRetailValue: 200,
+    potentialProfit: 100,
+    expiredCostValue: 0,
+    categoryBreakdown: {},
+  });
+  reports.getSalesByHourReport.mockResolvedValue(
+    Array.from({ length: 24 }, (_, hour) => ({ hour, label: `${hour}:00`, transactions: 0, revenue: 0 }))
+  );
+  reports.getProfitMarginReport.mockResolvedValue({
+    totalRevenue: 40,
+    totalRefunds: 15,
+    netRevenue: 25,
+    totalCost: 10,
+    grossProfit: 15,
+    profitMargin: '60.00',
+  });
+  reports.getSalesByCategoryReport.mockResolvedValue({
+    categories: [{ category: 'Analgesics', quantity: 2, grossSales: 40, refunds: 15, revenue: 25, revenuePercentage: '100.0' }],
+    totalRevenue: 40,
+    netRevenue: 25,
+    totalQuantity: 2,
+    totalCategories: 1,
+  });
+  reports.getBatchWiseStockReport.mockResolvedValue({ batches: [], summary: {} });
+  reports.getPeriodComparisonReport.mockResolvedValue({
+    period1: periodStats('Last 7 Days', 25),
+    period2: periodStats('Previous 7 Days', 0),
+    changes: { revenue: null, transactions: '50.0', itemsSold: null, avgTransaction: null },
+  });
+  reports.getDeadStockReport.mockResolvedValue({ products: [], summary: { totalProducts: 0, thresholdDays: 90 } });
+}
+
+function renderReports() {
+  return render(
+    <MemoryRouter>
+      <Reports />
+    </MemoryRouter>
+  );
+}
+
+describe('Reports page', () => {
+  beforeEach(() => {
+    auth.isAdmin = false;
+    auth.permissions = [];
+    mockReports();
+  });
+
+  it('shows a pharmacist the sales figures without cost or profit, and no error', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    renderReports();
+
+    expect(await screen.findByText('Gross Sales')).toBeInTheDocument();
+    expect(screen.getByText('GHS 40.00', { selector: 'p' })).toBeInTheDocument();
+    expect(screen.getByText('Refunds')).toBeInTheDocument();
+    expect(screen.getByText('GHS 15.00')).toBeInTheDocument();
+    expect(screen.getByText('Gross sales less refunds')).toBeInTheDocument();
+    expect(screen.getAllByText('GHS 25.00').length).toBeGreaterThan(0);
+    expect(reports.getProfitMarginReport).not.toHaveBeenCalled();
+    expect(screen.queryByText('Profit Margin')).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: 'Profit' })).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('gives a technician no advanced or cost reports', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.technician;
+    renderReports();
+
+    expect(await screen.findByText('Gross Sales')).toBeInTheDocument();
+    expect(screen.queryByText('Period Comparison')).toBeNull();
+    expect(screen.queryByText('Sales by Hour')).toBeNull();
+    expect(reports.getSalesByHourReport).not.toHaveBeenCalled();
+    expect(reports.getPeriodComparisonReport).not.toHaveBeenCalled();
+    expect(reports.getInventoryValueReport).not.toHaveBeenCalled();
+    expect(reports.getProfitMarginReport).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps the other reports when one fails', async () => {
+    auth.isAdmin = true;
+    reports.getSalesByHourReport.mockRejectedValue(new Error('offline'));
+    renderReports();
+
+    expect(await screen.findByText('Gross Sales')).toBeInTheDocument();
+    expect(screen.getByText('60.00%')).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith('Could not load: Sales by hour');
+  });
+
+  it('reloads the comparison with the period just chosen', async () => {
+    auth.isAdmin = true;
+    const { container } = renderReports();
+    fireEvent.click(await screen.findByText('Period Comparison'));
+
+    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenCalledWith('b1', 'week', 'previous'));
+    // Nothing earlier to compare with shows a dash, not 0% or 100%
+    expect((await screen.findAllByTitle('Nothing to compare with in the earlier period')).length).toBeGreaterThan(0);
+
+    fireEvent.change(container.querySelector('select[name="comparePeriod"]'), { target: { value: 'today' } });
+    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b1', 'today', 'previous'));
+
+    fireEvent.change(container.querySelector('select[name="compareTo"]'), { target: { value: 'last_year' } });
+    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b1', 'today', 'last_year'));
+  });
+
+  it('shows the dead stock period selector and the card badges', async () => {
+    auth.isAdmin = true;
+    const { container } = renderReports();
+    fireEvent.click(await screen.findByText('Inventory Reports'));
+
+    const header = screen.getByText('Low Stock Alert').parentElement.parentElement;
+    expect(within(header).getByText('2')).toBeInTheDocument();
+
+    const select = container.querySelector('select[name="deadStockDays"]');
+    expect(select).not.toBeNull();
+    fireEvent.change(select, { target: { value: '30' } });
+    await waitFor(() => expect(reports.getDeadStockReport).toHaveBeenLastCalledWith('b1', 30));
+  });
+});

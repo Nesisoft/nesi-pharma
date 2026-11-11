@@ -10,6 +10,7 @@ import { ADJUSTMENT_REASON_LABELS, REASON_DIRECTION } from '@/services/stockAdju
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { ValidationRules } from '@/utils/validation';
 import { getFEFORecommendations } from '@/services/reports';
+import { STOCK_STATUS, STOCK_STATUS_LABELS, stockStatus, needsReorder } from '@/services/lowStockAlerts';
 import toast from 'react-hot-toast';
 
 export const Inventory = () => {
@@ -230,7 +231,8 @@ export const Inventory = () => {
 
     // Apply filter
     if (filter === 'low-stock') {
-      filtered = filtered.filter(item => item.quantity_in_stock <= item.reorder_level);
+      // Batches of products whose sellable stock (all batches) needs reordering
+      filtered = filtered.filter(item => needsReorder(item.product_stock_status));
     } else if (filter === 'expiring') {
       const ninetyDaysFromNow = new Date();
       ninetyDaysFromNow.setDate(ninetyDaysFromNow.getDate() + 90);
@@ -249,10 +251,13 @@ export const Inventory = () => {
     return Math.ceil((expiry - today) / (1000 * 60 * 60 * 24));
   };
 
-  const getStockStatus = (quantity, reorderLevel) => {
-    if (quantity === 0) return { variant: 'danger', label: 'Out of Stock' };
-    if (quantity <= reorderLevel) return { variant: 'warning', label: 'Low Stock' };
-    return { variant: 'success', label: 'In Stock' };
+  // Judged per product on its sellable stock in all batches (product_stock),
+  // not on this one batch; the server leaves it out for deactivated products
+  const getStockStatus = (row) => {
+    if (row.product_stock_status === null) return { variant: 'gray', label: 'Product inactive' };
+    const status = row.product_stock_status ?? stockStatus(row.product_stock ?? row.quantity_in_stock, row.reorder_level);
+    const variant = status === STOCK_STATUS.OK ? 'success' : status === STOCK_STATUS.LOW ? 'warning' : 'danger';
+    return { variant, label: STOCK_STATUS_LABELS[status] || STOCK_STATUS_LABELS[STOCK_STATUS.OK] };
   };
 
   // Open adjustment modal
@@ -331,11 +336,16 @@ export const Inventory = () => {
     {
       header: 'Stock',
       render: (row) => {
-        const status = getStockStatus(row.quantity_in_stock, row.reorder_level);
+        const status = getStockStatus(row);
         return (
-          <div className="flex items-center space-x-2">
-            <span className="font-medium">{row.quantity_in_stock}</span>
-            <Badge variant={status.variant} size="sm">{status.label}</Badge>
+          <div>
+            <div className="flex items-center space-x-2">
+              <span className="font-medium">{row.quantity_in_stock}</span>
+              <Badge variant={status.variant} size="sm">{status.label}</Badge>
+            </div>
+            {row.product_stock !== undefined && row.product_stock !== row.quantity_in_stock && (
+              <p className="text-xs text-slate-500 mt-0.5">{row.product_stock} sellable in all batches</p>
+            )}
           </div>
         );
       },
@@ -383,7 +393,10 @@ export const Inventory = () => {
   ];
 
   const filteredInventory = getFilteredInventory();
-  const lowStockCount = inventory.filter(i => i.quantity_in_stock <= i.reorder_level).length;
+  // Products (not batches) at or below their reorder level, or out of stock
+  const lowStockCount = new Set(
+    inventory.filter(i => needsReorder(i.product_stock_status)).map(i => i.product_id)
+  ).size;
   const expiringCount = inventory.filter(i => {
     const daysLeft = getDaysUntilExpiry(i.expiry_date);
     return daysLeft <= 90 && daysLeft > 0;
@@ -401,7 +414,7 @@ export const Inventory = () => {
         <Alert
           type="warning"
           title="Low Stock Alert"
-          message={`${lowStockCount} items are below reorder level.`}
+          message={`${lowStockCount} product${lowStockCount === 1 ? ' is' : 's are'} at or below the reorder level or out of stock.`}
         />
       )}
 
@@ -609,7 +622,7 @@ export const Inventory = () => {
               onChange={(e) => setFilter(e.target.value)}
               options={[
                 { value: 'all', label: 'All Items' },
-                { value: 'low-stock', label: `Low Stock (${lowStockCount})` },
+                { value: 'low-stock', label: `Low or Out of Stock (${lowStockCount})` },
                 { value: 'expiring', label: `Expiring Soon (${expiringCount})` },
               ]}
             />
