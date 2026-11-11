@@ -39,15 +39,6 @@ These produce wrong numbers or lost data today. Do them before new features.
    - Electron's before-quit should wait for (or warn about) a running restore; today a quit
      mid-restore is recovered at the next start through restore-pending.json.
    - Encrypt backups: they hold password hashes and customer/prescription data.
-   - Not tested yet: an installer build (`npm run electron:dist:win`) with backups. Check
-     that the worker thread (`backend/src/services/backupWorker.js`) runs under the bundled
-     Node, and extend `scripts/verify-package.js` to make and check a backup with the
-     packaged backend.
-   - Not tested yet: backups in the Electron window itself (native file and folder pickers,
-     "Open backups folder", restore, first-run restore). Do it after the next item, so a test
-     restore can't overwrite real data.
-   - `npm run electron:dev` uses the same `%APPDATA%\Adurofie PMS` as an installed copy;
-     give dev runs their own userData before testing restores on a PC with real data.
    - Drop the unused `backup_history` / `backup_schedules` tables.
 3. **Reports**: revenue excludes partially refunded sales, refunds always 0, low-stock is
    per batch instead of per product, cash expected-balance preview and close disagree.

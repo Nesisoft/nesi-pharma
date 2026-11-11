@@ -35,6 +35,12 @@ changes to backups/restore (they rely on Windows file locking).
   `backend/src/routes`, migrations in `backend/src/db/migrations` (`NNN_description.js`,
   run automatically at startup by `initializeDatabase()`).
 - Data: `%APPDATA%\Adurofie PMS\data\pharmacy.db`; backend log: `...\logs\backend.log`.
+  Development runs (`npm run electron:dev`, anything not packaged) use
+  `%APPDATA%\Adurofie PMS (dev)` instead, so testing can't touch an installed copy's data;
+  `ADUROFIE_USER_DATA_DIR` overrides both (`configureUserDataPath()` in `electron/main.js`,
+  which must run before anything reads userData). A copy started with that variable is a
+  test copy and never checks for updates (`updatesEnabled`): its updater would install
+  over the real installation and close the pharmacy's running app.
 
 ## Backend connection (do not reintroduce fixed ports)
 
@@ -100,10 +106,18 @@ changes to backups/restore (they rely on Windows file locking).
   bundled Node (`NODE_VERSION` in `scripts/download-node.js`, Node 22 LTS). Build with the
   same Node major: `download-node.js` refuses to run otherwise (and checks the download
   against nodejs.org SHASUMS256). `scripts/verify-package.js` runs as electron-builder's
-  `afterPack` hook - it loads better-sqlite3 and starts the packaged backend with the
-  bundled Node, so an ABI mismatch fails the build instead of every customer PC
-  (`npm run verify:package` re-checks `release/win-unpacked`). To move to a newer Node,
-  change `NODE_VERSION` and build with that major.
+  `afterPack` hook - with the bundled Node it loads better-sqlite3, starts the packaged
+  backend, sets up a pharmacy through the API, makes a backup and restores it on a second
+  fresh install (first-run restore), so an ABI mismatch or a backup worker that can't run
+  fails the build instead of every customer PC (`npm run verify:package` re-checks
+  `release/win-unpacked`). To move to a newer Node, change `NODE_VERSION` and build with
+  that major.
+- If `npm run electron:dev` says "Electron failed to install correctly", the Electron
+  binary was never unpacked (for example after `npm ci --ignore-scripts`, or with
+  `ELECTRON_SKIP_BINARY_DOWNLOAD` set, as CI does). Clear that variable and run
+  `node node_modules/electron/install.js`; with it set, the script silently does nothing.
+  It downloads Electron (about 140 MB) unless an earlier npm install left the zip in
+  `%LOCALAPPDATA%\electron\Cache\<hash>\` - it doesn't use the zip electron-builder caches.
 - electron-builder never copies the top-level `node_modules` of an `extraResources`
   folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
 - `VITE_LICENSE_API_URL` is baked in at build time: `.env.production` sets

@@ -1,6 +1,10 @@
 /**
- * Smoke-test a packaged app: the bundled Node.js must load the backend's
- * native modules (better-sqlite3) and start the backend on a fresh database.
+ * Smoke-test a packaged app with the Node.js runtime it ships:
+ * 1. the backend's native modules (better-sqlite3) load;
+ * 2. the backend starts on a fresh database and answers its health check;
+ * 3. backups and restore work: a pharmacy is set up, makes a backup (SQLite's
+ *    backup API, checked in a worker thread), and a second fresh install
+ *    restores that backup in the first-run wizard and signs in to it.
  *
  * Runs as electron-builder's afterPack hook, so a broken package fails the
  * build before an installer is made. To check an existing build:
@@ -8,6 +12,7 @@
  */
 
 import { execFileSync, spawn } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -17,6 +22,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const BACKEND_START_TIMEOUT_MS = 60000;
+const BACKEND_STOP_TIMEOUT_MS = 10000;
+const REQUEST_TIMEOUT_MS = 120000;
+const CHECK_PHARMACY_NAME = 'Package Check Pharmacy';
 
 // electron-builder's unpacked output folder per build machine platform
 const DEFAULT_APP_OUT_DIRS = {
@@ -50,81 +58,211 @@ function checkNativeModules(nodeExecutable, backendDir) {
 }
 
 /**
- * Start the backend the way electron/main.js does (IPC "ready" message,
- * any free loopback port), check /api/v1/health, then shut it down
+ * Start the backend the way electron/main.js does (IPC "ready" message, any
+ * free loopback port, a client token), with its data in dataDir. Resolves
+ * once /api/v1/health answers, with { port, request(), stop() }.
  */
-async function checkBackendStarts(nodeExecutable, backendDir) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adurofie-verify-'));
-  try {
-    await new Promise((resolve, reject) => {
-      let output = '';
-      let settled = false;
+function startBackend(nodeExecutable, backendDir, dataDir) {
+  const clientToken = crypto.randomBytes(32).toString('hex');
+  let output = '';
+  let exited = false;
+  let exitInfo = null;
+  let onExit = null;
 
-      const child = spawn(nodeExecutable, [path.join('src', 'index.js')], {
-        cwd: backendDir,
-        env: {
-          ...process.env,
-          NODE_ENV: 'development',
-          HOST: '127.0.0.1',
-          PORT: '0',
-          DB_PATH: path.join(dataDir, 'pharmacy.db'),
-          DATA_DIR: dataDir,
-        },
-        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        windowsHide: true,
-      });
+  return new Promise((resolve, reject) => {
+    let settled = false;
 
-      const timer = setTimeout(() => {
-        fail(new Error(`The backend did not start within ${BACKEND_START_TIMEOUT_MS / 1000} seconds.`));
-      }, BACKEND_START_TIMEOUT_MS);
+    const child = spawn(nodeExecutable, [path.join('src', 'index.js')], {
+      cwd: backendDir,
+      env: {
+        ...process.env,
+        NODE_ENV: 'development',
+        HOST: '127.0.0.1',
+        PORT: '0',
+        BACKEND_CLIENT_TOKEN: clientToken,
+        DB_PATH: path.join(dataDir, 'pharmacy.db'),
+        DATA_DIR: dataDir,
+      },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      windowsHide: true,
+    });
+    // 'close' comes after the last output, so a dying backend's final words arrive
+    const closed = new Promise((resolveClosed) => child.once('close', resolveClosed));
 
-      function fail(error) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        child.kill();
-        error.message += `\n--- backend output ---\n${output.trim()}`;
-        reject(error);
+    const withOutput = (error) => {
+      error.message += `\n--- backend output ---\n${output.trim()}`;
+      return error;
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error(`The backend did not start within ${BACKEND_START_TIMEOUT_MS / 1000} seconds.`));
+    }, BACKEND_START_TIMEOUT_MS);
+
+    function fail(error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // SIGKILL: on Linux/macOS the backend traps SIGTERM, which a stuck backend never handles
+      child.kill('SIGKILL');
+      reject(withOutput(error));
+    }
+
+    child.stdout.on('data', (data) => { output += data; });
+    child.stderr.on('data', (data) => { output += data; });
+    child.on('error', fail);
+    child.on('exit', (code, signal) => {
+      exited = true;
+      exitInfo = { code, signal };
+      onExit?.();
+      fail(new Error(`The backend exited (code: ${code}, signal: ${signal}) before it was ready.`));
+    });
+
+    child.on('message', async (message) => {
+      if (message?.type === 'error') {
+        fail(new Error(`The backend failed to start: ${message.message}`));
+        return;
+      }
+      if (message?.type !== 'ready' || settled) return;
+
+      const baseUrl = `http://127.0.0.1:${message.port}/api/v1`;
+
+      /**
+       * Call the API as the app does; resolves with the response's data and
+       * throws with the backend's error code and message otherwise
+       */
+      async function request(method, route, { body, token } = {}) {
+        let response;
+        let text;
+        try {
+          response = await fetch(`${baseUrl}${route}`, {
+            method,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Client-Token': clientToken,
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          });
+          text = await response.text();
+        } catch (error) {
+          // The backend crashed (e.g. natively, in SQLite or the backup worker)
+          // or hung: say which step, how it ended, and what it printed
+          await Promise.race([closed, new Promise((resolveWait) => setTimeout(resolveWait, 1000))]);
+          const ended = exitInfo ? ` The backend exited (code: ${exitInfo.code}, signal: ${exitInfo.signal}).` : '';
+          throw withOutput(new Error(`${method} ${route} failed: ${error.cause?.message ?? error.message}.${ended}`, { cause: error }));
+        }
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          // reported below
+        }
+        if (!response.ok || !json?.success) {
+          const reason = json?.error ? `${json.error.code}: ${json.error.message}` : text.slice(0, 500);
+          throw withOutput(new Error(`${method} ${route} failed with HTTP ${response.status} (${reason})`));
+        }
+        return json.data;
       }
 
-      child.stdout.on('data', (data) => { output += data; });
-      child.stderr.on('data', (data) => { output += data; });
-      child.on('error', fail);
-
-      child.on('message', async (message) => {
-        if (message?.type === 'error') {
-          fail(new Error(`The backend failed to start: ${message.message}`));
-          return;
-        }
-        if (message?.type !== 'ready') return;
-
-        try {
-          const response = await fetch(`http://127.0.0.1:${message.port}/api/v1/health`);
-          const body = await response.json();
-          if (!response.ok || !body.success) {
-            throw new Error(`Health check failed: HTTP ${response.status} ${JSON.stringify(body)}`);
+      function stop() {
+        return new Promise((resolveStop) => {
+          if (exited) {
+            resolveStop();
+            return;
           }
-        } catch (error) {
-          fail(error);
-          return;
-        }
-        console.log(`Backend OK (started on port ${message.port}, migrations ran, health check passed)`);
-        settled = true;
-        clearTimeout(timer);
-        child.send({ type: 'shutdown' });
-      });
+          // SIGKILL: a stuck backend handles neither 'shutdown' nor SIGTERM
+          const killTimer = setTimeout(() => child.kill('SIGKILL'), BACKEND_STOP_TIMEOUT_MS);
+          onExit = () => {
+            clearTimeout(killTimer);
+            resolveStop();
+          };
+          child.send({ type: 'shutdown' });
+        });
+      }
 
-      child.on('exit', (code, signal) => {
-        if (settled) {
-          resolve();
-        } else {
-          fail(new Error(`The backend exited (code: ${code}, signal: ${signal}) before it was ready.`));
+      try {
+        const response = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        const body = await response.json();
+        if (!response.ok || !body.success) {
+          throw new Error(`Health check failed: HTTP ${response.status} ${JSON.stringify(body)}`);
         }
-      });
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve({ port: message.port, request, stop });
     });
+  });
+}
+
+/**
+ * Backups and restore with the bundled runtime: the parts most likely to break
+ * only in a package are SQLite's backup API in the packaged better-sqlite3 and
+ * the worker thread (backend/src/services/backupWorker.js) that checks copies.
+ */
+async function checkBackupAndRestore(nodeExecutable, backendDir) {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adurofie-verify-'));
+  const admin = {
+    username: 'package-check',
+    password: `Check-${crypto.randomBytes(12).toString('hex')}`,
+    full_name: 'Package Check',
+  };
+  const signIn = async (backend) =>
+    (await backend.request('POST', '/auth/login', { body: { username: admin.username, password: admin.password } })).token;
+
+  try {
+    // A pharmacy whose plan includes backups makes a backup
+    let backupFile;
+    const pharmacy = await startBackend(nodeExecutable, backendDir, path.join(workDir, 'pharmacy'));
+    try {
+      console.log(`Backend OK (started on port ${pharmacy.port}, migrations ran, health check passed)`);
+      await pharmacy.request('POST', '/setup/initialize', {
+        body: { organization: { name: CHECK_PHARMACY_NAME }, branch: { name: 'Main' }, admin },
+      });
+      const token = await signIn(pharmacy);
+      // What activating a licence that includes backups stores
+      await pharmacy.request('POST', '/system-settings', {
+        token,
+        body: { setting_key: 'feature_config', setting_value: { backupRestore: true }, setting_type: 'json' },
+      });
+      const { backup } = await pharmacy.request('POST', '/backups', { token });
+      backupFile = backup.path;
+      if (!fs.existsSync(backupFile)) {
+        throw new Error(`The backup was reported as made, but ${backupFile} doesn't exist.`);
+      }
+      console.log(`Backup OK (${backup.name}, ${backup.sizeBytes} bytes, checked in a worker thread)`);
+    } finally {
+      await pharmacy.stop();
+    }
+
+    // A new PC restores it in the first-run wizard, then signs in to it
+    const newPc = await startBackend(nodeExecutable, backendDir, path.join(workDir, 'new-pc'));
+    try {
+      const preview = await newPc.request('POST', '/setup/restore/inspect', { body: { path: backupFile } });
+      if (preview.organization?.name !== CHECK_PHARMACY_NAME) {
+        throw new Error(`Inspecting the backup found "${preview.organization?.name}", not "${CHECK_PHARMACY_NAME}".`);
+      }
+      await newPc.request('POST', '/setup/restore', {
+        body: { path: backupFile, username: admin.username, password: admin.password },
+      });
+      const status = await newPc.request('GET', '/setup/status');
+      const me = await newPc.request('GET', '/auth/me', { token: await signIn(newPc) });
+      if (!status.initialized || me.organization?.name !== CHECK_PHARMACY_NAME) {
+        throw new Error(
+          `After the restore the new install shows "${me.organization?.name}" (set up: ${status.initialized}), ` +
+          `not "${CHECK_PHARMACY_NAME}".`
+        );
+      }
+      console.log('Restore OK (first-run restore on a fresh install, signed in to the restored pharmacy)');
+    } finally {
+      await newPc.stop();
+    }
   } finally {
-    // Retries: Windows can hold the database file for a moment after exit
-    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+    // Retries: Windows can hold the database files for a moment after exit
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 
@@ -137,7 +275,7 @@ async function verifyPackage(resourcesDir) {
 
   console.log(`Verifying packaged backend in ${resourcesDir}`);
   checkNativeModules(nodeExecutable, backendDir);
-  await checkBackendStarts(nodeExecutable, backendDir);
+  await checkBackupAndRestore(nodeExecutable, backendDir);
 }
 
 /**

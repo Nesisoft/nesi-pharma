@@ -30,6 +30,38 @@ const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const FRONTEND_PORT = process.env.FRONTEND_PORT || 5173;
 
 /**
+ * Where this copy keeps its data: the database, backups, safety copies, logs,
+ * window state, and the renderer's localStorage (which holds the licence key).
+ * - An installed app: %APPDATA%\Adurofie PMS.
+ * - A development run (`npm run electron:dev`): %APPDATA%\Adurofie PMS (dev),
+ *   so testing - a restore, say - can never touch the pharmacy data of an
+ *   installed copy on the same PC. Decided by app.isPackaged, not NODE_ENV:
+ *   an installed app must never switch folders because of an environment
+ *   variable a developer left set.
+ * - ADUROFIE_USER_DATA_DIR overrides both, e.g. a throwaway folder to try an
+ *   installer build on a PC with real data.
+ * Must run before anything reads userData, including the single-instance lock
+ * (one lock per folder, so a development run and an installed copy can run
+ * side by side, each with its own backend and database).
+ */
+const USER_DATA_OVERRIDE = process.env.ADUROFIE_USER_DATA_DIR?.trim() || null;
+
+function configureUserDataPath() {
+  if (USER_DATA_OVERRIDE) {
+    app.setPath('userData', path.resolve(USER_DATA_OVERRIDE));
+  } else if (!app.isPackaged) {
+    app.setPath('userData', path.join(app.getPath('appData'), `${app.getName()} (dev)`));
+  }
+}
+configureUserDataPath();
+
+// A copy started with its own data folder is a test copy. Its updater would
+// install an update over the real installation on this PC (the installer
+// targets the installed location, not this copy) and close the pharmacy's
+// running app, so only a normal installed copy checks for updates.
+const updatesEnabled = !isDev && !USER_DATA_OVERRIDE;
+
+/**
  * Backend networking
  *
  * The backend is a private child process of this app:
@@ -888,11 +920,11 @@ function setupIpcHandlers() {
 
   // Check for updates
   ipcMain.handle('updater:check', async () => {
-    if (!isDev) {
+    if (updatesEnabled) {
       checkForUpdates();
       return { success: true };
     }
-    return { success: false, message: 'Updates not available in development' };
+    return { success: false, message: 'Updates are off in development and test copies' };
   });
 
   // Native notifications
@@ -1009,8 +1041,8 @@ async function bootstrap() {
   // Setup application menu
   createMenu(mainWindow);
 
-  // Initialize auto-updater (only in production)
-  if (!isDev) {
+  // Initialize auto-updater (installed copies only, see updatesEnabled)
+  if (updatesEnabled) {
     initUpdater(mainWindow);
     // Check for updates silently on startup (after 10 seconds)
     setTimeout(() => {
