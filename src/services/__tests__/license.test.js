@@ -86,7 +86,11 @@ function useBackend({ license = null, savedFeatures = null, role = 'admin', canS
       if (backend.storeFails) throw Object.assign(new Error('Network down'), { status: 500 });
       if (backend.role !== 'admin') throw Object.assign(new Error('Forbidden'), { status: 403 });
       backend.license = { id: 'l-new', status: 'active', ...body, license_key: body.license_key };
-      backend.savedFeatures = toAppFeatures(JSON.parse(body.features));
+      // Only a whole plan (features and the three limits) changes the features
+      const limits = body.limits ? JSON.parse(body.limits) : null;
+      if (body.features && ['users', 'branches', 'products'].every((key) => typeof limits?.[key] === 'number')) {
+        backend.savedFeatures = toAppFeatures(JSON.parse(body.features));
+      }
       return { success: true, data: backend.license };
     }
     if (path === '/licenses/clear') {
@@ -164,22 +168,29 @@ describe('License service', () => {
   });
 
   describe('activation', () => {
-    const goldActivation = () => ({
+    // The Gold plan as the licence server sends it: the limits come with the
+    // features (-1 = unlimited)
+    const GOLD_PLAN = { customers: true, backupRestore: true, apiAccess: true, maxUsers: 10, maxBranches: 3, maxProducts: -1 };
+    const goldActivation = (features = GOLD_PLAN) => ({
       success: true,
       activation: { id: 'act-1', activatedAt: '2026-11-10T08:00:00Z' },
       license: {
         // Custom plans have the legacy tier BASIC (lowercased by licenseApi)
         tier: 'basic',
         tierCode: 'GOLD_TIER',
-        // The server sends the limits with the features (-1 = unlimited)
-        features: { customers: true, backupRestore: true, apiAccess: true, maxUsers: 10, maxBranches: 3, maxProducts: -1 },
+        features,
         expiresAt: '2027-11-10T08:00:00Z',
       },
+    });
+    const goldVerification = (features = GOLD_PLAN) => ({
+      valid: true,
+      tier: 'basic',
+      license: { tier: 'BASIC', tierCode: 'GOLD_TIER', status: 'ACTIVE', features },
     });
 
     it('stores the real plan of a custom plan, with the limits and features the server sends', async () => {
       await reachServer();
-      licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'basic', license: { tier: 'basic', tierCode: 'GOLD_TIER' } });
+      licenseApi.verifyLicense.mockResolvedValue(goldVerification());
       licenseApi.activateLicense.mockResolvedValue(goldActivation());
 
       const result = await activateLicense('gold-aaaa-bbbb-cccc-dddd');
@@ -199,19 +210,58 @@ describe('License service', () => {
       expect(store.pms_license_key).toBeUndefined();
     });
 
-    it('falls back to the built-in limits when the server sends none', async () => {
-      licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'standard' });
-      licenseApi.activateLicense.mockResolvedValue({
-        success: true,
-        activation: { id: 'act-2' },
-        license: { tier: 'standard', features: { customers: true } },
-      });
+    it.each([
+      ['features {}', {}],
+      ['no limits', { customers: true, backupRestore: true }],
+      ['only some limits', { customers: true, maxUsers: 10, maxBranches: 3 }],
+    ])('refuses before activating when the licence server could not send the plan (%s)', async (_, features) => {
+      useBackend({ savedFeatures: { customers: true, backupRestore: true } });
+      licenseApi.verifyLicense.mockResolvedValue(goldVerification(features));
 
-      await activateLicense('STAN-AAAA-BBBB-CCCC-DDDD');
+      await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow(
+        'The licence server could not send your plan. Try again in a few minutes.'
+      );
+
+      // No activation used up, nothing saved, the features as they were
+      expect(licenseApi.activateLicense).not.toHaveBeenCalled();
+      expect(backend.writes.find(([path]) => path === '/licenses/store')).toBeUndefined();
+      expect(backend.savedFeatures).toEqual({ customers: true, backupRestore: true });
+    });
+
+    it('uses the plan sent with the verification when the activation answer lacks it', async () => {
+      licenseApi.verifyLicense.mockResolvedValue(goldVerification());
+      // The server's plan lookup failed during the activation
+      licenseApi.activateLicense.mockResolvedValue(goldActivation({}));
+
+      await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
 
       const stored = backend.writes.find(([path]) => path === '/licenses/store')[1];
-      expect(stored.plan_code).toBe('standard');
-      expect(JSON.parse(stored.limits)).toEqual({ users: 3, branches: 1, products: 5000 });
+      expect(JSON.parse(stored.features)).toMatchObject({ customers: true, backupRestore: true, auditLog: false });
+      expect(JSON.parse(stored.limits)).toEqual({ users: 10, branches: 3, products: -1 });
+      expect(backend.savedFeatures.customers).toBe(true);
+    });
+
+    it('saves the licence without a plan when no answer has it, keeps the features and checks the licence', async () => {
+      useBackend({ savedFeatures: { stockAdjustments: true, customers: false } });
+      backend.check = {
+        start: () => ({ checking: false, runId: 1, result: { id: 1, ran: true, outcome: 'valid', changed: false }, licence: null }),
+      };
+      // The server could not be reached to verify (only the key's format
+      // was checked), then could not read the plan during the activation
+      licenseApi.verifyLicense.mockRejectedValue(networkError());
+      licenseApi.activateLicense.mockResolvedValue(goldActivation({}));
+
+      const result = await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
+
+      expect(result.success).toBe(true);
+      const stored = backend.writes.find(([path]) => path === '/licenses/store')[1];
+      expect(stored.features).toBeNull();
+      expect(stored.limits).toBeNull();
+      expect(stored.plan_code).toBe('gold_tier');
+      // Nothing switched off
+      expect(backend.savedFeatures).toEqual({ stockAdjustments: true, customers: false });
+      // The licence check brings the plan
+      await vi.waitFor(() => expect(backend.writes).toContainEqual(['/licenses/check', {}]));
     });
 
     it('refuses a user who is not an admin before contacting the licence server', async () => {
@@ -223,8 +273,22 @@ describe('License service', () => {
       expect(licenseApi.activateLicense).not.toHaveBeenCalled();
     });
 
+    it('asks to try again, without blaming the role, when it cannot tell who is signed in', async () => {
+      api.get.mockImplementation(async (path) => {
+        if (path === '/auth/me') throw Object.assign(new Error('Service unavailable'), { status: 503 });
+        throw new Error(`Unexpected GET ${path}`);
+      });
+
+      await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow('Could not check who is signed in. Try again.');
+      await expect(deactivateLicense()).rejects.toThrow('Could not check who is signed in. Try again.');
+
+      expect(licenseApi.verifyLicense).not.toHaveBeenCalled();
+      expect(licenseApi.activateLicense).not.toHaveBeenCalled();
+      expect(licenseApi.deactivateLicense).not.toHaveBeenCalled();
+    });
+
     it('does not carry on when this PC cannot save the licence, and saves it later without activating again', async () => {
-      licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'basic', license: { tier: 'basic', tierCode: 'GOLD_TIER' } });
+      licenseApi.verifyLicense.mockResolvedValue(goldVerification());
       licenseApi.activateLicense.mockResolvedValue(goldActivation());
       backend.storeFails = true;
 
@@ -244,7 +308,7 @@ describe('License service', () => {
     });
 
     it('saves a licence left unsaved at the next admin sign-in', async () => {
-      licenseApi.verifyLicense.mockResolvedValue({ valid: true, tier: 'basic' });
+      licenseApi.verifyLicense.mockResolvedValue(goldVerification());
       licenseApi.activateLicense.mockResolvedValue(goldActivation());
       backend.storeFails = true;
       await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow();
@@ -399,9 +463,55 @@ describe('License service', () => {
       expect(licenceWarnings(licensed({ lastVerifiedAt: '2026-10-13T00:00:00.000Z' }), now)).toEqual([]);
       const [warning] = licenceWarnings(licensed({ lastVerifiedAt: '2026-10-11T00:00:00.000Z' }), now);
       expect(warning).toMatchObject({ kind: 'unverified', severity: 'warning' });
-      expect(warning.message).toMatch(/has not been able to check its licence/);
+      expect(warning.message).toMatch(/^The licence server has not confirmed this licence since .+\. Connect this PC to the internet/);
       // Never verified: counted from the activation
       expect(licenceWarnings(licensed({ lastVerifiedAt: null, activatedAt: '2026-09-01T00:00:00.000Z' }), now)[0].message).toMatch(/since it was activated/);
+    });
+
+    it('says when the last check could not reach the server', () => {
+      const [warning] = licenceWarnings(
+        licensed({
+          checkStatus: 'valid',
+          lastVerifiedAt: '2026-09-01T00:00:00.000Z',
+          lastCheckedAt: '2026-11-11T11:00:00.000Z',
+          checkError: 'Could not reach the licence server (ENOTFOUND)',
+        }),
+        now
+      );
+      expect(warning.kind).toBe('unverified');
+      expect(warning.message).toMatch(/could not reach the licence server at its last check/);
+    });
+
+    it.each(['revoked', 'suspended', 'expired', 'pharmacy_inactive', 'not_found'])(
+      'does not tell a PC whose last check got the answer "%s" to connect to the internet',
+      (status) => {
+        const warnings = licenceWarnings(
+          licensed({
+            checkStatus: status,
+            checkError: null,
+            lastCheckedAt: '2026-11-11T11:59:00.000Z',
+            lastVerifiedAt: '2026-09-01T00:00:00.000Z',
+          }),
+          now
+        );
+
+        expect(warnings.map((warning) => warning.kind)).toEqual([status]);
+        expect(warnings[0].message).not.toMatch(/internet/);
+      }
+    );
+
+    it('still warns about the connection when the server answered once and has not been reached since', () => {
+      const warnings = licenceWarnings(
+        licensed({
+          checkStatus: 'revoked',
+          checkError: 'The licence server took too long to answer',
+          lastCheckedAt: '2026-11-11T11:00:00.000Z',
+          lastVerifiedAt: '2026-09-01T00:00:00.000Z',
+        }),
+        now
+      );
+
+      expect(warnings.map((warning) => warning.kind)).toEqual(['revoked', 'unverified']);
     });
 
     it('warns about a licence past its expiry date on this PC', () => {

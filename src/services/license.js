@@ -1,6 +1,8 @@
 import {
 	TIER_FEATURES,
 	featureLabel,
+	isCompletePlan,
+	planLimits,
 	refreshFeatureConfig,
 	toAppFeatures,
 } from "@/config/features";
@@ -52,54 +54,20 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Map server features to frontend feature format
- * IMPORTANT: Uses ONLY the features specified by the server.
- * Features not included in server payload will be disabled (false).
- *
- * @param {object} serverFeatures - Features from server API response
- * @param {string} tier - The tier name (lowercase) - used only as fallback when no server features
- * @returns {object} - Features in frontend format
- */
-const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
-	// If no server features provided, fall back to tier defaults
-	if (!serverFeatures || typeof serverFeatures !== "object") {
-		return { ...(TIER_FEATURES[tier] || TIER_FEATURES.basic) };
-	}
-
-	// Every app feature, on only where the server turns it on
-	return toAppFeatures(serverFeatures);
-};
+// The licence server could answer about the key but not send its plan (it
+// answers valid with features {} when it can't read the plan)
+const PLAN_MISSING_MESSAGE = "The licence server could not send your plan. Try again in a few minutes.";
 
 /**
- * Map server limits to frontend format
- * Server sends: { maxUsers, maxBranches, maxProducts }
- * Frontend expects: { users, branches, products }
+ * The plan in a licence server answer, or null unless it is whole: the
+ * server sends the limits with the features (maxUsers, maxBranches,
+ * maxProducts; -1 = unlimited), and without them the plan is unknown.
+ * Returns { features: this app's features, limits: { users, branches, products } }.
  */
-const mapServerLimitsToFrontend = (serverFeatures) => {
-	if (!serverFeatures || typeof serverFeatures !== "object") {
-		return null;
-	}
-
-	return {
-		users: serverFeatures.maxUsers ?? 1,
-		branches: serverFeatures.maxBranches ?? 1,
-		products: serverFeatures.maxProducts ?? 50,
-	};
-};
-
-/**
- * The plan's limits in a licence server answer. The server sends them with
- * the features ({ maxUsers, maxBranches, maxProducts }, -1 = unlimited);
- * a separate `limits` object is also accepted.
- */
-const serverLimitsOf = (license) => {
-	if (license.limits && typeof license.limits === "object") return license.limits;
-	if (license.features && typeof license.features === "object" && "maxUsers" in license.features) {
-		return license.features;
-	}
-	return null;
-};
+const planFromServer = (serverFeatures) =>
+	isCompletePlan(serverFeatures)
+		? { features: toAppFeatures(serverFeatures), limits: planLimits(serverFeatures) }
+		: null;
 
 // Limits the License tab can show: users, branches and products, each a number
 const hasAllLimits = (limits) =>
@@ -165,7 +133,12 @@ const writeStorage = (key, value) => {
 	}
 };
 
-const clearStoredLicenseKey = () => {
+/**
+ * Remove the full licence key an earlier version kept in browser storage
+ * (nothing reads it now). Called at every sign-in, so a licensed PC updated
+ * from 1.1.0 loses it too.
+ */
+export const clearStoredLicenseKey = () => {
 	try {
 		localStorage.removeItem(LICENSE_KEY_STORAGE);
 	} catch {
@@ -269,7 +242,9 @@ const serverUnavailable = (error) =>
 
 /**
  * Only admins may activate or deactivate the licence. Asked before the
- * licence server is contacted, so a refused change never half happens.
+ * licence server is contacted, so a refused change never half happens. If
+ * the role can't be read (the local backend is busy or restarting), say so
+ * rather than blame the role.
  */
 const assertCanManageLicence = async () => {
 	let role = null;
@@ -277,6 +252,9 @@ const assertCanManageLicence = async () => {
 		role = (await api.get("/auth/me"))?.data?.user?.role ?? null;
 	} catch (error) {
 		log.warn("Could not check who is signed in:", error.message);
+	}
+	if (!role) {
+		throw new Error("Could not check who is signed in. Try again.");
 	}
 	if (role !== "admin") {
 		throw new Error("Only an administrator can activate or deactivate the licence.");
@@ -391,6 +369,11 @@ const saveActivatedLicence = async (record) => {
 	clearStoredLicenseKey();
 	// The backend saved the plan's features: this session uses them now
 	await refreshFeatureConfig();
+	if (!record.body.features) {
+		// Saved without its plan: the backend asks the licence server for it
+		// (in the background)
+		runLicenceCheck().catch((error) => log.warn("Could not check the new licence:", error.message));
+	}
 	return {
 		success: true,
 		...record.result,
@@ -418,6 +401,12 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 	if (!verification.valid) {
 		throw new Error(verification.error || "Invalid license key");
 	}
+	// The server answered but without the plan: activating now would use up
+	// an activation for a licence without its features
+	const verifiedPlan = verification.offlineValidation ? null : planFromServer(verification.license?.features);
+	if (!verification.offlineValidation && !verifiedPlan) {
+		throw new Error(PLAN_MISSING_MESSAGE);
+	}
 
 	// Build pharmacy object for remote API if pharmacyInfo provided
 	let pharmacy = null;
@@ -442,17 +431,17 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 	const license = remoteResult.license || {};
 	const activation = remoteResult.activation || {};
 
-	// Map server features and limits to frontend format
 	const tier = license.tier || verification.tier || "basic";
 	// The real plan: custom plans (e.g. GOLD_TIER) have the legacy tier basic
-	const planCode = String(license.tierCode || tier).toLowerCase();
-	const features = license.features
-		? mapServerFeaturesToFrontend(license.features, tier)
-		: TIER_FEATURES[tier] || TIER_FEATURES.basic;
-	const serverLimits = serverLimitsOf(license);
-	const limits = serverLimits
-		? mapServerLimitsToFrontend(serverLimits)
-		: TIER_LIMITS[tier] || TIER_LIMITS.basic;
+	const planCode = String(license.tierCode || verification.license?.tierCode || tier).toLowerCase();
+	// The plan's features and limits: from the activation answer, else from
+	// the verification a moment ago. Neither (the server was unreachable for
+	// the verification and could not read the plan for the activation): the
+	// licence is saved without a plan, the features stay as they are, and the
+	// licence check brings the plan.
+	const plan = planFromServer(license.features) || verifiedPlan;
+	const features = plan?.features ?? null;
+	const limits = plan?.limits ?? null;
 
 	return saveActivatedLicence({
 		licenseKey: key,
@@ -466,8 +455,8 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 			valid_from: license.validFrom,
 			expires_at: license.expiresAt,
 			duration: license.duration,
-			features: JSON.stringify(features),
-			limits: JSON.stringify(limits),
+			features: features ? JSON.stringify(features) : null,
+			limits: limits ? JSON.stringify(limits) : null,
 		},
 		result: {
 			tier,
@@ -754,16 +743,23 @@ export const licenceWarnings = (info, now = new Date()) => {
 			message: `This licence expired on ${formatDate(info.expiresAt)}. Contact Adurofie to renew it.`,
 		});
 	}
-	// Not verified for a long time (never verified: since activation)
+	// Not confirmed by the licence server for a long time (never: since the
+	// activation). Only a connection problem when the last check got no answer
+	// (check_error is set then; an answer clears it) or there was none: a PC
+	// whose last check got the server's answer (revoked, expired...) reached
+	// the server, and that answer is its warning.
+	const serverAnsweredLastCheck = Boolean(SERVER_ANSWER_WARNINGS[info.checkStatus]) && !info.checkError;
 	const verifiedAt = info.lastVerifiedAt || info.activatedAt;
 	const age = verifiedAt ? now.getTime() - new Date(verifiedAt).getTime() : NaN;
-	if (Number.isFinite(age) && age >= UNVERIFIED_WARNING_DAYS * DAY_MS) {
+	if (!serverAnsweredLastCheck && Number.isFinite(age) && age >= UNVERIFIED_WARNING_DAYS * DAY_MS) {
+		const since = info.lastVerifiedAt
+			? formatDate(info.lastVerifiedAt)
+			: `it was activated on ${formatDate(info.activatedAt)}`;
+		const why = info.checkError ? ": this PC could not reach the licence server at its last check" : "";
 		warnings.push({
 			kind: "unverified",
 			severity: "warning",
-			message: info.lastVerifiedAt
-				? `This PC has not been able to check its licence with the licence server since ${formatDate(info.lastVerifiedAt)}. Connect it to the internet so the licence can be checked.`
-				: `This PC has not been able to check its licence with the licence server since it was activated on ${formatDate(info.activatedAt)}. Connect it to the internet so the licence can be checked.`,
+			message: `The licence server has not confirmed this licence since ${since}${why}. Connect this PC to the internet so the licence can be checked.`,
 		});
 	}
 	return warnings;
@@ -880,6 +876,7 @@ export default {
 	activateLicense,
 	finishPendingActivation,
 	deactivateLicense,
+	clearStoredLicenseKey,
 	getTierInfo,
 	getAllTiers,
 	getAllTiersSync,

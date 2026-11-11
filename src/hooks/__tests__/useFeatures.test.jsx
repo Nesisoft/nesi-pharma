@@ -91,6 +91,24 @@ describe('Features in a session', () => {
     await act(async () => answer({ checking: false, runId: 1, result: { id: 1, outcome: 'valid', changed: false } }));
   });
 
+  it('removes the licence key an earlier version kept in browser storage, at every sign-in', async () => {
+    // A licensed PC updated from 1.1.0 (the licence row exists)
+    useBackend({ features: { barcodeScanning: true } });
+    auth.user = { id: 'u0', role: 'admin', permissions: [] };
+    api.get.mockImplementation(async (path) => {
+      if (path === '/licenses/features') return { success: true, data: { features: backend.features } };
+      if (path === '/licenses/current') return { success: true, data: { id: 'l1', status: 'active' } };
+      if (path === '/licenses/check') return { success: true, data: backend.check() };
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    renderTill();
+
+    await waitFor(() => expect(screen.getByTestId('context')).toHaveTextContent('scanner on'));
+    expect(localStorage.removeItem).toHaveBeenCalledWith('pms_license_key');
+    await waitFor(() => expect(backend.posts).toContainEqual(['/licenses/check', {}]));
+  });
+
   it('updates the sidebar and the till when the licence check changed the features', async () => {
     useBackend({
       features: { barcodeScanning: true, cartHolding: true },

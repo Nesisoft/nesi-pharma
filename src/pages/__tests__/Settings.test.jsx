@@ -300,8 +300,19 @@ describe('Settings', () => {
 
       renderTab('license');
 
-      expect(await screen.findByText(/has not been able to check its licence with the licence server since/)).toBeInTheDocument();
+      expect(await screen.findByText(/The licence server has not confirmed this licence since/)).toBeInTheDocument();
       expect(screen.getByTestId('licence-check')).toHaveTextContent('could not reach the licence server');
+    });
+
+    it('does not ask a PC that reached the server to connect to the internet', async () => {
+      useBackend({});
+      // Revoked a minute ago; last confirmed as valid months ago
+      license.current = goldLicence({ checkStatus: 'revoked', lastVerifiedAt: '2026-01-01T00:00:00.000Z' });
+
+      renderTab('license');
+
+      expect(await screen.findByText(/says this licence has been revoked/)).toBeInTheDocument();
+      expect(screen.queryByText(/internet/)).not.toBeInTheDocument();
     });
 
     it('lets an admin check the licence now', async () => {

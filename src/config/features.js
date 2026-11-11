@@ -7,9 +7,11 @@ import {
 	toAppFeatures,
 	mergePlanFeatures,
 	sameAppFeatures,
+	isCompletePlan,
+	planLimits,
 } from "../../backend/src/constants/features.js";
 
-export { APP_FEATURE_KEYS, toAppFeatures, mergePlanFeatures, sameAppFeatures };
+export { APP_FEATURE_KEYS, toAppFeatures, mergePlanFeatures, sameAppFeatures, isCompletePlan, planLimits };
 
 // In-memory feature cache (fallback when API is unavailable)
 let featureCache = null;

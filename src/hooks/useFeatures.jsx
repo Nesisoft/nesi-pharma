@@ -7,7 +7,12 @@ import {
   FEATURES,
   FEATURES_CHANGED_EVENT,
 } from '@/config/features';
-import { applyFreePlanIfUnlicensed, finishPendingActivation, runLicenceCheck } from '@/services/license';
+import {
+  applyFreePlanIfUnlicensed,
+  clearStoredLicenseKey,
+  finishPendingActivation,
+  runLicenceCheck,
+} from '@/services/license';
 
 const FeaturesContext = createContext(null);
 
@@ -41,6 +46,10 @@ export function FeaturesProvider({ children }) {
         setLoading(false);
         return;
       }
+
+      // The full licence key an earlier version kept in browser storage
+      // (licensed PCs updated from 1.1.0 still have it; nothing reads it)
+      clearStoredLicenseKey();
 
       try {
         const config = await getFeatureConfig(organizationId);
