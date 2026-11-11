@@ -53,6 +53,8 @@ describe('licenseApi errors', () => {
     // Verify falls back to the format check offline, so Activate goes on to
     // the licence server and Settings shows this message as it is
     globalThis.fetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    // No WebGL in jsdom (the device fingerprint skips it)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 
     const error = await activateLicense(KEY, { name: 'Test Pharmacy' }).catch((e) => e);
 
