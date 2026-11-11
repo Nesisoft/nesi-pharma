@@ -120,6 +120,11 @@ changes to backups/restore (they rely on Windows file locking).
   `%LOCALAPPDATA%\electron\Cache\<hash>\` - it doesn't use the zip electron-builder caches.
 - electron-builder never copies the top-level `node_modules` of an `extraResources`
   folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
+- Keep electron-builder at 26.12.0 or newer. Older versions' per-user NSIS template
+  (`multiUser.nsh`) over-reads a string and crashes the installer (`System.dll`,
+  0xC0000005) on a PC's first install, silent or interactive (5 of 5 fresh installs on a
+  Windows 11 25H2 PC; intermittent elsewhere). Test a new installer with a fresh install,
+  not only an upgrade: upgrades skip that code path.
 - `VITE_LICENSE_API_URL` is baked in at build time: `.env.production` sets
   `https://pharma.nesisoft.com` (the admin platform's site, which forwards `/api` to its
   server) for every `vite build`; `npm run dev` uses `.env` (default
