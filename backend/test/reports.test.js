@@ -599,6 +599,46 @@ describe('Who sees what', () => {
     await get('sales-summary?period=today', { branch: foreign, status: 403 });
   });
 
+  it('covers every branch of the pharmacy, and only those, for a user without a branch', async () => {
+    const foreignItem = await stock(foreign, { price: 1000 });
+    await t.db('inventory').where('id', foreignItem.batch.id).update({ branch_id: foreign.id });
+    await t.db('sales').insert({
+      id: helpers.generateId(),
+      branch_id: foreign.id,
+      sale_number: 'OTHER-1',
+      sale_date: localAt(0, 9),
+      subtotal: 1000,
+      discount_amount: 0,
+      tax_amount: 0,
+      total_amount: 1000,
+      payment_method: 'Cash',
+      status: 'completed',
+      refund_total: 0,
+      net_amount: 1000,
+      created_by: t.users.admin.id,
+      created_at: helpers.now(),
+      updated_at: helpers.now(),
+    });
+
+    await t.db('users').where('id', t.users.accountant.id).update({ branch_id: null });
+    try {
+      const everywhere = await get('sales-summary?period=today', { as: 'accountant' });
+      const branches = await t.db('branches').where('organization_id', t.organization.id).pluck('id');
+      const expected = await t.db('sales')
+        .whereIn('branch_id', branches)
+        .where('sale_date', '>=', localAt(0, 0))
+        .whereNot('status', 'voided')
+        .sum('total_amount as total')
+        .first();
+      assert.equal(everywhere.totalRevenue, helpers.roundMoney(expected.total));
+      assert.ok(everywhere.totalRevenue > 100 && everywhere.totalRevenue < 1000);
+      const alerts = await t.request('GET', '/alerts/stock/summary', { as: 'accountant' });
+      assert.equal(alerts.status, 200);
+    } finally {
+      await t.db('users').where('id', t.users.accountant.id).update({ branch_id: t.branch.id });
+    }
+  });
+
   it('no longer serves the old /reports/sales and /reports/inventory', async () => {
     await get('sales', { as: 'cashier', status: 404 });
     await get('inventory', { status: 404 });
