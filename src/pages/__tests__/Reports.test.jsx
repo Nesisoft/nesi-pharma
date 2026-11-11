@@ -15,10 +15,10 @@ vi.hoisted(() => {
 });
 
 // Permissions of the signed-in user (role defaults from the catalogue)
-const auth = vi.hoisted(() => ({ permissions: [], isAdmin: false }));
+const auth = vi.hoisted(() => ({ permissions: [], isAdmin: false, branchId: 'b1' }));
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({
-    branchId: 'b1',
+    branchId: auth.branchId,
     hasPermission: (...required) => auth.isAdmin || required.some((p) => auth.permissions.includes(p)),
   }),
 }));
@@ -132,7 +132,20 @@ describe('Reports page', () => {
   beforeEach(() => {
     auth.isAdmin = false;
     auth.permissions = [];
+    auth.branchId = 'b1';
     mockReports();
+  });
+
+  it('loads the reports for a user without a branch (the whole pharmacy)', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.accountant;
+    auth.branchId = null;
+    renderReports();
+
+    // It used to wait for a branch and spin for ever
+    expect(await screen.findByText('Gross Sales')).toBeInTheDocument();
+    expect(reports.getSalesSummary).toHaveBeenCalledWith(null, 'month');
+    expect(screen.getByText('60.00%')).toBeInTheDocument();
+    expect(screen.queryByText('Loading reports...')).toBeNull();
   });
 
   it('shows a pharmacist the sales figures without cost or profit, and no error', async () => {

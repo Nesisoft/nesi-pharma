@@ -15,10 +15,10 @@ vi.hoisted(() => {
 });
 
 // Permissions of the signed-in user (role defaults from the catalogue)
-const auth = vi.hoisted(() => ({ permissions: [] }));
+const auth = vi.hoisted(() => ({ permissions: [], branchId: 'b1' }));
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({
-    branchId: 'b1',
+    branchId: auth.branchId,
     hasPermission: (...required) => required.some((p) => auth.permissions.includes(p)),
   }),
 }));
@@ -73,6 +73,7 @@ function renderDashboard() {
 
 describe('Dashboard', () => {
   beforeEach(() => {
+    auth.branchId = 'b1';
     api.get.mockResolvedValue({ success: true, data: { ...stockStats, ...salesStats } });
     reports.getDailySalesTrend.mockResolvedValue([
       { date: '2026-11-11', shortLabel: 'Wed', revenue: 25, transactions: 3 },
@@ -131,6 +132,18 @@ describe('Dashboard', () => {
     expect(screen.getByTitle('Nothing to compare with in the 30 days before')).toHaveTextContent('-');
     expect(screen.getByText('-10.0%')).toBeInTheDocument();
     expect(screen.getByTestId('revenue-profit')).toBeInTheDocument();
+  });
+
+  it('loads for a user without a branch (the whole pharmacy)', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.accountant;
+    auth.branchId = undefined;
+    renderDashboard();
+
+    // It used to wait for a branch and spin for ever
+    expect(await screen.findByText("Today's Sales (net of refunds)")).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledWith('/reports/dashboard-stats');
+    expect(await screen.findByTestId('sales-trend')).toHaveTextContent('1 days');
+    expect(await screen.findByText('Profit Analysis')).toBeInTheDocument();
   });
 
   it('keeps the other charts when one fails', async () => {

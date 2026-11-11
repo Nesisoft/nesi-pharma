@@ -79,8 +79,9 @@ export const LowStockAlerts = () => {
   const [loadedKey, setLoadedKey] = useState(null);
   const loading = loadedKey !== loadKey;
 
+  // The server picks the branch (a user without one gets every branch of the
+  // pharmacy), so the alerts load without a branch too
   useEffect(() => {
-    if (!branchId) return undefined;
     let cancelled = false;
     const key = `${branchId}|${selectedStatus}|${searchTerm}`;
     Promise.allSettled([

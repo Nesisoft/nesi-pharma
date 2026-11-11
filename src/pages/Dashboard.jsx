@@ -83,8 +83,10 @@ export const Dashboard = () => {
   const loading = canSeeStats && statsKey !== loadKey;
   const analyticsLoading = analyticsKey !== loadKey;
 
+  // The server picks the branch (a user without one gets every branch of the
+  // pharmacy), so the dashboard loads without a branch too
   useEffect(() => {
-    if (!branchId || !canSeeStats) return undefined;
+    if (!canSeeStats) return undefined;
     let cancelled = false;
     const key = `${branchId}|${refreshCount}`;
     api
@@ -106,7 +108,7 @@ export const Dashboard = () => {
 
   // Each chart loads on its own, and only if the user may see it
   useEffect(() => {
-    if (!branchId || !showAnalytics) return undefined;
+    if (!showAnalytics) return undefined;
     let cancelled = false;
     const key = `${branchId}|${refreshCount}`;
     const requests = [

@@ -206,9 +206,10 @@ export const Reports = () => {
   const [deadStockThreshold, setDeadStockThreshold] = useState(90);
 
   // Each report loads on its own: one the user may not see is not asked
-  // for, and one that fails leaves the others on the page
+  // for, and one that fails leaves the others on the page. The server picks
+  // the branch (a user without one gets every branch of the pharmacy), so
+  // the reports load without a branch too.
   useEffect(() => {
-    if (!branchId) return undefined;
     let cancelled = false;
     const key = `${branchId}|${period}|${refreshCount}`;
     const requests = [
@@ -254,7 +255,7 @@ export const Reports = () => {
   // These reload with the values just chosen (not the ones from the
   // previous render); a slower, older answer never replaces a newer one
   useEffect(() => {
-    if (!branchId || !canAdvanced) return undefined;
+    if (!canAdvanced) return undefined;
     let cancelled = false;
     getPeriodComparisonReport(branchId, comparePeriod, compareTo)
       .then((data) => {
@@ -272,7 +273,7 @@ export const Reports = () => {
   }, [branchId, canAdvanced, comparePeriod, compareTo, refreshCount]);
 
   useEffect(() => {
-    if (!branchId || !canDeadStock) return undefined;
+    if (!canDeadStock) return undefined;
     let cancelled = false;
     getDeadStockReport(branchId, deadStockThreshold)
       .then((data) => {

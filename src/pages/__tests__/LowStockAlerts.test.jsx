@@ -14,10 +14,10 @@ vi.hoisted(() => {
   });
 });
 
-const auth = vi.hoisted(() => ({ permissions: [] }));
+const auth = vi.hoisted(() => ({ permissions: [], branchId: 'b1' }));
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({
-    branchId: 'b1',
+    branchId: auth.branchId,
     hasPermission: (...required) => required.some((p) => auth.permissions.includes(p)),
   }),
 }));
@@ -79,6 +79,7 @@ function renderPage() {
 
 describe('Low Stock Alerts page', () => {
   beforeEach(() => {
+    auth.branchId = 'b1';
     getLowStockAlerts.mockResolvedValue(ROWS);
     getLowStockSummary.mockResolvedValue(SUMMARY);
     generateReorderList.mockResolvedValue(ROWS);
@@ -156,6 +157,17 @@ describe('Low Stock Alerts page', () => {
     const alertRows = await exported('Export Alerts');
     expect(alertRows['Jelly Bandage']).toMatchObject({ units_needed: 'No reorder level', restock_cost: null });
     expect(alertRows.Ketoconazole).toMatchObject({ units_needed: 8, restock_cost: 40 });
+  });
+
+  it('loads for a user without a branch (the whole pharmacy)', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    auth.branchId = null;
+    renderPage();
+
+    // It used to wait for a branch and spin for ever
+    expect(await screen.findByText('Ketoconazole')).toBeInTheDocument();
+    expect(screen.queryByText('Loading alerts...')).toBeNull();
+    expect(getLowStockAlerts).toHaveBeenCalledWith(null, { status: 'all', searchTerm: '' });
   });
 
   it('filters by status', async () => {
