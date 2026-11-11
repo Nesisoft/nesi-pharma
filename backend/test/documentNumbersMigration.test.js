@@ -239,6 +239,43 @@ describe('Document counters migration', () => {
 
       assert.deepEqual(uniqueIndexesIn(dbFile).map(({ name }) => name).sort(), [...UNIQUE_INDEXES].sort());
     });
+
+    it('shows a notice in Settings > Backups while an index can\'t be added, until it is added', async () => {
+      const { initializeDatabase } = await import('../src/config/database.js');
+      const statusFile = path.join(dataDir, 'backup-status.json');
+      const notices = () =>
+        (fs.existsSync(statusFile) ? JSON.parse(fs.readFileSync(statusFile, 'utf8')).notices || [] : []).filter(
+          ({ code }) => code === 'DOCUMENT_NUMBER_CHECK_OFF'
+        );
+      assert.deepEqual(notices(), []);
+
+      // Two orders saved while the PC's clock was years ahead: "newer" than
+      // any start, so the index can't be built over them
+      await t.db.raw('DROP INDEX purchase_orders_organization_id_po_number_unique');
+      const future = '2099-01-01T00:00:00.000Z';
+      const rows = [1, 2].map(() => documentRow('purchase_order', owner, `PO-${YEAR}-0099`, { createdAt: future }));
+      await t.db('purchase_orders').insert(rows);
+
+      await initializeDatabase();
+      const shown = notices();
+      assert.equal(shown.length, 1);
+      assert.equal(
+        shown[0].message,
+        'Adurofie couldn\'t switch on its extra check against repeated purchase order numbers. ' +
+          'New numbers still come from a counter, so they don\'t repeat. ' +
+          'It tries again at every start; if this message stays, contact Adurofie support.'
+      );
+
+      // Another start that still can't add it keeps that one notice
+      await initializeDatabase();
+      assert.deepEqual(notices(), shown);
+
+      await t.db('purchase_orders').where('id', rows[1].id).delete();
+      await initializeDatabase();
+      assert.deepEqual(notices(), []);
+      assert.deepEqual(uniqueIndexesIn(dbFile).map(({ name }) => name).sort(), [...UNIQUE_INDEXES].sort());
+      await t.db('purchase_orders').where('id', rows[0].id).delete();
+    });
   });
 
   describe('restoring a backup made before the update', () => {
@@ -319,10 +356,18 @@ describe('Document counters migration', () => {
         );
 
         // Every start tries again, and never fails the start
-        assert.deepEqual(await helpers.ensureDocumentNumberIndexes(other), []);
+        assert.deepEqual(await helpers.ensureDocumentNumberIndexes(other), { created: [], missing: ['purchase_order'] });
         const [duplicate] = await other('purchase_orders').where('po_number', `PO-${YEAR}-0009`).pluck('id');
         await other('purchase_orders').where('id', duplicate).delete();
-        assert.deepEqual(await helpers.ensureDocumentNumberIndexes(other), ['purchase_orders_organization_id_po_number_unique']);
+        assert.deepEqual(await helpers.ensureDocumentNumberIndexes(other), {
+          created: ['purchase_orders_organization_id_po_number_unique'],
+          missing: [],
+        });
+        assert.match(
+          helpers.documentNumberIndexNotice(['sale', 'return', 'purchase_order']),
+          /^Adurofie couldn't switch on its extra check against repeated sale, return and purchase order numbers\. /
+        );
+        assert.equal(helpers.documentNumberIndexNotice([]), null);
         assert.equal(uniqueIndexesIn(file).length, 8);
       } finally {
         await other.destroy();

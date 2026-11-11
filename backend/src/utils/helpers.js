@@ -305,12 +305,17 @@ export function documentNumberConflict(error) {
  * create (it logged why). Runs at every start, after the migrations; covers
  * documents created from now on. Never throws: the counter keeps numbers
  * unique without the index.
+ *
+ * @returns {Promise<{created: string[], missing: string[]|null}>} the index
+ *   names created now, and the document types still without their index
+ *   (null if that couldn't be checked)
  */
 export async function ensureDocumentNumberIndexes(db) {
   const created = [];
+  const missing = [];
   try {
-    if (!/sqlite/i.test(db.client.config.client || '')) return created;
-    if (!(await db.schema.hasTable('document_counters'))) return created;
+    if (!/sqlite/i.test(db.client.config.client || '')) return { created, missing: null };
+    if (!(await db.schema.hasTable('document_counters'))) return { created, missing: null };
     const existing = new Set(
       await db('sqlite_master').where('type', 'index').pluck('name')
     );
@@ -325,13 +330,32 @@ export async function ensureDocumentNumberIndexes(db) {
         created.push(name);
         log.warn({ index: name }, 'Added a missing unique document number index');
       } catch (error) {
+        missing.push(type);
         log.error({ err: error, index: name }, 'Could not add the unique document number index; numbers still come from document_counters');
       }
     }
   } catch (error) {
     log.error({ err: error }, 'Could not check the unique document number indexes');
+    return { created, missing: null };
   }
-  return created;
+  return { created, missing };
+}
+
+/**
+ * The notice shown (with the backup notices) while some unique document
+ * number indexes can't be created, or null when none is missing
+ *
+ * @param {string[]} missingTypes - Keys of DOCUMENT_TYPES
+ */
+export function documentNumberIndexNotice(missingTypes) {
+  if (!missingTypes?.length) return null;
+  const labels = missingTypes.map((type) => documentType(type).label);
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+  return (
+    `Adurofie couldn't switch on its extra check against repeated ${list} numbers. ` +
+    'New numbers still come from a counter, so they don\'t repeat. ' +
+    'It tries again at every start; if this message stays, contact Adurofie support.'
+  );
 }
 
 /**

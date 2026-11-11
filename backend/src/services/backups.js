@@ -955,6 +955,25 @@ export async function clearPreUpdateMarker() {
   }
 }
 
+/**
+ * Show a notice from a startup check with the backup notices (Settings >
+ * Backups), or remove it when message is null. An identical notice already
+ * shown is kept with its date, so a check that fails at every start writes
+ * nothing. Never throws.
+ */
+export async function setStartupNotice(code, message) {
+  const status = await readStatus().catch(() => null);
+  if (!status) return;
+  const shown = (status.notices || []).filter((notice) => notice.code === code);
+  if (message ? shown.length === 1 && shown[0].message === message : shown.length === 0) {
+    return;
+  }
+  await updateStatus((s) => {
+    s.notices = (s.notices || []).filter((notice) => notice.code !== code);
+    if (message) addNotice(s, code, message);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Inspecting a backup file
 
