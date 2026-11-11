@@ -85,6 +85,7 @@ describe('RestoreBackupDialog', () => {
 
     expect(await screen.findByText(/37 sales made after this backup/)).toBeInTheDocument();
     expect(screen.getByText(/Open cash sessions will be removed/)).toBeInTheDocument();
+    expect(screen.getByText(/numbers given out after this backup was made will be given out again/)).toBeInTheDocument();
     expect(screen.getByText(/Your account isn't in this backup/)).toBeInTheDocument();
 
     fireEvent.change(passwordInput(container), { target: { value: 'wrong' } });
