@@ -4,6 +4,7 @@ import db from '../config/database.js';
 import { generateToken, authenticate } from '../middleware/auth.js';
 import { getUserPermissions } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, createAuditLog } from '../utils/helpers.js';
+import { organizationForViewer } from '../utils/licenceKey.js';
 
 const router = express.Router();
 
@@ -84,7 +85,8 @@ router.post('/login', async (req, res, next) => {
       // Effective permissions (role defaults + per-user overrides) so the
       // app can show each role only what it may use
       permissions: await getUserPermissions(user.id, user.role),
-      organization,
+      // The licence key only for admins
+      organization: organizationForViewer(organization, user.role),
       branch
     }));
   } catch (error) {
@@ -148,7 +150,8 @@ router.get('/me', authenticate, async (req, res, next) => {
     res.json(successResponse({
       user: userWithoutPassword,
       permissions: await getUserPermissions(user.id, user.role),
-      organization,
+      // The licence key only for admins
+      organization: organizationForViewer(organization, user.role),
       branch
     }));
   } catch (error) {

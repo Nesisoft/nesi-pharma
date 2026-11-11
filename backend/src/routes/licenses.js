@@ -12,6 +12,7 @@ import {
   errorResponse,
 } from '../utils/helpers.js';
 import { isCompletePlan, toAppFeatures } from '../constants/features.js';
+import { maskLicenseKey } from '../utils/licenceKey.js';
 import {
   FEATURE_CONFIG_KEY,
   NOTICE_KEY,
@@ -38,16 +39,6 @@ const isAdmin = (req) => req.user?.role === 'admin';
 
 // Licences that still count: a new activation or a deactivation retires them
 const LIVE_STATUSES = ['active', 'suspended'];
-
-/**
- * A licence key as other staff may see it: the first and last group only
- */
-export function maskLicenseKey(key) {
-  if (!key) return key;
-  const parts = String(key).split('-');
-  if (parts.length >= 5) return `${parts[0]}-****-****-****-${parts[parts.length - 1]}`;
-  return `${String(key).slice(0, 4)}****`;
-}
 
 function parseJsonField(value) {
   if (!value || typeof value !== 'string') return value;
@@ -128,7 +119,9 @@ router.get('/features', async (req, res, next) => {
 
 // POST /api/v1/licenses/store
 // Stores a licence that was just activated on the licence server, and gives
-// the pharmacy its plan's features, in one transaction
+// the pharmacy its plan's features, in one transaction. features: the plan's
+// app features; limits: { users, branches, products }. Without all of them
+// the licence is stored without a plan and the features stay as they are.
 router.post('/store', requireAdmin, async (req, res, next) => {
   try {
     const {
@@ -152,6 +145,20 @@ router.post('/store', requireAdmin, async (req, res, next) => {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'plan_code must be text of up to 100 characters'));
     }
 
+    // The plan is applied only when it is whole: its features and all three
+    // limits. The licence server answers with features {} when it could not
+    // read the plan, which would switch every feature off; then the licence
+    // is stored without a plan and the first licence check brings it.
+    const planFeatures = featuresFromBody(features);
+    const planLimits = featuresFromBody(limits);
+    const planComplete =
+      Boolean(planFeatures) &&
+      isCompletePlan({
+        maxUsers: planLimits?.users,
+        maxBranches: planLimits?.branches,
+        maxProducts: planLimits?.products,
+      });
+
     const at = now();
     const license = {
       id: generateId(),
@@ -166,12 +173,13 @@ router.post('/store', requireAdmin, async (req, res, next) => {
       valid_from: valid_from || at,
       activated_at: activated_at || at,
       expires_at: expires_at || null,
-      features: typeof features === 'string' ? features : JSON.stringify(features || {}),
-      limits: typeof limits === 'string' ? limits : JSON.stringify(limits || {}),
+      features: planComplete ? JSON.stringify(planFeatures) : '{}',
+      limits: planComplete
+        ? JSON.stringify({ users: planLimits.users, branches: planLimits.branches, products: planLimits.products })
+        : '{}',
       created_at: at,
       updated_at: at
     };
-    const planFeatures = featuresFromBody(features);
 
     await db.transaction(async (trx) => {
       // Retire the licence this one replaces
@@ -182,11 +190,13 @@ router.post('/store', requireAdmin, async (req, res, next) => {
 
       await trx('licenses').insert(license);
 
+      // The licence row is the record of the key; earlier versions also
+      // copied it here, where every role could read it
       await trx('organizations')
         .where('id', req.organizationId)
-        .update({ subscription_tier: license.tier, license_key, updated_at: at });
+        .update({ subscription_tier: license.tier, license_key: null, updated_at: at });
 
-      if (license.status === 'active' && planFeatures) {
+      if (license.status === 'active' && planComplete) {
         // A new licence starts from its plan as it is
         const plan = toAppFeatures(planFeatures);
         await writeSetting(trx, req.organizationId, FEATURE_CONFIG_KEY, plan, at);

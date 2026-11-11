@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './harness.js';
+import { startTestServer, TEST_PASSWORD } from './harness.js';
 import {
   classifyVerifyAnswer,
   isCheckDue,
@@ -585,7 +585,11 @@ describe('Licence routes', () => {
     const featuresBefore = await setting(FEATURE_CONFIG_KEY);
     await t.db.raw("CREATE TRIGGER fail_licence_insert BEFORE INSERT ON licenses BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
     try {
-      const failed = await store({ license_key: 'NEWK-AAAA-BBBB-CCCC-DDDD', features: JSON.stringify({ auditLog: true }) });
+      const failed = await store({
+        license_key: 'NEWK-AAAA-BBBB-CCCC-DDDD',
+        tier: 'professional',
+        features: JSON.stringify({ auditLog: true }),
+      });
       assert.equal(failed.status, 500);
     } finally {
       await t.db.raw('DROP TRIGGER fail_licence_insert');
@@ -596,7 +600,82 @@ describe('Licence routes', () => {
     assert.equal(current.body.data.status, 'active');
     assert.deepEqual(await setting(FEATURE_CONFIG_KEY), featuresBefore);
     const org = await t.db('organizations').where('id', t.organization.id).first();
-    assert.equal(org.license_key, KEY);
+    assert.equal(org.subscription_tier, 'basic');
+  });
+
+  it('stores a licence without its plan when the plan is not whole, and leaves the features alone', async () => {
+    await store();
+    // The pharmacy switched barcode scanning on (Gold had it at activation)
+    const mine = { ...(await setting(FEATURE_CONFIG_KEY)), barcodeScanning: false };
+    await t.db('system_settings')
+      .where({ organization_id: t.organization.id, setting_key: FEATURE_CONFIG_KEY })
+      .update({ setting_value: JSON.stringify(mine) });
+    const recordBefore = await setting(PLAN_RECORD_KEY);
+
+    // The licence server could not read the plan (it answers features {}),
+    // or the limits are missing
+    const incomplete = [
+      { features: null, limits: null },
+      { features: JSON.stringify({}), limits: JSON.stringify({}) },
+      { features: JSON.stringify({}), limits: undefined },
+      { features: JSON.stringify(GOLD_AT_ACTIVATION), limits: JSON.stringify({ users: 10, branches: 3 }) },
+    ];
+    for (const [index, body] of incomplete.entries()) {
+      const key = `NEW${index}-AAAA-BBBB-CCCC-DDDD`;
+      const stored = await store({ license_key: key, ...body });
+      assert.equal(stored.status, 201, JSON.stringify(stored.body));
+
+      const row = await t.db('licenses').where({ license_key: key }).first();
+      assert.equal(row.status, 'active');
+      assert.deepEqual(JSON.parse(row.features), {}, `case ${index}: no plan features stored`);
+      assert.deepEqual(JSON.parse(row.limits), {}, `case ${index}: no limits stored`);
+      assert.deepEqual(await setting(FEATURE_CONFIG_KEY), mine, `case ${index}: features unchanged`);
+      assert.deepEqual(await setting(PLAN_RECORD_KEY), recordBefore, `case ${index}: plan record unchanged`);
+    }
+
+    // The first licence check brings the plan; a new licence starts from it
+    configureLicenceCheck({ apiUrl: 'https://licence.test/', fetchImpl: fakeFetch, isBusy: () => false });
+    server.answer = () => validAnswer(GOLD_NOW);
+    const result = await checkLicence({ force: true });
+    assert.equal(result.outcome, 'valid');
+    const row = await t.db('licenses').where({ license_key: 'NEW3-AAAA-BBBB-CCCC-DDDD' }).first();
+    assert.deepEqual(JSON.parse(row.limits), { users: 20, branches: 3, products: -1 });
+    const features = await setting(FEATURE_CONFIG_KEY);
+    assert.equal(features.prescriptions, true);
+    assert.equal(features.barcodeScanning, true);
+    assert.equal(features.backupRestore, false);
+    assert.equal((await setting(PLAN_RECORD_KEY)).licenceId, row.id);
+  });
+
+  it('never gives other staff the full licence key: not at sign-in, nor with the organization', async () => {
+    await store();
+    // Activation no longer copies the key to the organization...
+    const org = await t.db('organizations').where('id', t.organization.id).first();
+    assert.equal(org.license_key, null);
+    // ...but databases from earlier versions still have it there
+    await t.db('organizations').where('id', t.organization.id).update({ license_key: KEY });
+    const masked = 'GOLD-****-****-****-DDDD';
+
+    const login = await t.request('POST', '/auth/login', { as: 'nobody', body: { username: 'cashier', password: TEST_PASSWORD } });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    assert.equal(login.body.data.organization.license_key, masked);
+    assert.equal(login.body.data.organization.id, t.organization.id);
+
+    for (const as of ['cashier', 'pharmacist']) {
+      const me = await t.request('GET', '/auth/me', { as });
+      assert.equal(me.body.data.organization.license_key, masked, `${as} /auth/me`);
+    }
+    for (const path of ['/organizations/current', `/organizations/${t.organization.id}`, '/settings/organization']) {
+      const { status, body } = await t.request('GET', path, { as: 'pharmacist' });
+      assert.equal(status, 200, `${path}: ${JSON.stringify(body)}`);
+      assert.equal(body.data.license_key, masked, path);
+      assert.equal(body.data.name, 'Test Pharmacy');
+    }
+
+    // An admin still gets it
+    const adminMe = await t.request('GET', '/auth/me');
+    assert.equal(adminMe.body.data.organization.license_key, KEY);
+    await t.db('organizations').where('id', t.organization.id).update({ license_key: null });
   });
 
   it('deactivation retires the licence and puts the pharmacy on the free plan', async () => {

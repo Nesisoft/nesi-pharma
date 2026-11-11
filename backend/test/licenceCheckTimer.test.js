@@ -1,4 +1,4 @@
-import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
+import { describe, it, before, after, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
@@ -127,6 +127,57 @@ describe('Licence check timer', () => {
     fail = false;
     await t.db('licenses').update({ last_checked_at: null });
     await waitFor(async () => (await t.db('licenses').where({ status: 'active' }).first()).check_status === 'valid');
+  });
+
+  it('uses the real timings: a minute after start, then a look every hour, a check once the last is 12 hours old', async () => {
+    // Fake setTimeout only (the clock and the database run for real), so
+    // wait with setImmediate
+    const settle = async (condition = () => true) => {
+      for (let round = 0; round < 5000; round += 1) {
+        if (!service.getCheckState().checking && (await condition())) {
+          // Let the timer's callback schedule its next look
+          for (let more = 0; more < 20; more += 1) await new Promise((resolve) => setImmediate(resolve));
+          return;
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      throw new Error('Timed out waiting');
+    };
+    const hoursAgo = (hours) => new Date(Date.now() - hours * 3600 * 1000).toISOString();
+    const MINUTE = 60 * 1000;
+
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      assert.equal(service.startLicenceCheckScheduler(), true);
+
+      // First check one minute after start
+      mock.timers.tick(59 * 1000);
+      await settle();
+      assert.equal(calls.length, 0);
+      mock.timers.tick(1000);
+      await settle(() => calls.length === 1);
+
+      // Then a look every hour: a check 12 hours old is checked at the next
+      // look, and not before it
+      await t.db('licenses').where({ status: 'active' }).update({ last_checked_at: hoursAgo(12.01) });
+      mock.timers.tick(59 * MINUTE);
+      await settle();
+      assert.equal(calls.length, 1);
+      mock.timers.tick(MINUTE);
+      await settle(() => calls.length === 2);
+
+      // 11.5 hours is not due yet
+      await t.db('licenses').where({ status: 'active' }).update({ last_checked_at: hoursAgo(11.5) });
+      mock.timers.tick(60 * MINUTE);
+      await settle();
+      assert.equal(calls.length, 2);
+      await t.db('licenses').where({ status: 'active' }).update({ last_checked_at: hoursAgo(12.01) });
+      mock.timers.tick(60 * MINUTE);
+      await settle(() => calls.length === 3);
+    } finally {
+      service.stopLicenceCheckScheduler();
+      mock.timers.reset();
+    }
   });
 
   it('is off without a licence server address', () => {
