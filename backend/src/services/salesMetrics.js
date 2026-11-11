@@ -130,7 +130,7 @@ export async function salesTotals(db, scope, window) {
 /**
  * Unrounded figures per product for a window, as a Map of product id to
  * { productId, name, genericName, categoryId, category, unitsSold,
- *   unitsReturned, gross, refunds, soldCost, returnedCost, sales }.
+ *   unitsReturned, gross, refunds, soldCost, returnedCost }.
  * Includes products sold in the window and products refunded in it.
  */
 export async function productFigures(db, scope, window) {
@@ -158,8 +158,7 @@ export async function productFigures(db, scope, window) {
       db.raw('MAX(c.name) AS category_name'),
       db.raw('SUM(si.quantity) AS units'),
       db.raw('SUM(COALESCE(si.cost_price, 0) * si.quantity) AS cost'),
-      db.raw('SUM(COALESCE(si.subtotal * s.total_amount / NULLIF(lt.lines_total, 0), 0)) AS gross'),
-      db.raw('COUNT(DISTINCT s.id) AS sales')
+      db.raw('SUM(COALESCE(si.subtotal * s.total_amount / NULLIF(lt.lines_total, 0), 0)) AS gross')
     );
 
   // What each return's lines add up to, to spread its total over them
@@ -217,7 +216,6 @@ export async function productFigures(db, scope, window) {
         refunds: 0,
         soldCost: 0,
         returnedCost: 0,
-        sales: 0,
       });
     }
     return figures.get(row.product_id);
@@ -227,7 +225,6 @@ export async function productFigures(db, scope, window) {
     figure.unitsSold += num(row.units);
     figure.gross += num(row.gross);
     figure.soldCost += num(row.cost);
-    figure.sales += num(row.sales);
   }
   for (const row of returned) {
     const figure = entry(row);
@@ -276,15 +273,33 @@ export function categoryFigures(products) {
         refunds: 0,
         soldCost: 0,
         returnedCost: 0,
-        sales: 0,
       });
     }
     const category = categories.get(key);
-    for (const field of ['unitsSold', 'unitsReturned', 'gross', 'refunds', 'soldCost', 'returnedCost', 'sales']) {
+    for (const field of ['unitsSold', 'unitsReturned', 'gross', 'refunds', 'soldCost', 'returnedCost']) {
       category[field] += figure[field];
     }
   }
   return [...categories.values()];
+}
+
+/**
+ * Number of sales in the window per category, as a Map of category id ('' for
+ * products without one) to a count. A sale holding two products of the same
+ * category counts once, so this can't be added up from product figures.
+ */
+export async function categorySaleCounts(db, scope, window) {
+  const rows = await filterSales(
+    db('sale_items as si')
+      .join('sales as s', 'si.sale_id', 's.id')
+      .leftJoin('products as p', 'si.product_id', 'p.id')
+      .leftJoin('product_categories as c', 'p.category_id', 'c.id'),
+    scope,
+    window
+  )
+    .groupBy('c.id')
+    .select('c.id as category_id', db.raw('COUNT(DISTINCT s.id) AS sales'));
+  return new Map(rows.map((row) => [row.category_id || '', num(row.sales)]));
 }
 
 // ---------------------------------------------------------------------------

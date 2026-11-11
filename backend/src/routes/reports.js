@@ -22,6 +22,7 @@ import {
   salesTotals,
   productFigures,
   categoryFigures,
+  categorySaleCounts,
   figureLine,
   paymentBreakdown,
   dailyTrend,
@@ -379,8 +380,13 @@ router.get(
   handle(async (req) => {
     const scope = await reportScope(db, req);
     const window = periodWindow(req.query.period, 'month');
+    const saleCounts = await categorySaleCounts(db, scope, window);
     const categories = categoryFigures(await productFigures(db, scope, window))
-      .map((category) => ({ category: category.category, ...figureLine(category), sales: category.sales }))
+      .map((category) => ({
+        category: category.category,
+        ...figureLine(category),
+        sales: saleCounts.get(category.categoryId || '') ?? 0,
+      }))
       .sort((a, b) => b.grossSales - a.grossSales || b.revenue - a.revenue);
 
     const totalGross = categories.reduce((sum, category) => sum + category.grossSales, 0);

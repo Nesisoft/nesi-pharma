@@ -374,6 +374,51 @@ describe('Discounts', () => {
   });
 });
 
+describe('Sales by category', () => {
+  async function category(name) {
+    const row = {
+      id: helpers.generateId(),
+      organization_id: t.organization.id,
+      name,
+      is_active: 1,
+      created_at: helpers.now(),
+      updated_at: helpers.now(),
+    };
+    await t.db('product_categories').insert(row);
+    return row;
+  }
+
+  it('counts a sale once per category, however many of its products it holds', async () => {
+    const branch = await makeBranch('Category counts');
+    const analgesics = await category('Analgesics');
+    const antibiotics = await category('Antibiotics');
+    const para = await stock(branch, { name: 'Paracetamol', price: 10, categoryId: analgesics.id });
+    const ibu = await stock(branch, { name: 'Ibuprofen', price: 10, categoryId: analgesics.id });
+    const amox = await stock(branch, { name: 'Amoxicillin', price: 10, categoryId: antibiotics.id });
+    const plasters = await stock(branch, { name: 'Plasters', price: 5 });
+    // Sale 1 holds two analgesics and an antibiotic; sale 2 one analgesic and plasters
+    await sell(branch, [[para, 1], [ibu, 1], [amox, 1]], { at: localAt(0, 9) });
+    await sell(branch, [[para, 2], [plasters, 1]], { at: localAt(0, 10) });
+
+    const byCategory = await get('sales-by-category?period=today', { branch });
+    assert.deepEqual(
+      byCategory.categories.map(({ category: name, grossSales, quantity, transactionCount }) => ({
+        name,
+        grossSales,
+        quantity,
+        transactionCount,
+      })),
+      [
+        { name: 'Analgesics', grossSales: 40, quantity: 4, transactionCount: 2 },
+        { name: 'Antibiotics', grossSales: 10, quantity: 1, transactionCount: 1 },
+        { name: 'Uncategorized', grossSales: 5, quantity: 1, transactionCount: 1 },
+      ]
+    );
+    assert.equal(byCategory.totalRevenue, 55);
+    assert.equal(byCategory.totalCategories, 3);
+  });
+});
+
 describe('Money sums', () => {
   it('rounds float sums to the cent', async () => {
     const branch = await makeBranch('Floats');
