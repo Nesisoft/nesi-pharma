@@ -214,14 +214,27 @@ export function notifyFeaturesChanged(features) {
 
 /**
  * Read the features again after the backend changed them (a licence check,
- * the free plan, an activation), and tell the feature hooks. Resolves to the
- * new features.
+ * the free plan, an activation), and tell the feature hooks. If they can't
+ * be read (the backend is busy, e.g. during a restore), this session keeps
+ * the features it has and the hooks are not told: never fall back to the
+ * built-in Basic plan here, it would take paid features off the sidebar and
+ * the till. The 10-minute watch (reloadFeatureConfigIfChanged) picks the
+ * change up later. Resolves to the features this session uses.
  */
 export async function refreshFeatureConfig() {
-	featureCache = null;
-	const features = await getFeatureConfig();
-	notifyFeaturesChanged(features);
-	return features;
+	try {
+		const response = await api.get("/licenses/features");
+		const latest = response?.data?.features;
+		if (latest && typeof latest === "object" && !Array.isArray(latest)) {
+			featureCache = latest;
+			notifyFeaturesChanged(latest);
+			return latest;
+		}
+		console.warn("Could not read the features again: the answer has no features");
+	} catch (error) {
+		console.warn("Could not read the features again:", error.message);
+	}
+	return featureCache ?? TIER_FEATURES.basic;
 }
 
 /**
@@ -260,35 +273,36 @@ export async function readSavedFeatureConfig() {
 	return parsed;
 }
 
-// Update feature configuration
-// Can be called with just features (uses in-memory cache) or with organizationId and features
-// Resolves to true once saved in the database, false if only this session has it
+// Save the feature configuration (Settings > Features)
+// Can be called with just features or with organizationId and features
+// Resolves to true once saved in the database. Only then does this session
+// (the sidebar, the till) use the new switches: a refused or failed save
+// (e.g. a user without settings.edit_general) resolves to false and changes
+// nothing here.
 export async function updateFeatureConfig(featuresOrOrgId, features) {
 	// Handle both calling conventions:
-	// updateFeatureConfig(features) - from license.js
+	// updateFeatureConfig(features)
 	// updateFeatureConfig(organizationId, features) - legacy
 	let featuresToSave = features;
 	if (typeof featuresOrOrgId === 'object' && !features) {
 		featuresToSave = featuresOrOrgId;
 	}
 
-	// Update in-memory cache immediately
-	featureCache = featuresToSave;
-	notifyFeaturesChanged(featuresToSave);
-
-	// Try to persist to backend API
 	try {
 		await api.post("/system-settings", {
 			setting_key: "feature_config",
 			setting_value: JSON.stringify(featuresToSave),
 			setting_type: "json",
 		});
-		return true;
 	} catch (error) {
-		console.warn("Could not persist feature config to API:", error.message);
-		// Continue anyway - in-memory cache is updated
+		console.warn("Could not save the feature config:", error.message);
 		return false;
 	}
+
+	// Saved: this session uses the new switches now
+	featureCache = featuresToSave;
+	notifyFeaturesChanged(featuresToSave);
+	return true;
 }
 
 // Check if a feature is enabled
