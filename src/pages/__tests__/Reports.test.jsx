@@ -191,6 +191,39 @@ describe('Reports page', () => {
     await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b1', 'today', 'last_year'));
   });
 
+  it('draws every day of the period in the net sales trend', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    // The last 30 days: 2 Oct to 31 Oct 2026, one refund-only day
+    const days = Array.from({ length: 30 }, (_, index) => ({
+      date: `2026-10-${String(index + 2).padStart(2, '0')}`,
+      revenue: index === 5 ? -10 : index + 1,
+    }));
+    reports.getSalesSummary.mockResolvedValue({
+      totalRevenue: 40,
+      totalRefunds: 15,
+      refundCount: 2,
+      netRevenue: 25,
+      totalTransactions: 3,
+      averageTransaction: 13.33,
+      paymentBreakdown: {},
+      dailyTrend: days,
+    });
+    renderReports();
+
+    // One bar per day, the first days included (it used to draw the last 14 only)
+    const bars = await screen.findAllByTitle(/^\d+ Oct 2026: GHS/);
+    expect(bars).toHaveLength(30);
+    expect(screen.getByTitle('2 Oct 2026: GHS 1.00')).toBeInTheDocument();
+    expect(screen.getByTitle('7 Oct 2026: GHS -10.00')).toBeInTheDocument();
+    expect(screen.getByTitle('31 Oct 2026: GHS 30.00')).toBeInTheDocument();
+
+    const chart = screen.getByRole('img', { name: 'Net sales per day, 2 Oct 2026 - 31 Oct 2026' });
+    expect(within(chart).getAllByTitle(/^\d+ Oct 2026: GHS/)).toHaveLength(30);
+    const labels = chart.nextElementSibling;
+    expect(within(labels).getByText('2 Oct 2026')).toBeInTheDocument();
+    expect(within(labels).getByText('31 Oct 2026')).toBeInTheDocument();
+  });
+
   it('shows the dead stock period selector and the card badges', async () => {
     auth.isAdmin = true;
     const { container } = renderReports();

@@ -99,19 +99,25 @@ const ChangeBadge = ({ value }) => (
   </span>
 );
 
+// One bar per day of the period; the bars get thinner for long periods
 const TrendSparkline = ({ data }) => {
   if (!data || data.length === 0) return null;
   const values = data.map((day) => day.revenue);
   const max = Math.max(...values);
   const min = Math.min(0, ...values);
   const range = max - min || 1;
+  const gap = data.length <= 31 ? 'gap-1' : data.length <= 120 ? 'gap-px' : 'gap-0';
 
   return (
-    <div className="flex items-end gap-1 h-16">
-      {data.slice(-14).map((day) => (
+    <div
+      role="img"
+      aria-label={`Net sales per day, ${formatRange(data[0].date, data[data.length - 1].date)}`}
+      className={`flex items-end ${gap} h-16`}
+    >
+      {data.map((day) => (
         <div
           key={day.date}
-          className="flex-1 rounded-t transition-all duration-300 min-w-[4px]"
+          className="flex-1 min-w-0 rounded-t transition-all duration-300"
           style={{
             height: `${((day.revenue - min) / range) * 100}%`,
             minHeight: '4px',
@@ -441,7 +447,7 @@ export const Reports = () => {
                   <div>
                     <TrendSparkline data={salesSummary.dailyTrend} />
                     <div className="mt-4 flex justify-between text-xs text-slate-500">
-                      <span>{formatDay(salesSummary.dailyTrend[Math.max(0, salesSummary.dailyTrend.length - 14)]?.date)}</span>
+                      <span>{formatDay(salesSummary.dailyTrend[0]?.date)}</span>
                       <span>{formatDay(salesSummary.dailyTrend[salesSummary.dailyTrend.length - 1]?.date)}</span>
                     </div>
                   </div>
