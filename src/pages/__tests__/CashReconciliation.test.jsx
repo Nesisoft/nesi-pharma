@@ -187,6 +187,66 @@ describe('Cash Reconciliation page', () => {
       );
     });
 
+    it('says so and reloads when someone else closed the session before End Session was clicked', async () => {
+      await renderPage();
+      await screen.findByText('Session Active');
+
+      // Meanwhile the accountant closed this till
+      getSessionExpected.mockResolvedValue(figures({ status: 'closed' }));
+      getCurrentSession.mockResolvedValue(null);
+      history({ closed: [{ ...CASHIER_TILL, status: 'closed', variance: 0, closing_balance: 110 }] });
+      fireEvent.click(screen.getByRole('button', { name: 'End Session' }));
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith('Session CS-2026-0007 has already been closed by someone else.')
+      );
+      expect(await screen.findByText('No active session')).toBeInTheDocument();
+      expect(screen.queryByText('Session Active')).not.toBeInTheDocument();
+      expect(screen.queryByText('End Cash Session')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/Actual Cash in Drawer/)).not.toBeInTheDocument();
+      expect(getCurrentSession).toHaveBeenCalledTimes(2);
+      expect(closeCashSession).not.toHaveBeenCalled();
+    });
+
+    it('reloads when the close is refused because the session was closed meanwhile', async () => {
+      await renderPage();
+      await screen.findByText('Session Active');
+      fireEvent.click(screen.getByRole('button', { name: 'End Session' }));
+      await screen.findByTestId('close-expected');
+
+      // Closed by the accountant while the drawer was being counted
+      closeCashSession.mockRejectedValue(
+        Object.assign(new Error('This cash session is already closed'), { code: 'INVALID_STATUS' })
+      );
+      getCurrentSession.mockResolvedValue(null);
+      history();
+      fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
+      const dialog = screen.getByText('End Cash Session').closest('.relative');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('This cash session is already closed'));
+      expect(await screen.findByText('No active session')).toBeInTheDocument();
+      expect(screen.queryByText('Session Active')).not.toBeInTheDocument();
+      expect(screen.queryByText('End Cash Session')).not.toBeInTheDocument();
+      expect(getCurrentSession).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the dialog open with the count when the close fails for another reason', async () => {
+      await renderPage();
+      await screen.findByText('Session Active');
+      fireEvent.click(screen.getByRole('button', { name: 'End Session' }));
+      await screen.findByTestId('close-expected');
+
+      closeCashSession.mockRejectedValue(Object.assign(new Error('Network error'), { code: 'NETWORK_ERROR' }));
+      fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
+      const dialog = screen.getByText('End Cash Session').closest('.relative');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Network error'));
+      expect(screen.getByLabelText(/Actual Cash in Drawer/)).toHaveValue(110);
+      expect(getCurrentSession).toHaveBeenCalledTimes(1);
+    });
+
     it('says how many cash sales today were made with no session open', async () => {
       getCurrentSession.mockResolvedValue(null);
       history();

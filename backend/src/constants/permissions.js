@@ -80,7 +80,8 @@ export const PERMISSIONS = {
   },
 
   // Cash sessions (tills). Anyone with pos.access manages their own session;
-  // close_others closes a till someone else left open.
+  // close_others closes a till someone else left open. Other users' tills are
+  // shown only with view_all, so close_others is used together with it.
   CASH_SESSIONS: {
     VIEW_ALL: 'cash_sessions.view_all',
     CLOSE_OTHERS: 'cash_sessions.close_others',

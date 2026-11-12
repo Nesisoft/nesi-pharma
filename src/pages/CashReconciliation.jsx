@@ -181,7 +181,16 @@ export const CashReconciliation = () => {
     setCloseFiguresError(null);
     try {
       const figures = await getSessionExpected(session.id);
-      if (closeRequest.current === request) setCloseFigures(figures);
+      if (closeRequest.current !== request) return;
+      if (figures?.status && figures.status !== 'open') {
+        // Closed meanwhile (an accountant or an admin closed the till):
+        // nothing to count, show the page as it is now
+        toast.error(`Session ${session.session_number} has already been closed by someone else.`);
+        stopClosing();
+        loadData();
+        return;
+      }
+      setCloseFigures(figures);
     } catch (error) {
       if (closeRequest.current === request) {
         setCloseFiguresError(error.message || 'Could not work out the expected cash');
@@ -223,6 +232,12 @@ export const CashReconciliation = () => {
     } catch (error) {
       console.error('Error closing session:', error);
       toast.error(error.message || 'Failed to close session');
+      // Someone else closed it meanwhile, or it is no longer there: show the
+      // page as it is now. Other errors keep the dialog and the count.
+      if (error.code === 'INVALID_STATUS' || error.code === 'NOT_FOUND') {
+        stopClosing();
+        loadData();
+      }
     } finally {
       setIsProcessing(false);
     }

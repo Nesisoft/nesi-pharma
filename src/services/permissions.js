@@ -71,7 +71,8 @@ export const PERMISSION_LABELS = {
 
 	// Cash sessions
 	"cash_sessions.view_all": "View & Reconcile All Tills",
-	"cash_sessions.close_others": "Close Other Users' Cash Sessions",
+	// The page lists other users' tills only with view_all
+	"cash_sessions.close_others": "Close Other Users' Cash Sessions (needs View & Reconcile All Tills)",
 
 	// Customers
 	"customers.view": "View Customers",
