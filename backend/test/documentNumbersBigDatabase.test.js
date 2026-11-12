@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'path';
 import crypto from 'crypto';
 import knex from 'knex';
-import { makeTempDir, removeDir, buildPharmacyDatabase, queryFile, MIGRATIONS_DIR } from './backupFixtures.js';
+import { makeTempDir, removeDir, buildPharmacyDatabase, queryFile, migrationsFrom, MIGRATIONS_DIR } from './backupFixtures.js';
 import { DOCUMENTS, YEAR, documentRow, insertIntoFile, ownerOf, pad } from './documentFixtures.js';
 
 const UNIQUE_INDEXES = Object.values(DOCUMENTS).map(({ table, scope, column }) => `${table}_${scope}_${column}_unique`);
@@ -42,7 +42,8 @@ describe('Document counters migration (big database)', () => {
   describe('a big database', () => {
     it('is updated well within the 60 seconds the desktop app gives the backend to start', async (context) => {
       const file = path.join(root, 'big.db');
-      await buildPharmacyDatabase(file, { name: 'Busy Pharmacy', skipLastMigrations: 1 });
+      // Built before migration 023; the update then runs 023 and every later migration
+      await buildPharmacyDatabase(file, { name: 'Busy Pharmacy', skipLastMigrations: migrationsFrom('023_add_document_counters.js') });
       const fileOwner = ownerOf(file);
       const secondBranch = { ...fileOwner, branchId: crypto.randomUUID() };
       const at = (i) => new Date(Date.UTC(YEAR - 1, 0, 1) + i * 60000).toISOString();
@@ -98,7 +99,7 @@ describe('Document counters migration (big database)', () => {
         await other.destroy();
       }
 
-      context.diagnostic(`migration 023 on ${sales.length + 38000} documents took ${elapsed} ms`);
+      context.diagnostic(`migrations from 023 on ${sales.length + 38000} documents took ${elapsed} ms`);
       assert.ok(elapsed < 10000, `took ${elapsed} ms`);
       assert.equal(uniqueIndexesIn(file).length, 8);
       const counters = queryFile(file, "SELECT scope_id, year, last_number FROM document_counters WHERE document_type = 'sale'");
