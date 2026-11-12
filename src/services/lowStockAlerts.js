@@ -3,30 +3,38 @@
  *
  * All low stock alert operations go through the backend API.
  * No IndexedDB caching or fallback.
+ *
+ * Rows are per product, on sellable stock (active, unexpired batches). The
+ * rule (out of stock / critical / low) lives in one place, shared with the
+ * backend: backend/src/constants/stockLevels.js.
  */
 
 import { api } from "../api/client";
 import { createLogger } from "../utils/logger";
+import {
+	STOCK_STATUS,
+	STOCK_STATUS_LABELS,
+	CRITICAL_SHARE,
+	DEFAULT_REORDER_LEVEL,
+	stockStatus,
+	needsReorder,
+} from "../../backend/src/constants/stockLevels.js";
+
+export {
+	STOCK_STATUS,
+	STOCK_STATUS_LABELS,
+	CRITICAL_SHARE,
+	DEFAULT_REORDER_LEVEL,
+	stockStatus,
+	needsReorder,
+};
 
 const log = createLogger("lowStockAlerts");
 
-// Stock status categories
-export const STOCK_STATUS = {
-	OUT_OF_STOCK: "out_of_stock",
-	CRITICAL: "critical",
-	LOW: "low",
-	ADEQUATE: "adequate",
-};
-
-export const STOCK_STATUS_LABELS = {
-	[STOCK_STATUS.OUT_OF_STOCK]: "Out of Stock",
-	[STOCK_STATUS.CRITICAL]: "Critical",
-	[STOCK_STATUS.LOW]: "Low Stock",
-	[STOCK_STATUS.ADEQUATE]: "Adequate",
-};
+const EMPTY_TALLY = { count: 0, restock_cost: null };
 
 /**
- * Get all low stock alerts
+ * Get all low stock alerts (status: all, out_of_stock, critical or low)
  */
 export const getLowStockAlerts = async (branchId, options = {}) => {
 	try {
@@ -34,7 +42,7 @@ export const getLowStockAlerts = async (branchId, options = {}) => {
 
 		const response = await api.get("/alerts/stock", {
 			status,
-			search: searchTerm,
+			search: searchTerm || undefined,
 		});
 
 		return response.data || [];
@@ -45,17 +53,18 @@ export const getLowStockAlerts = async (branchId, options = {}) => {
 };
 
 /**
- * Get low stock summary stats
+ * Get low stock summary stats: { out_of_stock, critical, low, total }, each
+ * { count, restock_cost } (restock_cost is null without cost-price access)
  */
-export const getLowStockSummary = async (branchId) => {
+export const getLowStockSummary = async () => {
 	try {
 		const response = await api.get("/alerts/stock/summary");
 		return (
 			response.data || {
-				out_of_stock: { count: 0, restock_cost: 0 },
-				critical: { count: 0, restock_cost: 0 },
-				low: { count: 0, restock_cost: 0 },
-				total: { count: 0, restock_cost: 0 },
+				out_of_stock: EMPTY_TALLY,
+				critical: EMPTY_TALLY,
+				low: EMPTY_TALLY,
+				total: EMPTY_TALLY,
 			}
 		);
 	} catch (error) {
@@ -67,7 +76,7 @@ export const getLowStockSummary = async (branchId) => {
 /**
  * Generate reorder list
  */
-export const generateReorderList = async (branchId) => {
+export const generateReorderList = async () => {
 	try {
 		const response = await api.get("/alerts/stock/reorder-list");
 		return response.data || [];

@@ -3,47 +3,18 @@
  *
  * All report operations go through the backend API.
  * No IndexedDB caching or fallback.
+ *
+ * Periods (today, yesterday, week, month, quarter, year) are local days
+ * worked out by the backend (backend/src/services/reportPeriods.js).
+ * Sales figures: totalRevenue is gross sales by sale date, totalRefunds the
+ * refunds made in the period, netRevenue = totalRevenue - totalRefunds.
+ * Cost, profit and margin are only returned with reports.view_financial.
  */
 
 import { api } from "../api/client";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("reports");
-
-/**
- * Get date range helpers
- */
-export const getDateRange = (period) => {
-	const now = new Date();
-	const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
-	switch (period) {
-		case "today":
-			return { start: startOfDay.toISOString(), end: now.toISOString() };
-		case "yesterday":
-			const yesterday = new Date(startOfDay);
-			yesterday.setDate(yesterday.getDate() - 1);
-			return { start: yesterday.toISOString(), end: startOfDay.toISOString() };
-		case "week":
-			const weekStart = new Date(startOfDay);
-			weekStart.setDate(weekStart.getDate() - 7);
-			return { start: weekStart.toISOString(), end: now.toISOString() };
-		case "month":
-			const monthStart = new Date(startOfDay);
-			monthStart.setDate(monthStart.getDate() - 30);
-			return { start: monthStart.toISOString(), end: now.toISOString() };
-		case "quarter":
-			const quarterStart = new Date(startOfDay);
-			quarterStart.setDate(quarterStart.getDate() - 90);
-			return { start: quarterStart.toISOString(), end: now.toISOString() };
-		case "year":
-			const yearStart = new Date(startOfDay);
-			yearStart.setFullYear(yearStart.getFullYear() - 1);
-			return { start: yearStart.toISOString(), end: now.toISOString() };
-		default:
-			return { start: new Date(0).toISOString(), end: now.toISOString() };
-	}
-};
 
 /**
  * Sales Summary Report
@@ -55,6 +26,7 @@ export const getSalesSummary = async (branchId, period = "month") => {
 			response.data || {
 				totalRevenue: 0,
 				totalRefunds: 0,
+				refundCount: 0,
 				netRevenue: 0,
 				totalTransactions: 0,
 				averageTransaction: 0,
@@ -86,11 +58,12 @@ export const getTopSellingProducts = async (
 };
 
 /**
- * Low Stock Report
+ * Low Stock Report: products with some sellable stock at or below their
+ * reorder level (one row per product)
  */
-export const getLowStockReport = async (branchId, threshold = 10) => {
+export const getLowStockReport = async () => {
 	try {
-		const response = await api.get("/reports/low-stock", { threshold });
+		const response = await api.get("/reports/low-stock");
 		return response.data || [];
 	} catch (error) {
 		log.error("Error getting low stock report:", error);
@@ -229,13 +202,19 @@ export const getBatchWiseStockReport = async (branchId) => {
 };
 
 /**
- * Period Comparison Report
+ * Period Comparison Report: a period against the same number of days just
+ * before it (compareTo "previous") or the same dates a year earlier
+ * ("last_year")
  */
-export const getPeriodComparisonReport = async (branchId, period1, period2) => {
+export const getPeriodComparisonReport = async (
+	branchId,
+	period = "week",
+	compareTo = "previous"
+) => {
 	try {
 		const response = await api.get("/reports/period-comparison", {
-			period1,
-			period2,
+			period,
+			compare_to: compareTo,
 		});
 		return response.data || { period1: {}, period2: {}, changes: {} };
 	} catch (error) {
@@ -294,15 +273,17 @@ export const getProfitAnalysis = async (branchId, period = "month") => {
 		return (
 			response.data || {
 				totalRevenue: 0,
+				totalRefunds: 0,
+				netRevenue: 0,
 				totalCost: 0,
 				grossProfit: 0,
-				profitMargin: "0.0",
+				profitMargin: null,
 				avgDailyProfit: 0,
 				avgDailyRevenue: 0,
 				transactions: 0,
 				itemsSold: 0,
-				revenueGrowth: "0.0",
-				profitGrowth: "0.0",
+				revenueGrowth: null,
+				profitGrowth: null,
 			}
 		);
 	} catch (error) {
@@ -349,7 +330,6 @@ export const getProductPerformanceMetrics = async (
 };
 
 export default {
-	getDateRange,
 	getSalesSummary,
 	getTopSellingProducts,
 	getLowStockReport,
