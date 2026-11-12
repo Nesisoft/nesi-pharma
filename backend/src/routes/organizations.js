@@ -4,6 +4,8 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { now, successResponse, errorResponse } from '../utils/helpers.js';
+// Organizations are returned with the licence key masked for non-admins
+import { organizationForViewer } from '../utils/licenceKey.js';
 
 const router = express.Router();
 
@@ -22,7 +24,7 @@ router.get('/current', requirePermission('settings.view'), async (req, res, next
       return res.status(404).json(errorResponse('NOT_FOUND', 'Organization not found'));
     }
 
-    res.json(successResponse(organization));
+    res.json(successResponse(organizationForViewer(organization, req.user?.role)));
   } catch (error) {
     next(error);
   }
@@ -51,7 +53,7 @@ router.put('/current', requirePermission('settings.edit_general'), async (req, r
       .where('id', req.organizationId)
       .first();
 
-    res.json(successResponse(organization));
+    res.json(successResponse(organizationForViewer(organization, req.user?.role)));
   } catch (error) {
     next(error);
   }
@@ -75,7 +77,7 @@ router.get('/:id', requirePermission('settings.view'), async (req, res, next) =>
       return res.status(404).json(errorResponse('NOT_FOUND', 'Organization not found'));
     }
 
-    res.json(successResponse(organization));
+    res.json(successResponse(organizationForViewer(organization, req.user?.role)));
   } catch (error) {
     next(error);
   }
@@ -110,7 +112,7 @@ router.put('/:id', requirePermission('settings.edit_general'), async (req, res, 
       .where('id', id)
       .first();
 
-    res.json(successResponse(organization));
+    res.json(successResponse(organizationForViewer(organization, req.user?.role)));
   } catch (error) {
     next(error);
   }

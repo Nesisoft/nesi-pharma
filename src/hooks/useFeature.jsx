@@ -1,6 +1,22 @@
 import { useState, useEffect } from "react";
-import { getFeatureConfig } from "@/config/features";
+import { getFeatureConfig, FEATURES_CHANGED_EVENT } from "@/config/features";
 import { useAuth } from "@/hooks/useAuth";
+
+// Calls onChange with the new features whenever this session's features
+// change (a licence check, the free plan, Settings > Features)
+function useFeaturesChanged(onChange) {
+	useEffect(() => {
+		const handler = (event) => {
+			if (event.detail && typeof event.detail === "object") {
+				onChange(event.detail);
+			} else {
+				getFeatureConfig().then(onChange).catch(() => {});
+			}
+		};
+		window.addEventListener(FEATURES_CHANGED_EVENT, handler);
+		return () => window.removeEventListener(FEATURES_CHANGED_EVENT, handler);
+	}, [onChange]);
+}
 
 export function useFeature(featureName) {
 	const [isEnabled, setIsEnabled] = useState(false);
@@ -27,6 +43,20 @@ export function useFeature(featureName) {
 		}
 
 		checkFeature();
+	}, [organizationId, featureName]);
+
+	useEffect(() => {
+		if (!organizationId) return undefined;
+		const handler = (event) => {
+			const apply = (config) => setIsEnabled(config?.[featureName] ?? false);
+			if (event.detail && typeof event.detail === "object") {
+				apply(event.detail);
+			} else {
+				getFeatureConfig().then(apply).catch(() => {});
+			}
+		};
+		window.addEventListener(FEATURES_CHANGED_EVENT, handler);
+		return () => window.removeEventListener(FEATURES_CHANGED_EVENT, handler);
 	}, [organizationId, featureName]);
 
 	return { isEnabled, loading };
@@ -59,6 +89,8 @@ export function useFeatures() {
 
 		loadFeatures();
 	}, [organizationId]);
+
+	useFeaturesChanged(setFeatures);
 
 	return { features, loading };
 }

@@ -2,12 +2,77 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
+import { requirePermission } from '../middleware/permissions.js';
+import {
+  ApiError,
+  generateId,
+  handleRouteError,
+  now,
+  successResponse,
+  errorResponse,
+} from '../utils/helpers.js';
+import { isCompletePlan, toAppFeatures } from '../constants/features.js';
+import { maskLicenseKey } from '../utils/licenceKey.js';
+import {
+  FEATURE_CONFIG_KEY,
+  NOTICE_KEY,
+  PLAN_RECORD_KEY,
+  applyPlanToFeatureConfig,
+  deleteSetting,
+  getCheckState,
+  getLicenceCheckSummary,
+  getRouteWaitMs,
+  readSetting,
+  startLicenceCheck,
+  writeSetting,
+} from '../services/licenceCheck.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+
+// Activating, deactivating and forcing a licence check are for admins only
+// (the permission catalogue has no licence permission)
+const requireAdmin = requireRole('admin');
+const isAdmin = (req) => req.user?.role === 'admin';
+
+// Licences that still count: a new activation or a deactivation retires them
+const LIVE_STATUSES = ['active', 'suspended'];
+
+function parseJsonField(value) {
+  if (!value || typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return {};
+  }
+}
+
+// The full key and activation id only for admins (deactivation needs them)
+function forViewer(req, license) {
+  const result = { ...license, features: parseJsonField(license.features), limits: parseJsonField(license.limits) };
+  if (!isAdmin(req)) {
+    result.license_key = maskLicenseKey(result.license_key);
+    result.activation_id = null;
+  }
+  return result;
+}
+
+const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function featuresFromBody(value) {
+  if (isObject(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return isObject(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 // GET /api/v1/licenses/current
 router.get('/current', async (req, res, next) => {
@@ -22,19 +87,42 @@ router.get('/current', async (req, res, next) => {
       return res.json(successResponse(null));
     }
 
-    // Parse JSON fields
-    if (license.features) license.features = JSON.parse(license.features);
-    if (license.limits) license.limits = JSON.parse(license.limits);
+    res.json(successResponse(forViewer(req, license)));
+  } catch (error) {
+    next(error);
+  }
+});
 
-    res.json(successResponse(license));
+// GET /api/v1/licenses/features
+// The pharmacy's feature switches (system_settings.feature_config), for
+// every signed-in role: the till needs the real flags too
+router.get('/features', async (req, res, next) => {
+  try {
+    const row = await db('system_settings')
+      .where('organization_id', req.organizationId)
+      .where('setting_key', FEATURE_CONFIG_KEY)
+      .first();
+    let features = null;
+    if (row?.setting_value) {
+      try {
+        const parsed = typeof row.setting_value === 'string' ? JSON.parse(row.setting_value) : row.setting_value;
+        features = isObject(parsed) ? parsed : null;
+      } catch {
+        features = null;
+      }
+    }
+    res.json(successResponse({ features, updatedAt: row?.updated_at || null }));
   } catch (error) {
     next(error);
   }
 });
 
 // POST /api/v1/licenses/store
-// Stores license data that was already activated on remote license server
-router.post('/store', requireRole('admin'), async (req, res, next) => {
+// Stores a licence that was just activated on the licence server, and gives
+// the pharmacy its plan's features, in one transaction. features: the plan's
+// app features; limits: { users, branches, products }. Without all of them
+// the licence is stored without a plan and the features stay as they are.
+router.post('/store', requireAdmin, async (req, res, next) => {
   try {
     const {
       license_key,
@@ -57,17 +145,21 @@ router.post('/store', requireRole('admin'), async (req, res, next) => {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'plan_code must be text of up to 100 characters'));
     }
 
-    // Deactivate any existing active license for this organization
-    await db('licenses')
-      .where('organization_id', req.organizationId)
-      .where('status', 'active')
-      .update({
-        status: 'replaced',
-        deactivated_at: now(),
-        updated_at: now()
+    // The plan is applied only when it is whole: its features and all three
+    // limits. The licence server answers with features {} when it could not
+    // read the plan, which would switch every feature off; then the licence
+    // is stored without a plan and the first licence check brings it.
+    const planFeatures = featuresFromBody(features);
+    const planLimits = featuresFromBody(limits);
+    const planComplete =
+      Boolean(planFeatures) &&
+      isCompletePlan({
+        maxUsers: planLimits?.users,
+        maxBranches: planLimits?.branches,
+        maxProducts: planLimits?.products,
       });
 
-    // Store the new license
+    const at = now();
     const license = {
       id: generateId(),
       organization_id: req.organizationId,
@@ -78,71 +170,220 @@ router.post('/store', requireRole('admin'), async (req, res, next) => {
       status: status || 'active',
       activation_id: activation_id || null,
       duration: duration || null,
-      valid_from: valid_from || now(),
-      activated_at: activated_at || now(),
+      valid_from: valid_from || at,
+      activated_at: activated_at || at,
       expires_at: expires_at || null,
-      features: typeof features === 'string' ? features : JSON.stringify(features || {}),
-      limits: typeof limits === 'string' ? limits : JSON.stringify(limits || {}),
-      created_at: now(),
-      updated_at: now()
+      features: planComplete ? JSON.stringify(planFeatures) : '{}',
+      limits: planComplete
+        ? JSON.stringify({ users: planLimits.users, branches: planLimits.branches, products: planLimits.products })
+        : '{}',
+      created_at: at,
+      updated_at: at
     };
 
-    await db('licenses').insert(license);
+    await db.transaction(async (trx) => {
+      // Retire the licence this one replaces
+      await trx('licenses')
+        .where('organization_id', req.organizationId)
+        .whereIn('status', LIVE_STATUSES)
+        .update({ status: 'replaced', deactivated_at: at, updated_at: at });
 
-    // Update organization tier
-    await db('organizations')
-      .where('id', req.organizationId)
-      .update({
-        subscription_tier: license.tier,
-        license_key,
-        updated_at: now()
+      await trx('licenses').insert(license);
+
+      // The licence row is the record of the key; earlier versions also
+      // copied it here, where every role could read it
+      await trx('organizations')
+        .where('id', req.organizationId)
+        .update({ subscription_tier: license.tier, license_key: null, updated_at: at });
+
+      if (license.status === 'active' && planComplete) {
+        // A new licence starts from its plan as it is
+        const plan = toAppFeatures(planFeatures);
+        await writeSetting(trx, req.organizationId, FEATURE_CONFIG_KEY, plan, at);
+        await writeSetting(trx, req.organizationId, PLAN_RECORD_KEY, {
+          source: 'licence',
+          licenceId: license.id,
+          planCode: license.plan_code || license.tier,
+          features: plan,
+          appliedAt: at,
+        }, at);
+      }
+    });
+
+    res.status(201).json(successResponse(forViewer(req, license)));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/licenses/clear
+// Clears the licence from this PC (after the licence server deactivated it)
+// and puts the pharmacy on the free plan (free_features: the free plan's
+// features; without them the features stay as they are)
+router.post('/clear', requireAdmin, async (req, res, next) => {
+  try {
+    const freeFeatures = featuresFromBody(req.body?.free_features);
+    const freePlanCode = typeof req.body?.free_plan_code === 'string' ? req.body.free_plan_code.slice(0, 100).toLowerCase() : 'basic';
+    const at = now();
+
+    const result = await db.transaction(async (trx) => {
+      const deactivated = await trx('licenses')
+        .where('organization_id', req.organizationId)
+        .whereIn('status', LIVE_STATUSES)
+        .update({ status: 'deactivated', deactivated_at: at, updated_at: at });
+
+      if (!deactivated) {
+        return { deactivated: 0, features: null };
+      }
+
+      await trx('organizations')
+        .where('id', req.organizationId)
+        .update({ subscription_tier: 'basic', license_key: null, updated_at: at });
+
+      if (!freeFeatures) {
+        await deleteSetting(trx, req.organizationId, PLAN_RECORD_KEY);
+        return { deactivated, features: null };
+      }
+      // Back to the free plan as it is (as activation starts from its plan)
+      const plan = toAppFeatures(freeFeatures);
+      await writeSetting(trx, req.organizationId, FEATURE_CONFIG_KEY, plan, at);
+      await writeSetting(trx, req.organizationId, PLAN_RECORD_KEY, {
+        source: 'free',
+        licenceId: null,
+        planCode: freePlanCode,
+        features: plan,
+        appliedAt: at,
+      }, at);
+      return { deactivated, features: plan };
+    });
+
+    if (!result.deactivated) {
+      return res.json(successResponse({ message: 'No active license found', features: null }));
+    }
+    res.json(successResponse({ message: 'License deactivated successfully', features: result.features }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/licenses/free-plan
+// A PC without a licence follows the admin platform's free plan (BASIC):
+// features the plan doesn't include are switched off, features new in the
+// plan are switched on, the pharmacy's own switches for the rest stay.
+// Body: { features, limits: { users, branches, products }, plan_code,
+// previous } - the plan as the licence server sent it (features: this app's
+// keys; all three limits, so a partial answer is never applied) and, for the
+// first time, the free plan this PC applied before (kept in the renderer by
+// earlier versions). Same permission as saving settings.
+router.post('/free-plan', requirePermission('settings.edit_general'), async (req, res, next) => {
+  try {
+    const features = featuresFromBody(req.body?.features);
+    const limits = req.body?.limits;
+    const complete =
+      features &&
+      isCompletePlan({
+        maxUsers: limits?.users,
+        maxBranches: limits?.branches,
+        maxProducts: limits?.products,
       });
+    if (!complete) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'The free plan must have its features and its user, branch and product limits');
+    }
+    const planCode = typeof req.body?.plan_code === 'string' ? req.body.plan_code.slice(0, 100).toLowerCase() : 'basic';
+    const previous = featuresFromBody(req.body?.previous);
+    const at = now();
 
-    // Parse JSON fields for response
-    license.features = typeof license.features === 'string' ? JSON.parse(license.features) : license.features;
-    license.limits = typeof license.limits === 'string' ? JSON.parse(license.limits) : license.limits;
+    const result = await db.transaction(async (trx) => {
+      // Never touch a licensed PC (an activation may have just finished)
+      const licensed = await trx('licenses')
+        .where('organization_id', req.organizationId)
+        .whereIn('status', LIVE_STATUSES)
+        .first();
+      if (licensed) {
+        return { applied: false, changed: false, switchedOff: [] };
+      }
+      const applied = await applyPlanToFeatureConfig(trx, {
+        organizationId: req.organizationId,
+        plan: toAppFeatures(features),
+        source: 'free',
+        planCode,
+        fallbackPrevious: previous ? toAppFeatures(previous) : null,
+        at,
+      });
+      return { applied: true, ...applied };
+    });
 
-    res.status(201).json(successResponse(license));
+    res.json(successResponse(result));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/licenses/check
+// Ask the licence server about this PC's licence now (any signed-in user;
+// it runs at most once an hour unless an admin forces it with
+// { force: true }). Nothing else in the body is used. Answers within a few
+// seconds: { checking: true, runId } means it is still waiting for the
+// server - ask GET /licenses/check until checking is false.
+router.post('/check', async (req, res, next) => {
+  try {
+    const force = req.body?.force === true && isAdmin(req);
+    const { runId, promise } = startLicenceCheck({ force });
+    let waitTimer;
+    const waited = new Promise((resolve) => {
+      waitTimer = setTimeout(() => resolve(null), getRouteWaitMs());
+      waitTimer.unref?.();
+    });
+    const result = await Promise.race([promise, waited]);
+    clearTimeout(waitTimer);
+    res.json(successResponse({
+      checking: !result,
+      runId,
+      result: result || null,
+      licence: await getLicenceCheckSummary(db, req.organizationId),
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// GET /api/v1/licenses/check
+// The state of the licence check: { checking, runId, result, licence }
+router.get('/check', async (req, res, next) => {
+  try {
+    const state = getCheckState();
+    res.json(successResponse({ ...state, licence: await getLicenceCheckSummary(db, req.organizationId) }));
   } catch (error) {
     next(error);
   }
 });
 
-// POST /api/v1/licenses/clear
-// Clears/deactivates the license from local database (after remote deactivation)
-router.post('/clear', requireRole('admin'), async (req, res, next) => {
+// GET /api/v1/licenses/notice
+// Features switched off because the plan doesn't include them, until an
+// admin dismisses the notice (null when there is nothing to tell)
+router.get('/notice', requireAdmin, async (req, res, next) => {
   try {
-    // Find active license for this organization
-    const activeLicense = await db('licenses')
-      .where('organization_id', req.organizationId)
-      .where('status', 'active')
-      .first();
-
-    if (!activeLicense) {
-      return res.json(successResponse({ message: 'No active license found' }));
-    }
-
-    // Deactivate the license
-    await db('licenses')
-      .where('id', activeLicense.id)
-      .update({
-        status: 'deactivated',
-        deactivated_at: now(),
-        updated_at: now()
-      });
-
-    // Reset organization to basic tier
-    await db('organizations')
-      .where('id', req.organizationId)
-      .update({
-        subscription_tier: 'basic',
-        license_key: null,
-        updated_at: now()
-      });
-
-    res.json(successResponse({ message: 'License deactivated successfully' }));
+    const notice = await readSetting(db, req.organizationId, NOTICE_KEY);
+    res.json(successResponse(Array.isArray(notice?.features) && notice.features.length ? notice : null));
   } catch (error) {
     next(error);
+  }
+});
+
+// POST /api/v1/licenses/notice/dismiss { id }
+router.post('/notice/dismiss', requireAdmin, async (req, res, next) => {
+  try {
+    const id = req.body?.id;
+    await db.transaction(async (trx) => {
+      const notice = await readSetting(trx, req.organizationId, NOTICE_KEY);
+      // A newer notice (more features switched off since) stays
+      if (notice && (!id || notice.id === id)) {
+        await deleteSetting(trx, req.organizationId, NOTICE_KEY);
+      }
+    });
+    res.json(successResponse({ dismissed: true }));
+  } catch (error) {
+    handleRouteError(error, res, next);
   }
 });
 
@@ -190,92 +431,7 @@ router.get('/history', async (req, res, next) => {
       .orderBy('created_at', 'desc')
       .limit(50);
 
-    // Parse JSON fields
-    const result = licenses.map(license => {
-      if (license.features) {
-        try {
-          license.features = JSON.parse(license.features);
-        } catch (e) {
-          license.features = {};
-        }
-      }
-      if (license.limits) {
-        try {
-          license.limits = JSON.parse(license.limits);
-        } catch (e) {
-          license.limits = {};
-        }
-      }
-      return license;
-    });
-
-    res.json(successResponse(result));
-  } catch (error) {
-    next(error);
-  }
-});
-
-// POST /api/v1/licenses/activate
-router.post('/activate', requireRole('admin'), async (req, res, next) => {
-  try {
-    const { license_key } = req.body;
-
-    if (!license_key) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'License key is required'));
-    }
-
-    // In a real implementation, this would validate the license key with a license server
-    // For now, we'll create a mock license
-
-    // Deactivate existing license
-    await db('licenses')
-      .where('organization_id', req.organizationId)
-      .where('status', 'active')
-      .update({
-        status: 'replaced',
-        deactivated_at: now(),
-        updated_at: now()
-      });
-
-    const license = {
-      id: generateId(),
-      organization_id: req.organizationId,
-      license_key,
-      tier: 'professional', // Would be determined by license server
-      status: 'active',
-      duration: 365,
-      valid_from: now(),
-      activated_at: now(),
-      expires_at: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
-      features: JSON.stringify({
-        multi_branch: true,
-        advanced_reports: true,
-        api_access: true
-      }),
-      limits: JSON.stringify({
-        max_users: 10,
-        max_branches: 5,
-        max_products: 10000
-      }),
-      created_at: now(),
-      updated_at: now()
-    };
-
-    await db('licenses').insert(license);
-
-    // Update organization tier
-    await db('organizations')
-      .where('id', req.organizationId)
-      .update({
-        subscription_tier: license.tier,
-        license_key,
-        updated_at: now()
-      });
-
-    license.features = JSON.parse(license.features);
-    license.limits = JSON.parse(license.limits);
-
-    res.status(201).json(successResponse(license));
+    res.json(successResponse(licenses.map((license) => forViewer(req, license))));
   } catch (error) {
     next(error);
   }
