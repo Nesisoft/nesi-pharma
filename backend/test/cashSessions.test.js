@@ -786,8 +786,8 @@ describe('Migration 025 (cash session links)', () => {
       assert.ok((await other('knex_migrations').pluck('name')).includes(MIGRATION));
       assert.ok(indexesOf(file, 'sales').includes('sales_cash_session_id_index'));
       assert.ok(indexesOf(file, 'returns').includes('returns_cash_session_id_index'));
-      // And it can be undone and done again
-      await other.migrate.down();
+      // And it can be undone and done again (named: later migrations exist)
+      await other.migrate.down({ name: MIGRATION });
       assert.ok(!columnsOf(file, 'sales').includes('cash_session_id'));
       await other.migrate.latest();
     } finally {
