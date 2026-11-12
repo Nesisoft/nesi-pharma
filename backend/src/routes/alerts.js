@@ -3,7 +3,10 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { successResponse, errorResponse } from '../utils/helpers.js';
+import { successResponse, roundMoney, ApiError, handleRouteError } from '../utils/helpers.js';
+import { STOCK_STATUS, STOCK_STATUS_LABELS, REORDER_STATUSES } from '../constants/stockLevels.js';
+import { reportScope, canSeeStockCost } from '../services/reportAccess.js';
+import { productsToReorder, reorderQuantities } from '../services/stockLevels.js';
 
 const router = express.Router();
 
@@ -234,165 +237,86 @@ router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inv
 });
 
 // ==================== STOCK ALERTS ====================
+// Per product, on sellable stock (see services/stockLevels.js). Restock
+// costs need reports.view_financial or inventory.view_cost_prices.
 
-// GET /api/v1/alerts/stock - Get low stock items
+const STOCK_FILTERS = ['all', ...REORDER_STATUSES];
+
+function stockAlertRow(level, showCost) {
+  const { unitsNeeded, suggestedOrder } = reorderQuantities(level);
+  return {
+    id: level.productId,
+    product_id: level.productId,
+    product_name: level.name,
+    product_generic: level.genericName,
+    generic_name: level.genericName,
+    barcode: level.barcode,
+    current_stock: level.stock,
+    expired_stock: level.expiredStock,
+    reorder_level: level.reorderLevel,
+    units_needed: unitsNeeded,
+    suggested_order: suggestedOrder,
+    batch_count: level.batchCount,
+    stock_status: level.status,
+    status: level.status,
+    priority: STOCK_STATUS_LABELS[level.status],
+    unit_cost: showCost ? level.unitCost : null,
+    restock_cost: showCost ? roundMoney(unitsNeeded * level.unitCost) : null,
+    estimated_cost: showCost ? roundMoney(suggestedOrder * level.unitCost) : null,
+  };
+}
+
+// GET /api/v1/alerts/stock?status=all|out_of_stock|critical|low&search=
 router.get('/stock', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
-    const { status = 'all', branch_id } = req.query;
-    const branchFilter = branch_id || req.branchId;
-
-    let query = db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('p.organization_id', req.organizationId)
-      .where('i.is_active', 1);
-
-    if (branchFilter) {
-      query = query.where('i.branch_id', branchFilter);
+    const status = String(req.query.status || 'all');
+    if (!STOCK_FILTERS.includes(status)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', `status must be one of: ${STOCK_FILTERS.join(', ')}`);
     }
+    const scope = await reportScope(db, req);
+    const showCost = canSeeStockCost(req);
+    const levels = await productsToReorder(db, scope, { search: req.query.search });
 
-    // Filter by status
-    if (status === 'out_of_stock') {
-      query = query.where('i.quantity_in_stock', '<=', 0);
-    } else if (status === 'critical') {
-      query = query.where('i.quantity_in_stock', '>', 0)
-        .whereRaw('i.quantity_in_stock <= p.reorder_level * 0.5');
-    } else if (status === 'low') {
-      query = query.whereRaw('i.quantity_in_stock > p.reorder_level * 0.5')
-        .whereRaw('i.quantity_in_stock <= p.reorder_level');
-    } else if (status === 'all') {
-      // Show all items at or below reorder level
-      query = query.whereRaw('i.quantity_in_stock <= p.reorder_level');
-    }
-
-    const items = await query
-      .select(
-        'i.id',
-        'i.product_id',
-        'p.name as product_name',
-        'p.generic_name',
-        'i.batch_number',
-        'i.quantity_in_stock as current_stock',
-        'p.reorder_level',
-        'i.cost_price',
-        'i.selling_price'
-      )
-      .orderBy('i.quantity_in_stock', 'asc');
-
-    // Calculate status for each item
-    const enrichedItems = items.map(item => {
-      const reorderLevel = item.reorder_level || 10;
-      let itemStatus = 'ok';
-
-      if (item.current_stock <= 0) {
-        itemStatus = 'out_of_stock';
-      } else if (item.current_stock <= reorderLevel * 0.5) {
-        itemStatus = 'critical';
-      } else if (item.current_stock <= reorderLevel) {
-        itemStatus = 'low';
-      }
-
-      return {
-        ...item,
-        status: itemStatus,
-        shortage: Math.max(0, reorderLevel - item.current_stock),
-        suggested_order: Math.max(reorderLevel * 2, 10)
-      };
-    });
-
-    res.json(successResponse(enrichedItems));
+    res.json(successResponse(
+      levels
+        .filter((level) => status === 'all' || level.status === status)
+        .map((level) => stockAlertRow(level, showCost))
+    ));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
-// GET /api/v1/alerts/stock/summary - Get stock alert summary
+// GET /api/v1/alerts/stock/summary - products per status, with restock cost
 router.get('/stock/summary', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
-    const { branch_id } = req.query;
-    const branchFilter = branch_id || req.branchId;
+    const scope = await reportScope(db, req);
+    const showCost = canSeeStockCost(req);
+    const rows = (await productsToReorder(db, scope)).map((level) => stockAlertRow(level, showCost));
 
-    let baseQuery = db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('p.organization_id', req.organizationId)
-      .where('i.is_active', 1);
-
-    if (branchFilter) {
-      baseQuery = baseQuery.where('i.branch_id', branchFilter);
-    }
-
-    const outOfStock = await baseQuery.clone()
-      .where('i.quantity_in_stock', '<=', 0)
-      .count('* as count')
-      .first();
-
-    const critical = await baseQuery.clone()
-      .where('i.quantity_in_stock', '>', 0)
-      .whereRaw('i.quantity_in_stock <= p.reorder_level * 0.5')
-      .count('* as count')
-      .first();
-
-    const low = await baseQuery.clone()
-      .whereRaw('i.quantity_in_stock > p.reorder_level * 0.5')
-      .whereRaw('i.quantity_in_stock <= p.reorder_level')
-      .count('* as count')
-      .first();
-
-    const total = await baseQuery.clone()
-      .count('* as count')
-      .first();
-
-    const summary = {
-      out_of_stock: parseInt(outOfStock.count) || 0,
-      critical: parseInt(critical.count) || 0,
-      low: parseInt(low.count) || 0,
-      total_items: parseInt(total.count) || 0,
-      total_alerts: (parseInt(outOfStock.count) || 0) + (parseInt(critical.count) || 0) + (parseInt(low.count) || 0)
-    };
-
-    res.json(successResponse(summary));
+    const tally = (list) => ({
+      count: list.length,
+      restock_cost: showCost ? roundMoney(list.reduce((sum, row) => sum + row.restock_cost, 0)) : null,
+    });
+    res.json(successResponse({
+      out_of_stock: tally(rows.filter((row) => row.stock_status === STOCK_STATUS.OUT_OF_STOCK)),
+      critical: tally(rows.filter((row) => row.stock_status === STOCK_STATUS.CRITICAL)),
+      low: tally(rows.filter((row) => row.stock_status === STOCK_STATUS.LOW)),
+      total: tally(rows),
+    }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
-// GET /api/v1/alerts/stock/reorder-list - Get items that need to be reordered
+// GET /api/v1/alerts/stock/reorder-list - products to reorder, worst first
 router.get('/stock/reorder-list', requirePermission('inventory.view'), async (req, res, next) => {
   try {
-    const { branch_id } = req.query;
-    const branchFilter = branch_id || req.branchId;
-
-    let query = db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('p.organization_id', req.organizationId)
-      .where('i.is_active', 1)
-      .whereRaw('i.quantity_in_stock <= p.reorder_level');
-
-    if (branchFilter) {
-      query = query.where('i.branch_id', branchFilter);
-    }
-
-    const items = await query
-      .select(
-        'p.id as product_id',
-        'p.name as product_name',
-        'p.generic_name',
-        'p.barcode',
-        db.raw('SUM(i.quantity_in_stock) as total_stock'),
-        'p.reorder_level'
-      )
-      .groupBy('p.id', 'p.name', 'p.generic_name', 'p.barcode', 'p.reorder_level')
-      .orderBy('total_stock', 'asc');
-
-    const enrichedItems = items.map(item => ({
-      ...item,
-      total_stock: parseFloat(item.total_stock) || 0,
-      shortage: Math.max(0, (item.reorder_level || 10) - (parseFloat(item.total_stock) || 0)),
-      suggested_order_quantity: Math.max((item.reorder_level || 10) * 2, 10)
-    }));
-
-    res.json(successResponse(enrichedItems));
+    const scope = await reportScope(db, req);
+    const showCost = canSeeStockCost(req);
+    res.json(successResponse((await productsToReorder(db, scope)).map((level) => stockAlertRow(level, showCost))));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

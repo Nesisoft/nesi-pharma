@@ -45,6 +45,7 @@ import feedbackRoutes from "./routes/feedback.js";
 import backupsRoutes from "./routes/backups.js";
 import { maintenanceGate } from "./middleware/maintenance.js";
 import { startBackupScheduler, stopBackupScheduler } from "./services/backups.js";
+import { startLicenceCheckScheduler, stopLicenceCheckScheduler } from "./services/licenceCheck.js";
 
 const app = express();
 
@@ -261,6 +262,9 @@ async function start() {
 		notifyParent({ type: "ready", port });
 		// Automatic backups (paid tiers): first check two minutes after start
 		startBackupScheduler();
+		// Licence re-check with the licence server (LICENSE_API_URL, passed by
+		// the desktop app): first about a minute after start
+		startLicenceCheckScheduler();
 	});
 
 	server.once("error", async (error) => {
@@ -284,6 +288,7 @@ async function shutdown(reason) {
 	// the desktop app's 2s stop timeout)
 	setTimeout(() => process.exit(0), 1500).unref();
 	stopBackupScheduler();
+	stopLicenceCheckScheduler();
 
 	try {
 		if (server) {

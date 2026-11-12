@@ -1,15 +1,20 @@
 import React from 'react';
 import { Package, AlertTriangle, Calendar } from 'lucide-react';
 import { Badge } from '@/components/common';
+import { STOCK_STATUS, STOCK_STATUS_LABELS, stockStatus } from '@/services/lowStockAlerts';
+
+const STATUS_VARIANTS = {
+  [STOCK_STATUS.OUT_OF_STOCK]: 'danger',
+  [STOCK_STATUS.CRITICAL]: 'danger',
+  [STOCK_STATUS.LOW]: 'warning',
+  [STOCK_STATUS.OK]: 'success',
+};
 
 export const MedicineCard = ({ medicine, onClick }) => {
-  const getStockStatus = (stock, reorderLevel) => {
-    if (stock === 0) return { variant: 'danger', label: 'Out of Stock' };
-    if (stock <= reorderLevel) return { variant: 'warning', label: 'Low Stock' };
-    return { variant: 'success', label: 'In Stock' };
-  };
-  
-  const status = getStockStatus(medicine.stock || 0, medicine.reorder_level || 10);
+  // medicine.stock is the product's sellable stock; the same rule as the
+  // reports and alerts (a reorder level of 0 is kept, not replaced by 10)
+  const level = stockStatus(medicine.stock || 0, medicine.reorder_level);
+  const status = { variant: STATUS_VARIANTS[level], label: STOCK_STATUS_LABELS[level] };
   
   const isExpiringSoon = (expiryDate) => {
     if (!expiryDate) return false;

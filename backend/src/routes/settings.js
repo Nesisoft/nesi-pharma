@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, errorResponse } from '../utils/helpers.js';
+import { organizationForViewer } from '../utils/licenceKey.js';
 
 const router = express.Router();
 
@@ -69,7 +70,8 @@ router.get('/organization', requirePermission('settings.view'), async (req, res,
       return res.status(404).json(errorResponse('NOT_FOUND', 'Organization not found'));
     }
 
-    res.json(successResponse(organization));
+    // The licence key only for admins
+    res.json(successResponse(organizationForViewer(organization, req.user?.role)));
   } catch (error) {
     next(error);
   }

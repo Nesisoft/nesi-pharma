@@ -271,15 +271,12 @@ export const api = {
 
 	// Reports
 	reports: {
-		sales: (params) => api.get("/reports/sales", params),
-		inventory: (params) => api.get("/reports/inventory", params),
 		expiry: (params) => api.get("/reports/expiry", params),
 	},
 
 	// Licenses
 	licenses: {
 		current: () => api.get("/licenses/current"),
-		activate: (license_key) => api.post("/licenses/activate", { license_key }),
 	},
 
 	// Sync (for data migration and polling)

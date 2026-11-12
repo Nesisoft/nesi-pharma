@@ -3,7 +3,11 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, today, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
+import { reportScope } from '../services/reportAccess.js';
+import { intParam } from '../services/reportPeriods.js';
+import { productStockLevels, byUrgency } from '../services/stockLevels.js';
 
 const router = express.Router();
 
@@ -16,11 +20,27 @@ router.get('/', async (req, res, next) => {
     const { page, limit, offset } = parsePagination(req.query);
     const { branch_id, product_id, low_stock, expiring_soon } = req.query;
 
+    // The product's sellable stock in the batch's branch (active batches
+    // that have not expired, all batches added up), so low stock is judged
+    // per product, not per batch
+    const productStock = `(SELECT COALESCE(SUM(x.quantity_in_stock), 0) FROM inventory x
+      WHERE x.product_id = i.product_id AND x.branch_id = i.branch_id AND x.is_active = 1
+        AND (x.expiry_date IS NULL OR x.expiry_date = '' OR substr(x.expiry_date, 1, 10) >= ?))`;
+    const onDate = today();
+
     let query = db('inventory as i')
       .join('products as p', 'i.product_id', 'p.id')
       .where('p.organization_id', req.organizationId)
       .where('i.is_active', 1)
-      .select('i.*', 'p.name as product_name', 'p.generic_name', 'p.reorder_level');
+      .select(
+        'i.*',
+        'p.name as product_name',
+        'p.generic_name',
+        'p.reorder_level',
+        'p.is_active as product_is_active',
+        'p.deleted_at as product_deleted_at',
+        db.raw(`${productStock} AS product_stock`, [onDate])
+      );
 
     if (branch_id) {
       query = query.where('i.branch_id', branch_id);
@@ -31,7 +51,11 @@ router.get('/', async (req, res, next) => {
     if (product_id) query = query.where('i.product_id', product_id);
 
     if (low_stock === 'true') {
-      query = query.whereRaw('i.quantity_in_stock <= p.reorder_level');
+      // Batches of active products at or below their reorder level (out of stock included)
+      query = query
+        .where('p.is_active', 1)
+        .whereNull('p.deleted_at')
+        .whereRaw(`${productStock} <= COALESCE(p.reorder_level, ?)`, [onDate, DEFAULT_REORDER_LEVEL]);
     }
 
     if (expiring_soon === 'true') {
@@ -41,7 +65,14 @@ router.get('/', async (req, res, next) => {
     }
 
     const total = await query.clone().count('* as count').first();
-    const inventory = await query.orderBy('p.name').limit(limit).offset(offset);
+    const rows = await query.orderBy('p.name').limit(limit).offset(offset);
+    // Status of the product (null for deactivated or deleted products)
+    const inventory = rows.map(({ product_is_active, product_deleted_at, ...row }) => ({
+      ...row,
+      product_stock: Number(row.product_stock) || 0,
+      product_stock_status:
+        Number(product_is_active) === 1 && !product_deleted_at ? stockStatus(row.product_stock, row.reorder_level) : null,
+    }));
 
     res.json(paginatedResponse(inventory, total.count, page, limit));
   } catch (error) {
@@ -49,59 +80,33 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/inventory/low-stock - Get low stock items
+// GET /api/v1/inventory/low-stock - products at or below their reorder level
+// (or ?threshold=N for every product), on sellable stock, worst first
 router.get('/low-stock', async (req, res, next) => {
   try {
-    const { branch_id, threshold } = req.query;
-    const branchFilter = branch_id || req.branchId;
+    const scope = await reportScope(db, req);
+    const threshold = req.query.threshold === undefined || req.query.threshold === ''
+      ? null
+      : intParam(req.query.threshold, { name: 'threshold', min: 0, max: 1000000 });
 
-    let query = db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('p.organization_id', req.organizationId)
-      .where('i.is_active', 1)
-      .whereRaw('i.quantity_in_stock <= p.reorder_level');
-
-    if (branchFilter) {
-      query = query.where('i.branch_id', branchFilter);
-    }
-
-    // If custom threshold is provided, use it instead
-    if (threshold) {
-      query = db('inventory as i')
-        .join('products as p', 'i.product_id', 'p.id')
-        .where('p.organization_id', req.organizationId)
-        .where('i.is_active', 1)
-        .where('i.quantity_in_stock', '<=', parseInt(threshold));
-
-      if (branchFilter) {
-        query = query.where('i.branch_id', branchFilter);
-      }
-    }
-
-    // Aggregate stock by product
-    const rawItems = await query
-      .select(
-        'p.id as product_id',
-        'p.name as product_name',
-        'p.generic_name',
-        'p.reorder_level',
-        db.raw('SUM(i.quantity_in_stock) as total_stock')
-      )
-      .groupBy('p.id', 'p.name', 'p.generic_name', 'p.reorder_level')
-      .orderBy('total_stock', 'asc');
-
-    const items = rawItems.map(item => ({
-      product_id: item.product_id,
-      product_name: item.product_name,
-      generic_name: item.generic_name,
-      total_stock: parseInt(item.total_stock) || 0,
-      reorder_level: item.reorder_level || 0,
-      shortage: Math.max(0, (item.reorder_level || 0) - (parseInt(item.total_stock) || 0))
-    }));
+    const items = (await productStockLevels(db, scope))
+      .map((level) => (threshold === null ? level : { ...level, reorderLevel: threshold, status: stockStatus(level.stock, threshold) }))
+      .filter((level) => needsReorder(level.status))
+      .sort(byUrgency)
+      .map((level) => ({
+        product_id: level.productId,
+        product_name: level.name,
+        generic_name: level.genericName,
+        total_stock: level.stock,
+        expired_stock: level.expiredStock,
+        reorder_level: level.reorderLevel,
+        shortage: Math.max(0, level.reorderLevel - level.stock),
+        status: level.status,
+      }));
 
     res.json(successResponse(items));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
