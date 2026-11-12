@@ -71,6 +71,7 @@ export const PERMISSION_LABELS = {
 
 	// Cash sessions
 	"cash_sessions.view_all": "View & Reconcile All Tills",
+	"cash_sessions.close_others": "Close Other Users' Cash Sessions",
 
 	// Customers
 	"customers.view": "View Customers",
@@ -160,7 +161,7 @@ export const PERMISSION_GROUPS = {
 		"supplier_payments.view",
 		"supplier_payments.create",
 	],
-	"Cash Sessions": ["cash_sessions.view_all"],
+	"Cash Sessions": ["cash_sessions.view_all", "cash_sessions.close_others"],
 	Customers: [
 		"customers.view",
 		"customers.create",

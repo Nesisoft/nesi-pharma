@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { findTillSession, normalizeRefundMethod } from '../services/cashSessions.js';
 
 const router = express.Router();
 
@@ -79,6 +80,13 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Sale ID and at least one item are required'));
     }
 
+    // Cash-up takes cash refunds and the cash part of original-method
+    // refunds out of the till; store credit pays out no cash
+    const refundMethod = normalizeRefundMethod(refund_method);
+    if (!refundMethod) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Choose how the refund is paid: cash, the original payment method or store credit'));
+    }
+
     const lines = items.map(item => {
       const quantity = parseNumber(item?.quantity_returned);
       if (!item?.sale_item_id || quantity === null || quantity <= 0) {
@@ -136,6 +144,11 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
 
       const returnNumber = await nextDocumentNumber(trx, 'return', sale.branch_id);
 
+      // The till the refund is paid from: the user's own open cash session,
+      // or the branch's latest open one (a pharmacist refunding at a
+      // cashier's till pays out of the cashier's drawer)
+      const cashSessionId = await findTillSession(trx, sale.branch_id, req.user.id);
+
       const returnRecord = {
         id: generateId(),
         branch_id: sale.branch_id,
@@ -145,8 +158,9 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         return_date: now(),
         total_refund_amount: totalRefund,
         refund_reason: refundReason,
-        refund_method: refund_method || 'cash',
+        refund_method: refundMethod,
         notes: notes || null,
+        cash_session_id: cashSessionId,
         processed_by: req.user.id,
         created_at: now()
       };

@@ -79,9 +79,11 @@ export const PERMISSIONS = {
     CREATE: 'supplier_payments.create',
   },
 
-  // Cash sessions (tills). Anyone with pos.access manages their own session.
+  // Cash sessions (tills). Anyone with pos.access manages their own session;
+  // close_others closes a till someone else left open.
   CASH_SESSIONS: {
     VIEW_ALL: 'cash_sessions.view_all',
+    CLOSE_OTHERS: 'cash_sessions.close_others',
   },
 
   // Customers
@@ -245,8 +247,9 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     // Customers (credit / purchase history)
     'customers.view',
     'customers.view_purchase_history',
-    // Cash reconciliation for every till
+    // Cash reconciliation for every till, and closing tills left open
     'cash_sessions.view_all',
+    'cash_sessions.close_others',
     // Reports
     'reports.view_basic',
     'reports.view_advanced',
