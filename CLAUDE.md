@@ -146,12 +146,46 @@ changes to backups/restore (they rely on Windows file locking).
     plans by `planCode` from `getCurrentLicense()`, never by `tier`.
   - The licence server sends a plan's limits inside `features` (`maxUsers`, `maxBranches`,
     `maxProducts`; -1 = unlimited); activation stores them as `limits`.
-  - The free plan is the admin's `BASIC` plan (`getFreePlan()`). At each sign-in a PC
-    without a licence key or active licence row applies changes to it
-    (`applyFreePlanIfUnlicensed()` in `src/services/license.js`). Only features whose
-    setting in BASIC changed are applied, so switches set in Settings > Features stay.
-    The last applied BASIC features are in localStorage (`pms_free_plan_applied`); never
-    let this code touch a licensed PC.
+  - The free plan is the admin's `BASIC` plan (`getFreePlan()`). At each sign-in (sessions
+    with `settings.edit_general`) a PC without an active licence row sends it to
+    `POST /licenses/free-plan`, which applies it with the plan rule below and never touches
+    a licensed PC (checked in the same transaction). The local database is the only record
+    of whether a PC is licensed: `pms_license_key` is no longer used and is removed at sign-in.
+  - Plan rule for `feature_config` (`mergePlanFeatures` in `backend/src/constants/features.js`,
+    shared with the frontend like the permissions catalogue): features the plan doesn't
+    include are switched off; features new in the plan (compared with
+    `system_settings.plan_features_applied`) are switched on; the pharmacy's own switches for
+    the rest stay. Features switched off are listed for admins in `licence_notice` until one
+    clicks OK. Activation (`/licenses/store`) and deactivation (`/licenses/clear`) set
+    `feature_config` to the plan in the same transaction as the licence row.
+  - Licence re-check (`backend/src/services/licenceCheck.js`, migration 024): the backend asks
+    `LICENSE_API_URL` (`POST /api/public/license/verify`, device id = the per-PC installId)
+    about ~60 s after start if the last check is over 1 h old, then once it is 12 h old, at
+    sign-in and on Settings > License > Check now (`POST /licenses/check`). Skipped during
+    backups and restores; a last check dated in the future counts as due; off without
+    `LICENSE_API_URL`. `electron/main.js` passes it (installed: `PACKAGED_LICENSE_API_URL` in
+    `electron/licenceServer.js`, kept equal to `.env.production` by a test) with
+    `NODE_USE_SYSTEM_CA=1`. Node's fetch ignores the Windows proxy, so PCs behind a proxy stay
+    unverified.
+    - Results are on the licence row: `last_checked_at`, `last_verified_at`, `check_status`
+      (the server's last answer), `check_error` (set only when the last attempt got no answer).
+      `classifyVerifyAnswer` matches the admin platform's exact English error texts; keep them
+      stable there. Unknown answers, 429, 5xx, network errors and HTML count as unreachable.
+    - Warn only (1.2.0): revoked/suspended/expired/pharmacy-inactive/not-found answers show a
+      warning (Settings > License, `LicenceNoticeBanner` for admins); nothing is switched off
+      and the row stays active.
+    - A valid answer updates the same row in place (no history row; `plan_code` from
+      `tierCode`). Only a whole plan (`maxUsers`, `maxBranches`, `maxProducts`;
+      `isCompletePlan`) changes features or limits: the admin platform answers valid with
+      `features: {}` when it can't read the plan.
+  - Read feature flags with `getFeatureConfig()` (`GET /licenses/features`, any signed-in
+    role, so a cashier's till gets the real plan). When the backend changed them, call
+    `refreshFeatureConfig()` (event `adurofie:features-changed`); open apps also poll every
+    10 min.
+  - The licence key is for admins only: activating and deactivating are admin only, and
+    `GET /licenses/current`, `/history` and every response with the organizations row
+    (login, `/auth/me`, `/organizations`, `/settings/organization`; `organizationForViewer()`
+    in `backend/src/utils/licenceKey.js`) mask it for other roles.
   - Because the free plan can change `feature_config` while Settings is open, Settings
     saves only what each tab edits: the System tab posts only its own keys, and the
     Features tab posts only the switches changed, over the latest saved features. Never
@@ -162,11 +196,51 @@ changes to backups/restore (they rely on Windows file locking).
     is the plan's features plus the pharmacy's own switches.
 - Multi-step writes run in one `db.transaction(async (trx) => ...)` (sales, returns, goods
   receipts, supplier invoices/payments, stock changes). Use `trx` for every query and
-  helper inside (`generateReferenceNumber(trx, ...)`, `createAuditLog(trx, ...)`): the
+  helper inside (`nextDocumentNumber(trx, ...)`, `createAuditLog(trx, ...)`): the
   SQLite pool has one connection, so a stray `db(...)` waits for its own transaction and
   hangs the request. Throw `ApiError` to roll back and answer with an error (catch with
   `handleRouteError`). Change stock with guarded updates (`where quantity_in_stock >= n`)
   and statuses with conditional ones (`where status = 'draft'`), then check the row count.
+- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-YYYY-NNNN) come only from
+  `nextDocumentNumber(trx, type, scopeId)` (`backend/src/utils/helpers.js`, types in
+  `DOCUMENT_TYPES`), called inside the transaction that inserts the document. It bumps
+  `document_counters` (migration 023: one row per type, branch or organization, and year),
+  skips numbers already used and throws outside a transaction. Sales, returns and cash
+  sessions are numbered per branch, the others per organization. Duplicates from before 023
+  were kept on purpose (printed receipts are never renumbered): the UNIQUE indexes on
+  (scope, number) are partial (`WHERE created_at >= '<migration time>'`), so never add a
+  plain UNIQUE on these columns and always set `created_at` with `now()`. A number taken
+  anyway becomes a 409 `DOCUMENT_NUMBER_CONFLICT`. `initializeDatabase()` re-creates a
+  missing index at each start and shows `DOCUMENT_NUMBER_CHECK_OFF` while it can't.
+- Cash-up (`backend/src/services/cashSessions.js`, migration 025): `POST /sales` and
+  `POST /returns` save the till's open session in `cash_session_id` inside their transaction
+  (`findTillSession(trx, ...)`: the user's own open session in the branch, otherwise the
+  branch's most recently opened one); nothing is refused because no session is open.
+  `computeSessionCash()` is the one rule for the preview (`GET /cash-sessions/:id/expected`)
+  and the close: opening float + cash tenders (`sale_payments`) of the session's sales -
+  cash paid out by its refunds (`cash` in full; `original_method` the sale's cash share,
+  worked out over the sale's refunds so far; `store_credit` nothing). Rows from before 025
+  have no link and use the old rule (same user and branch while the session was open).
+  Closed sessions keep the figures saved at closing. Closing another user's till needs
+  `cash_sessions.close_others`; session data is shown only to its owner or with
+  `cash_sessions.view_all`.
+- Reports (`backend/src/services/salesMetrics.js`, `reportPeriods.js`, `reportAccess.js`;
+  low stock in `constants/stockLevels.js` + `services/stockLevels.js`):
+  - Sales count by an allow-list of statuses (`COUNTED_SALE_STATUSES`). Gross sales by sale
+    date; refunds and the cost of restocked returns by the day of the refund
+    (`return_date`); net = gross - refunds, so a day with only a refund is negative. Share
+    charts use gross. Discounts and refunds are spread over lines the way returns.js does.
+  - Periods are half-open local-day windows of this PC (last 7 days = 7 days including
+    today). Dates are compared as UTC ISO strings and grouped in JS; never use SQLite
+    DATE()/strftime()/'localtime' on them. Keep filtering by `branch_id` + `sale_date` /
+    `return_date`: migration 026 indexes exactly those pairs, and a report that reads every
+    sale holds up the till (`backend/test/reportIndexes.test.js` checks the query plans).
+  - Cost, profit and margin are left out server-side without `reports.view_financial`; stock
+    at cost needs it or `inventory.view_cost_prices`. `?branch_id=` is for admins of the same
+    organization only. Report pages load each section with `Promise.allSettled`.
+  - Low stock is per product on sellable stock (active, unexpired batches of active
+    products that have had stock): out = 0, critical = at most 25% of the reorder level,
+    low = at most the reorder level; a reorder level of 0 means "warn only when it runs out".
 - `POST /sales` prices lines from the selected batch (client prices are ignored), rejects
   expired batches, and checks the client's `total_amount` and `payments[]` (`method`,
   `amount`, `reference`; one `sale_payments` row each) against its own total. Discounts
@@ -207,6 +281,16 @@ changes to backups/restore (they rely on Windows file locking).
   - Tests needing a real file: `startTestServer({ dbFile, dataDir })` (the knex test profile
     uses `TEST_DB_PATH`); see `backend/test/backupFixtures.js`. `database.js` refuses to
     load under `node --test` unless NODE_ENV is "test", so import `test/harness.js` first.
+    To build an older database, stop before a NAMED migration
+    (`skipLastMigrations: migrationsFrom('023_...')`) and undo one by name
+    (`migrate.down({ name })`): counting from the end breaks as soon as a later migration
+    is added. `--test-timeout=60000` limits each test file, so put a test with a big fixture
+    in a file of its own.
+  - To prove two requests can't both pass a read-then-write check, hold the pool's only
+    connection (`t.db.client.acquireConnection()`) until `t.db.client.pool.numPendingAcquires()`
+    shows both waiting, then release it; otherwise they just run one after the other.
+  - Reports tests set `process.env.TZ` in code before importing the harness: Node ignores a
+    TZ variable set from Git Bash on Windows.
 - `src/main.jsx` still initialises the legacy Dexie/IndexedDB database
   (`src/services/database/db.js`); the backend is the real data store.
 - `/api/v1/sync/*` is admin-only raw table access kept for the one-off IndexedDB

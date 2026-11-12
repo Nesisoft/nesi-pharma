@@ -96,7 +96,9 @@ both read its latest release.
    ```
 
    electron-builder uploads the installer and `latest.yml` to a **draft** release.
-4. Test the installer, then publish the draft on GitHub. Only published releases reach
+4. Test the installer with a fresh install and an upgrade from the previous version, put
+   the release notes (`docs/releases/<version>.md`, written in the release PR) in the
+   draft's description, then publish the draft on GitHub. Only published releases reach
    the landing page and installed apps.
 
 ## Where things live on a customer PC

@@ -24,15 +24,14 @@ These produce wrong numbers or lost data today. Do them before new features.
 1. **Money as floats** (`toFixed` on sums, exact cash rejected for prices like 1.10 x 3).
    Store pesewas (integers). Until then the backend rounds with `roundMoney()`
    (`backend/src/utils/helpers.js`) and the POS with `src/utils/money.js`; other pages
-   (reports, returns, supplier invoices) don't use these helpers yet.
+   (returns, supplier invoices) don't use these helpers yet. Keep money maths in
+   `salesMetrics.js` and `computeSessionCash()` so the switch touches few places.
 2. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,
    safety copies before migrations and restores, and restore in Settings and in the
    first-run wizard shipped (`backend/src/services/backups.js`). Still to do:
    - "Restore from a backup" in Electron's startup error dialog, for a database that can't
      open or comes from a newer version (today: copy a safety copy over pharmacy.db by
      hand while the app is closed).
-   - After a restore on a new PC the licence row comes with the data, but the device-bound
-     key in localStorage doesn't, so Settings > License can't deactivate it there (see 1.6).
    - A backup when the app closes: the evening's sales are only in the next morning's
      backup (or a manual "Back up now"). Needs an Electron close handler that waits for
      POST /backups (skip it for updates and Windows shutdown).
@@ -40,14 +39,36 @@ These produce wrong numbers or lost data today. Do them before new features.
      mid-restore is recovered at the next start through restore-pending.json.
    - Encrypt backups: they hold password hashes and customer/prescription data.
    - Drop the unused `backup_history` / `backup_schedules` tables.
-3. **Reports**: revenue excludes partially refunded sales, refunds always 0, low-stock is
-   per batch instead of per product, cash expected-balance preview and close disagree.
-4. **Document numbers** repeat after 9999 per year and can collide; add a counter table
-   and UNIQUE constraints. Turn on `journal_mode=WAL` (better-sqlite3 already sets
-   `foreign_keys=ON` and a 5 s `busy_timeout`, but the schema declares no FOREIGN KEYs).
-   Backups turn every copy into a single DELETE-mode file and a restore resets the live
-   file to `APP_JOURNAL_MODE` (`backend/src/services/backups.js`): change that constant
-   with the switch.
+3. **Reports and cash-up (follow-ups)**: report totals, low stock per product and the
+   till-based cash-up shipped in 1.2.0. Still to do:
+   - Sales History summary cards are a third set of totals (newest 100 sales only).
+   - The Inventory page counts low stock on its first 100 rows only; `/alerts/expiry*`,
+     GET /inventory and `/alerts/cash-session` accept any `branch_id`; GET /inventory and
+     `/inventory/low-stock` have no permission guard; inventory-value counts stock of
+     deactivated products; the Settings low-stock and notification thresholds are unused.
+   - The Reports page still says advanced reports come "with Standard plan or higher":
+     plans are data in the admin platform, so word it from the plan list. Offline, the
+     built-in plan rows (`src/config/builtinPlans.js`) are out of date (Basic: 50 products
+     there, 500 on the server).
+   - Cash-up: refunds paid while no till is open are in no cash-up and the page doesn't
+     say so; the refund dialog should say how much of an original-method refund of a split
+     sale to pay in cash; `alerts.js` /cash-session reads the stored `cash_sales` of open
+     sessions (always 0); `POST /cash-sessions/open` and `POST /sales` trust a `branch_id`
+     from the request; no pay-ins or pay-outs (petty cash); cashiers lack `settings.view`,
+     so they are never asked to open a till even when `require_cash_session` is on.
+   - Store credit is accepted as a refund method but not recorded as a balance.
+4. **WAL (its own change)**: `journal_mode=WAL` saves only a few ms per commit with one
+   connection and has risks on customer PCs. If done: set it in knex `pool.afterCreate`
+   and check the result; set `synchronous=FULL` (a power cut under NORMAL can lose the
+   last sales and reissue their document numbers); set a `journal_size_limit`; set
+   `APP_JOURNAL_MODE = 'wal'` in `backend/src/services/backups.js`; checkpoint
+   (TRUNCATE) after a restore and at shutdown; add `.partial-wal`/`.partial-shm` to
+   `PARTIAL_SUFFIXES`; run the crash-safety, restore and backup tests in WAL mode on
+   Windows. Document numbers (counters, unique for new documents) shipped in 1.2.0;
+   follow-ups: a branch code in branch-numbered documents before multi-branch/LAN,
+   organization counters that would collide between offline nodes, two open cash sessions
+   per user left by older versions, drop the document tables from `/sync/import`,
+   server-side receipt-number search on GET /sales.
 5. **Product import (follow-ups)**: Products > Import CSV with opening stock shipped
    (`POST /products/bulk`, `backend/src/services/productImport.js`). Still to do: choose
    the branch for the opening stock (today: the importing user's branch); update existing
@@ -95,12 +116,12 @@ supplier returns with credit notes, reorder-to-PO.
 
 ## 4. Roles and access (remaining)
 
-- Strip cost prices and profit from inventory, POS and "basic" report payloads unless the
-  user has `inventory.view_cost_prices` / `reports.view_financial`; hide cost columns.
-- Cashiers need operational settings (receipt header, require-cash-session, licensed
-  features) but lack `settings.view` - add `GET /settings/runtime` for any signed-in user.
-- Reports, Dashboard and Cash Reconciliation load with `Promise.all`; one 403 blanks the
-  page. Use `allSettled` and request only permitted sections.
+- Strip cost prices from inventory and POS payloads unless the user has
+  `inventory.view_cost_prices`; hide cost columns (reports already leave out cost and
+  profit without `reports.view_financial`).
+- Cashiers need operational settings (receipt header, require-cash-session) but lack
+  `settings.view` - add `GET /settings/runtime` for any signed-in user (licensed features
+  already come from `GET /licenses/features`).
 - Implement the missing endpoints the Users page calls: reset password, activate/
   deactivate, user stats. Make the forced first-login password change work.
 - Enforce `users.*` keys (with "only admins grant admin"), `prescriptions.dispense`
@@ -135,8 +156,8 @@ supplier returns with credit notes, reorder-to-PO.
 - Select the database with `DB_CLIENT`/`DATABASE_URL`, not `NODE_ENV`; delete the unused
   MySQL knex profiles until a server edition exists.
 - Backend API tests (`backend/test`, `cd backend && npm test`) cover sales, returns, GRN,
-  supplier invoices/payments, stock changes, backups and restore; add cash sessions and
-  reports. CI
+  supplier invoices/payments, stock changes, backups and restore, product import,
+  document numbers, licence checks, reports and cash sessions. CI
   (`.github/workflows/ci.yml`) runs them, the Vitest suite and the Vite build on every PR;
   make those checks required on `main` and add lint once the problems below are fixed.
 - One shared request/response schema (zod) for frontend and backend + contract tests;
@@ -149,17 +170,23 @@ supplier returns with credit notes, reorder-to-PO.
 - Commit Prisma migrations (currently gitignored; production uses `db push`).
 - Signed licence tokens (see 1.6), device fingerprint stronger than localStorage +
   user agent, offline grace period, renewals and expiry reminders.
-- Re-check the licence now and then (`POST /api/public/license/verify` exists, but
-  `verifyLicenseWithServer` in `src/services/license.js` has no callers). Until then a
-  plan change in the admin platform reaches a licensed pharmacy only when it activates
-  again. PCs without a licence already follow the BASIC plan at each sign-in, and the
-  plan comparison in Settings > License follows the admin platform. The re-check should
-  also fill `licenses.plan_code` (it gets `tierCode`): a custom-plan licence activated
-  before migration 022 has only the legacy tier `basic`, so it shows as the BASIC plan.
-- Features outside the plan: Settings > Features can no longer switch them on, but a
-  feature switched on before that stays on until the pharmacy switches it off (decide
-  whether to switch these off automatically). Apart from `backupRestore`, plan features
-  are enforced only in the UI, not by the backend.
+- Licence enforcement (next step after 1.2.0's re-check, which only warns about revoked,
+  suspended, expired and pharmacy-inactive answers): decide the downgrade (two answers
+  some time apart, free plan via `mergePlanFeatures`, whether backups stay on every plan),
+  and first add a renew/extend action in the admin platform (activation renews `expiresAt`
+  on every new activation; an expired licence can't be extended).
+- Admin platform: verify ignores the device (a restored copy verifies on any PC); send a
+  machine `code` with verify errors; answer 500 instead of valid with `features: {}` when
+  the plan can't be read; refuse SUSPENDED at activation.
+- The licence check uses Node's fetch, which ignores the Windows proxy/PAC: a pharmacy
+  behind a proxy never verifies. Fallback: Electron `net.fetch` in the main process.
+- The free plan is applied only when a session with `settings.edit_general` signs in, so
+  an unlicensed PC where only cashiers sign in never gets free-plan changes; move it to
+  the backend. Sign-in checks are limited to one an hour per PC (consider longer, or
+  pruning LicenseVerification rows on the admin platform).
+- Databases from 1.1.0 still hold the full key in `organizations.license_key` (masked in
+  responses, never read): clear or drop it in a later migration.
+- Apart from `backupRestore`, plan features are enforced only in the UI, not by the backend.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
 - Business features: Paystack / mobile-money subscription billing, install heartbeat and
