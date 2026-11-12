@@ -486,7 +486,24 @@ describe('Cash-up', () => {
       const session = await b.open('cashier', 100);
       await b.sell('cashier');
 
-      const results = await Promise.all([b.close('cashier', session, 110), b.close('cashier', session, 95)]);
+      // Sent one after the other, two requests just run in turn. Holding the
+      // pool's only connection until both are waiting for the database makes
+      // their queries take turns, as when they queue behind a backup: a close
+      // that reads the session and then updates it without a condition
+      // closes it twice
+      const connection = await t.db.client.acquireConnection();
+      let pending;
+      try {
+        pending = Promise.all([b.close('cashier', session, 110), b.close('cashier', session, 95)]);
+        const waitUntil = Date.now() + 5000;
+        while (t.db.client.pool.numPendingAcquires() < 2) {
+          assert.ok(Date.now() < waitUntil, 'both closes should be waiting for the database');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      } finally {
+        await t.db.client.releaseConnection(connection);
+      }
+      const results = await pending;
       assert.deepEqual(results.map(({ status }) => status).sort(), [200, 400]);
       const winner = results.find(({ status }) => status === 200);
       const loser = results.find(({ status }) => status === 400);
