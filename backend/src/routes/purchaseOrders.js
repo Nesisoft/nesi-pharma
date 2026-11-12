@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -100,16 +100,6 @@ router.get('/statistics', requirePermission('purchasing.view', 'reports.view_bas
       cancelledOrders: parseInt(stats.cancelled_count) || 0,
       period
     }));
-  } catch (error) {
-    next(error);
-  }
-});
-
-// GET /api/v1/purchase-orders/next-number - Get next PO number
-router.get('/next-number', requirePermission('purchasing.manage'), async (req, res, next) => {
-  try {
-    const poNumber = await generateReferenceNumber(db, 'purchase_orders', 'po_number', 'PO', req.organizationId);
-    res.json(successResponse({ po_number: poNumber }));
   } catch (error) {
     next(error);
   }
@@ -224,61 +214,67 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Supplier and at least one item are required'));
     }
 
-    const poNumber = await generateReferenceNumber(db, 'purchase_orders', 'po_number', 'PO', req.organizationId);
-
     let totalCost = 0;
     items.forEach(item => {
       totalCost += item.expected_quantity * item.unit_cost;
     });
 
-    const order = {
-      id: generateId(),
-      organization_id: req.organizationId,
-      branch_id: branch_id || req.branchId,
-      po_number: poNumber,
-      supplier_id,
-      status: 'draft',
-      expected_date: expected_date || null,
-      total_estimated_cost: totalCost,
-      notes: notes || null,
-      created_by: req.user.id,
-      created_at: now(),
-      updated_at: now()
-    };
+    // The order, its items and the audit entry are saved together, with a
+    // number from the counter
+    const order = await db.transaction(async (trx) => {
+      const poNumber = await nextDocumentNumber(trx, 'purchase_order', req.organizationId);
 
-    await db('purchase_orders').insert(order);
-
-    // Insert items
-    for (const item of items) {
-      await db('purchase_order_items').insert({
+      const order = {
         id: generateId(),
-        po_id: order.id,
-        product_id: item.product_id,
-        expected_quantity: item.expected_quantity,
-        received_quantity: 0,
-        unit_cost: item.unit_cost,
-        status: 'pending',
-        created_at: now()
-      });
-    }
+        organization_id: req.organizationId,
+        branch_id: branch_id || req.branchId,
+        po_number: poNumber,
+        supplier_id,
+        status: 'draft',
+        expected_date: expected_date || null,
+        total_estimated_cost: totalCost,
+        notes: notes || null,
+        created_by: req.user.id,
+        created_at: now(),
+        updated_at: now()
+      };
 
-    // Audit log for PO creation
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: order.branch_id,
-      entityType: 'purchase_order',
-      entityId: order.id,
-      action: 'create',
-      description: `Created purchase order ${order.po_number} for ${totalCost.toFixed(2)}`,
-      newValues: { po_number: order.po_number, supplier_id, total_estimated_cost: totalCost, items_count: items.length },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      await trx('purchase_orders').insert(order);
+
+      // Insert items
+      for (const item of items) {
+        await trx('purchase_order_items').insert({
+          id: generateId(),
+          po_id: order.id,
+          product_id: item.product_id,
+          expected_quantity: item.expected_quantity,
+          received_quantity: 0,
+          unit_cost: item.unit_cost,
+          status: 'pending',
+          created_at: now()
+        });
+      }
+
+      // Audit log for PO creation
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: order.branch_id,
+        entityType: 'purchase_order',
+        entityId: order.id,
+        action: 'create',
+        description: `Created purchase order ${order.po_number} for ${totalCost.toFixed(2)}`,
+        newValues: { po_number: order.po_number, supplier_id, total_estimated_cost: totalCost, items_count: items.length },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return order;
     });
 
     res.status(201).json(successResponse(order));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

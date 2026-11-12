@@ -277,7 +277,6 @@ export const api = {
 	// Licenses
 	licenses: {
 		current: () => api.get("/licenses/current"),
-		activate: (license_key) => api.post("/licenses/activate", { license_key }),
 	},
 
 	// Sync (for data migration and polling)

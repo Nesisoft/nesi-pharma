@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -44,11 +44,16 @@ router.get('/', requirePermission('cash_sessions.view_all', 'pos.access'), async
 });
 
 // GET /api/v1/cash-sessions/current - Get current open session for user
+// Older versions could open two sessions for one user at the same moment;
+// the newest one is the current session
 router.get('/current', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const session = await db('cash_sessions')
       .where('user_id', req.user.id)
       .where('status', 'open')
+      .orderBy('opened_at', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
       .first();
 
     if (!session) {
@@ -216,6 +221,9 @@ router.get('/:id', requirePermission('cash_sessions.view_all', 'pos.access'), as
 });
 
 // POST /api/v1/cash-sessions/open - Open a new cash session
+// The open-session check, the number and the insert run in one transaction,
+// so two clicks (or two requests queued behind a backup) can't open two
+// sessions for one user or give two sessions the same number
 router.post('/open', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const { opening_balance, opening_notes, branch_id } = req.body;
@@ -224,54 +232,59 @@ router.post('/open', requirePermission('pos.access'), async (req, res, next) => 
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Opening balance is required'));
     }
 
-    // Check if user already has an open session
-    const existingSession = await db('cash_sessions')
-      .where('user_id', req.user.id)
-      .where('status', 'open')
-      .first();
-
-    if (existingSession) {
-      return res.status(400).json(errorResponse('SESSION_EXISTS', 'You already have an open cash session'));
-    }
-
     const targetBranch = branch_id || req.branchId;
-    const sessionNumber = await generateReferenceNumber(db, 'cash_sessions', 'session_number', 'CS', targetBranch, 'branch_id');
 
-    const session = {
-      id: generateId(),
-      session_number: sessionNumber,
-      branch_id: targetBranch,
-      user_id: req.user.id,
-      opening_balance,
-      status: 'open',
-      opened_at: now(),
-      opening_notes: opening_notes || null,
-      created_at: now(),
-      updated_at: now()
-    };
+    const session = await db.transaction(async (trx) => {
+      // Check if user already has an open session
+      const existingSession = await trx('cash_sessions')
+        .where('user_id', req.user.id)
+        .where('status', 'open')
+        .first('id');
 
-    await db('cash_sessions').insert(session);
+      if (existingSession) {
+        throw new ApiError(400, 'SESSION_EXISTS', 'You already have an open cash session');
+      }
 
-    // Create audit log for opening cash session
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: targetBranch,
-      entityType: 'cash_session',
-      entityId: session.id,
-      action: 'open',
-      description: `Cash session ${session.session_number} opened with balance ${opening_balance}`,
-      newValues: {
-        session_number: session.session_number,
-        opening_balance
-      },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      const sessionNumber = await nextDocumentNumber(trx, 'cash_session', targetBranch);
+
+      const session = {
+        id: generateId(),
+        session_number: sessionNumber,
+        branch_id: targetBranch,
+        user_id: req.user.id,
+        opening_balance,
+        status: 'open',
+        opened_at: now(),
+        opening_notes: opening_notes || null,
+        created_at: now(),
+        updated_at: now()
+      };
+
+      await trx('cash_sessions').insert(session);
+
+      // Create audit log for opening cash session
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: targetBranch,
+        entityType: 'cash_session',
+        entityId: session.id,
+        action: 'open',
+        description: `Cash session ${session.session_number} opened with balance ${opening_balance}`,
+        newValues: {
+          session_number: session.session_number,
+          opening_balance
+        },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return session;
     });
 
     res.status(201).json(successResponse(session));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

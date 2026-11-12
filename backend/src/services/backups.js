@@ -955,6 +955,30 @@ export async function clearPreUpdateMarker() {
   }
 }
 
+/**
+ * Show a notice from a startup check with the backup notices (Settings >
+ * Backup & Restore), or remove it when message is null. An identical notice
+ * already shown is kept with its date, so a check that fails at every start
+ * writes nothing. Never throws: it runs during startup, and a damaged status
+ * file must not stop the app from starting.
+ */
+export async function setStartupNotice(code, message) {
+  // A status file edited or damaged outside the app may hold anything
+  const noticesOf = (status) => (Array.isArray(status.notices) ? status.notices : []).filter(Boolean);
+  try {
+    const shown = noticesOf(await readStatus()).filter((notice) => notice.code === code);
+    if (message ? shown.length === 1 && shown[0].message === message : shown.length === 0) {
+      return;
+    }
+    await updateStatus((s) => {
+      s.notices = noticesOf(s).filter((notice) => notice.code !== code);
+      if (message) addNotice(s, code, message);
+    });
+  } catch (error) {
+    log.warn({ err: error, code }, 'Could not record a startup notice');
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Inspecting a backup file
 

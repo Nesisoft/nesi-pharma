@@ -18,6 +18,18 @@ export function migrationFiles() {
   return fs.readdirSync(MIGRATIONS_DIR).filter((name) => name.endsWith('.js')).sort();
 }
 
+/**
+ * How many migrations run from `name` (included) to the newest: pass it as
+ * skipLastMigrations to build a database from just before `name`, however
+ * many migrations are added after it
+ */
+export function migrationsFrom(name) {
+  const files = migrationFiles();
+  const index = files.indexOf(name);
+  if (index === -1) throw new Error(`No migration ${name}`);
+  return files.length - index;
+}
+
 export function makeTempDir(prefix = 'adurofie-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }

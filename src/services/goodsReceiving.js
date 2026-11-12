@@ -30,19 +30,6 @@ export const GRN_STATUS_COLORS = {
 };
 
 /**
- * Generate GRN number
- */
-export const generateGRNNumber = async (organizationId) => {
-	try {
-		const response = await api.get("/goods-receipts/next-number");
-		return response.data?.grn_number || `GRN-${Date.now()}`;
-	} catch (error) {
-		log.error("Error generating GRN number:", error);
-		return `GRN-${Date.now()}`;
-	}
-};
-
-/**
  * Create a draft Goods Receipt
  */
 export const createGoodsReceiptDraft = async (
@@ -292,7 +279,6 @@ export default {
 	GRN_STATUS,
 	GRN_STATUS_LABELS,
 	GRN_STATUS_COLORS,
-	generateGRNNumber,
 	createGoodsReceiptDraft,
 	postGoodsReceipt,
 	quickReceive,

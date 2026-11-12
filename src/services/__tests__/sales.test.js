@@ -7,7 +7,6 @@ import {
   getSalesSummary,
   getTodaysSales,
   voidSale,
-  generateSaleNumber,
 } from '../sales';
 
 // Mock the api client
@@ -104,7 +103,6 @@ describe('Sales Service', () => {
   describe('createSale', () => {
     it('should create a sale successfully', async () => {
       const saleData = {
-        saleNumber: 'SL-100',
         customerId: 1,
         subtotal: 150.0,
         discountAmount: 10.0,
@@ -131,8 +129,8 @@ describe('Sales Service', () => {
 
       const result = await createSale(saleData);
 
+      // No sale number: the backend numbers the sale
       expect(api.sales.create).toHaveBeenCalledWith({
-        sale_number: 'SL-100',
         customer_id: 1,
         subtotal: 150.0,
         discount_amount: 10.0,
@@ -155,6 +153,21 @@ describe('Sales Service', () => {
       });
       expect(result.id).toBe(50);
       expect(result.saleNumber).toBe('SL-100');
+    });
+
+    it('never sends or makes up a sale number (the backend numbers sales)', async () => {
+      api.sales.create.mockResolvedValue({ data: { id: 55 } });
+
+      const result = await createSale({
+        saleNumber: 'SALE-1731234567890',
+        totalAmount: 20,
+        paymentMethod: 'Cash',
+        isMixedPayment: false,
+        items: [{ id: 1, batch_number: 'B1', quantity: 1, price: 20 }],
+      });
+
+      expect(api.sales.create.mock.calls[0][0]).not.toHaveProperty('sale_number');
+      expect(result).toEqual({ id: 55, saleNumber: undefined });
     });
 
     it('should send the caller\'s idempotency key', async () => {
@@ -198,7 +211,6 @@ describe('Sales Service', () => {
 
     it('should handle mixed payment with splits', async () => {
       const saleData = {
-        saleNumber: 'SL-101',
         subtotal: 100.0,
         discountAmount: 0,
         totalAmount: 100.0,
@@ -232,7 +244,6 @@ describe('Sales Service', () => {
 
     it('should handle null customer_id', async () => {
       const saleData = {
-        saleNumber: 'SL-102',
         customerId: null,
         subtotal: 50.0,
         discountAmount: 0,
@@ -324,30 +335,4 @@ describe('Sales Service', () => {
     });
   });
 
-  describe('generateSaleNumber', () => {
-    it('should generate sale number from API', async () => {
-      api.get.mockResolvedValue({ data: { sale_number: 'SL-0001' } });
-
-      const result = await generateSaleNumber('branch-1');
-
-      expect(api.get).toHaveBeenCalledWith('/sales/next-number');
-      expect(result).toBe('SL-0001');
-    });
-
-    it('should generate fallback number on API error', async () => {
-      api.get.mockRejectedValue(new Error('Network error'));
-
-      const result = await generateSaleNumber('branch-1');
-
-      expect(result).toMatch(/^SL-\d+$/);
-    });
-
-    it('should generate fallback number if API returns no data', async () => {
-      api.get.mockResolvedValue({ data: null });
-
-      const result = await generateSaleNumber('branch-1');
-
-      expect(result).toMatch(/^SL-\d+$/);
-    });
-  });
 });

@@ -1,12 +1,13 @@
 import {
-	APP_FEATURE_KEYS,
 	TIER_FEATURES,
-	readSavedFeatureConfig,
+	featureLabel,
+	isCompletePlan,
+	planLimits,
+	refreshFeatureConfig,
 	toAppFeatures,
-	updateFeatureConfig,
 } from "@/config/features";
 import { TIER_DESCRIPTIONS, TIER_DISPLAY_NAMES, TIER_LIMITS, TIER_PRICES } from "@/config/builtinPlans";
-import { getFreePlan, getPlanComparison, planDisplayName } from "./plans";
+import { FREE_PLAN_CODE, getCachedPlan, getFreePlan, getPlanComparison, planDisplayName } from "./plans";
 import * as licenseApi from "./licenseApi";
 import api from "../api/client";
 import { createLogger } from "../utils/logger";
@@ -22,67 +23,57 @@ const log = createLogger("license");
  * its real plan, planCode: the admin platform's plan code, lowercased. They
  * differ for custom plans (GOLD_TIER has the tier basic), so show and
  * compare plans by planCode.
+ *
+ * The local database is the only record of whether this PC is licensed (an
+ * active licence row). The backend re-checks that licence with the licence
+ * server (backend/src/services/licenceCheck.js); runLicenceCheck() asks it
+ * to, and licenceWarnings() turns what it found into warnings.
  */
 
-// Storage key for the full license key (needed for deactivation)
+// Earlier versions kept the full licence key here and treated it as "this PC
+// is licensed". Only cleared now.
 const LICENSE_KEY_STORAGE = "pms_license_key";
 
-// Storage key for the free plan's features last applied on this PC
+// Storage key for the free plan's features last applied on this PC by
+// earlier versions. The backend keeps that record now (plan_features_applied);
+// this one is only sent the first time, so the switch-over keeps the
+// pharmacy's own switches.
 const FREE_PLAN_APPLIED_STORAGE = "pms_free_plan_applied";
 
-/**
- * Map server features to frontend feature format
- * IMPORTANT: Uses ONLY the features specified by the server.
- * Features not included in server payload will be disabled (false).
- * Server sends features with exact same keys as frontend expects:
- * { customers: true, prescriptions: true, suppliers: true, ... }
- *
- * @param {object} serverFeatures - Features from server API response
- * @param {string} tier - The tier name (lowercase) - used only as fallback when no server features
- * @returns {object} - Features in frontend format
- */
-const mapServerFeaturesToFrontend = (serverFeatures, tier) => {
-	// If no server features provided, fall back to tier defaults
-	if (!serverFeatures || typeof serverFeatures !== "object") {
-		return { ...(TIER_FEATURES[tier] || TIER_FEATURES.basic) };
-	}
+// A licence the licence server activated but this PC could not save yet:
+// Activate (or the next admin sign-in) saves it without activating again,
+// which would use up another activation
+const PENDING_STORE_STORAGE = "pms_pending_licence_store";
 
-	// Every app feature, on only where the server turns it on
-	return toAppFeatures(serverFeatures);
-};
+// Sent on window after a licence check, with { result, licence }
+export const LICENCE_CHECKED_EVENT = "adurofie:licence-checked";
+
+// Warn admins when the licence could not be verified for this long
+export const UNVERIFIED_WARNING_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The licence server could answer about the key but not send its plan (it
+// answers valid with features {} when it can't read the plan)
+const PLAN_MISSING_MESSAGE = "The licence server could not send your plan. Try again in a few minutes.";
 
 /**
- * Map server limits to frontend format
- * Server sends: { maxUsers, maxBranches, maxProducts }
- * Frontend expects: { users, branches, products }
- *
- * @param {object} serverFeatures - Features from server API response
- * @returns {object} - Limits in frontend format
+ * The plan in a licence server answer, or null unless it is whole: the
+ * server sends the limits with the features (maxUsers, maxBranches,
+ * maxProducts; -1 = unlimited), and without them the plan is unknown.
+ * Returns { features: this app's features, limits: { users, branches, products } }.
  */
-const mapServerLimitsToFrontend = (serverFeatures) => {
-	if (!serverFeatures || typeof serverFeatures !== "object") {
-		return null;
-	}
+const planFromServer = (serverFeatures) =>
+	isCompletePlan(serverFeatures)
+		? { features: toAppFeatures(serverFeatures), limits: planLimits(serverFeatures) }
+		: null;
 
-	return {
-		users: serverFeatures.maxUsers ?? 1,
-		branches: serverFeatures.maxBranches ?? 1,
-		products: serverFeatures.maxProducts ?? 50,
-	};
-};
-
-/**
- * The plan's limits in a licence server answer. The server sends them with
- * the features ({ maxUsers, maxBranches, maxProducts }, -1 = unlimited);
- * a separate `limits` object is also accepted.
- */
-const serverLimitsOf = (license) => {
-	if (license.limits && typeof license.limits === "object") return license.limits;
-	if (license.features && typeof license.features === "object" && "maxUsers" in license.features) {
-		return license.features;
-	}
-	return null;
-};
+// Limits the License tab can show: users, branches and products, each a number
+const hasAllLimits = (limits) =>
+	Boolean(limits) &&
+	typeof limits === "object" &&
+	["users", "branches", "products"].every((key) => typeof limits[key] === "number" && Number.isFinite(limits[key]));
 
 /**
  * The free plan, which a PC without a licence uses: the admin platform's
@@ -101,6 +92,7 @@ const unlicensedInfo = () => {
 	const free = currentFreePlan();
 	return {
 		active: false,
+		licensed: false,
 		tier: "basic",
 		planCode: free.code.toLowerCase(),
 		tierName: `${free.name} (Free)`,
@@ -109,8 +101,8 @@ const unlicensedInfo = () => {
 	};
 };
 
-// The free plan's features last applied on this PC: undefined if none was
-// applied yet, null if the record can't be read
+// The free plan's features last applied on this PC by an earlier version:
+// undefined if none was applied, null if the record can't be read
 const readAppliedFreePlan = () => {
 	try {
 		const raw = localStorage.getItem(FREE_PLAN_APPLIED_STORAGE);
@@ -122,19 +114,44 @@ const readAppliedFreePlan = () => {
 	}
 };
 
-const rememberAppliedFreePlan = (features) => {
+const readJsonStorage = (key) => {
 	try {
-		localStorage.setItem(FREE_PLAN_APPLIED_STORAGE, JSON.stringify(features));
+		const raw = localStorage.getItem(key);
+		const parsed = raw ? JSON.parse(raw) : null;
+		return parsed && typeof parsed === "object" ? parsed : null;
 	} catch {
-		// The next check then compares with the built-in Basic plan
+		return null;
 	}
 };
 
-// Put a PC (back) on the free plan, e.g. after deactivation
-const switchToFreePlan = async () => {
-	const free = currentFreePlan();
-	if (await updateFeatureConfig(free.features)) {
-		rememberAppliedFreePlan(free.features);
+const writeStorage = (key, value) => {
+	try {
+		if (value === null) localStorage.removeItem(key);
+		else localStorage.setItem(key, JSON.stringify(value));
+	} catch {
+		// Only a convenience
+	}
+};
+
+/**
+ * Remove the full licence key an earlier version kept in browser storage
+ * (nothing reads it now). Called at every sign-in, so a licensed PC updated
+ * from 1.1.0 loses it too.
+ */
+export const clearStoredLicenseKey = () => {
+	try {
+		localStorage.removeItem(LICENSE_KEY_STORAGE);
+	} catch {
+		// ignore
+	}
+};
+
+const parseStored = (value) => {
+	if (!value) return null;
+	try {
+		return typeof value === "string" ? JSON.parse(value) : value;
+	} catch {
+		return null;
 	}
 };
 
@@ -150,40 +167,30 @@ export const getCurrentLicense = async () => {
 
 		const license = response.data;
 		const planCode = String(license.plan_code || license.tier || "basic").toLowerCase();
-		const isExpired =
-			license.expires_at && new Date(license.expires_at) < new Date();
+		const isExpired = Boolean(license.expires_at) && new Date(license.expires_at) < new Date();
 
 		// Use stored features if available (from server during activation)
 		let features = TIER_FEATURES[license.tier] || TIER_FEATURES.basic;
-		if (license.features) {
-			try {
-				const storedFeatures =
-					typeof license.features === "string"
-						? JSON.parse(license.features)
-						: license.features;
-				features = storedFeatures;
-			} catch (e) {
-				log.warn("Could not parse stored features, using tier defaults");
-			}
+		const storedFeatures = parseStored(license.features);
+		if (storedFeatures && typeof storedFeatures === "object") {
+			features = storedFeatures;
+		} else if (license.features) {
+			log.warn("Could not parse stored features, using tier defaults");
 		}
 
-		// Use stored limits if available (from server during activation)
+		// Use stored limits if they are complete (the License tab shows all three)
 		let limits = TIER_LIMITS[license.tier] || TIER_LIMITS.basic;
-		if (license.limits) {
-			try {
-				const storedLimits =
-					typeof license.limits === "string"
-						? JSON.parse(license.limits)
-						: license.limits;
-				limits = storedLimits;
-			} catch (e) {
-				log.warn("Could not parse stored limits, using tier defaults");
-			}
+		const storedLimits = parseStored(license.limits);
+		if (hasAllLimits(storedLimits)) {
+			limits = storedLimits;
 		}
 
 		return {
 			id: license.id,
 			active: license.status === "active" && !isExpired,
+			// A licence row exists (even an expired one)
+			licensed: true,
+			status: license.status,
 			tier: license.tier,
 			planCode,
 			tierName: planDisplayName(planCode),
@@ -196,6 +203,11 @@ export const getCurrentLicense = async () => {
 			features,
 			limits,
 			activationId: license.activation_id,
+			// What the last check with the licence server found
+			lastCheckedAt: license.last_checked_at || null,
+			lastVerifiedAt: license.last_verified_at || null,
+			checkStatus: license.check_status || null,
+			checkError: license.check_error || null,
 		};
 	} catch (error) {
 		log.error("Error getting current license:", error);
@@ -214,24 +226,39 @@ const maskLicenseKey = (key) => {
 };
 
 /**
- * Get the full (unmasked) license key for API operations
+ * Was the licence server unavailable (no network, too many requests, a
+ * server error, an answer that isn't the server's), as opposed to answering
+ * about the key (e.g. 403 revoked, 404 not found)? Errors from licenseApi
+ * carry status, network and unexpected.
  */
-const getStoredLicenseKey = () => {
-	return localStorage.getItem(LICENSE_KEY_STORAGE);
-};
+const serverUnavailable = (error) =>
+	Boolean(error) &&
+	(error.network === true ||
+		error.unexpected === true ||
+		error.status === 429 ||
+		(typeof error.status === "number" && error.status >= 500) ||
+		// No status at all: not an answer from the server
+		(error.status === undefined && error.body == null));
 
 /**
- * Store the full license key securely
+ * Only admins may activate or deactivate the licence. Asked before the
+ * licence server is contacted, so a refused change never half happens. If
+ * the role can't be read (the local backend is busy or restarting), say so
+ * rather than blame the role.
  */
-const storeLicenseKey = (key) => {
-	localStorage.setItem(LICENSE_KEY_STORAGE, key);
-};
-
-/**
- * Clear the stored license key
- */
-const clearStoredLicenseKey = () => {
-	localStorage.removeItem(LICENSE_KEY_STORAGE);
+const assertCanManageLicence = async () => {
+	let role = null;
+	try {
+		role = (await api.get("/auth/me"))?.data?.user?.role ?? null;
+	} catch (error) {
+		log.warn("Could not check who is signed in:", error.message);
+	}
+	if (!role) {
+		throw new Error("Could not check who is signed in. Try again.");
+	}
+	if (role !== "admin") {
+		throw new Error("Only an administrator can activate or deactivate the licence.");
+	}
 };
 
 /**
@@ -261,26 +288,18 @@ export const verifyLicenseKey = async (licenseKey) => {
 			message: response.message,
 		};
 	} catch (error) {
-		// Check for CORS errors
-		if (error.message.includes("CORS")) {
-			log.warn(
-				"CORS error when verifying license, falling back to offline validation:",
-				error.message
-			);
-			const offlineResult = validateLicenseOffline(licenseKey);
-			if (offlineResult.valid) {
-				offlineResult.corsError = true;
-				offlineResult.message =
-					"License format validated offline (CORS issue - server verification unavailable)";
-			}
-			return offlineResult;
+		// The server answered about this key (revoked, expired, suspended,
+		// unknown, malformed): that is the answer
+		if (!serverUnavailable(error)) {
+			return {
+				valid: false,
+				error: error.message || "Invalid license key",
+			};
 		}
 
-		// If API is unreachable for other reasons, fall back to offline validation
-		log.warn(
-			"License API unreachable, falling back to offline validation:",
-			error.message
-		);
+		// The server could not be reached or had a problem: only the key's
+		// format can be checked here
+		log.warn("License server unavailable, checking the key's format only:", error.message);
 		return validateLicenseOffline(licenseKey);
 	}
 };
@@ -333,15 +352,60 @@ const validateLicenseOffline = (licenseKey) => {
 };
 
 /**
+ * Save a licence the licence server activated (POST /licenses/store, which
+ * also gives the pharmacy the plan's features). If this PC can't save it,
+ * keep it for the next try instead of carrying on without a licence row.
+ */
+const saveActivatedLicence = async (record) => {
+	try {
+		await api.post("/licenses/store", record.body);
+	} catch (error) {
+		writeStorage(PENDING_STORE_STORAGE, record);
+		throw new Error(
+			`The licence was activated with the licence server, but this PC could not save it (${error.message}). Click Activate again to finish.`
+		);
+	}
+	writeStorage(PENDING_STORE_STORAGE, null);
+	clearStoredLicenseKey();
+	// The backend saved the plan's features: this session uses them now
+	await refreshFeatureConfig();
+	if (!record.body.features) {
+		// Saved without its plan: the backend asks the licence server for it
+		// (in the background)
+		runLicenceCheck().catch((error) => log.warn("Could not check the new licence:", error.message));
+	}
+	return {
+		success: true,
+		...record.result,
+		tierName: planDisplayName(record.result.planCode),
+	};
+};
+
+/**
  * Activate a license key
  * 1. Activates on remote license server via licenseApi
- * 2. Stores license info locally via backend API
+ * 2. Stores license info locally via backend API (with the plan's features)
  */
 export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
+	await assertCanManageLicence();
+	const key = String(licenseKey || "").trim().toUpperCase();
+
+	// Activated with the licence server before, but not saved on this PC
+	const pending = readJsonStorage(PENDING_STORE_STORAGE);
+	if (pending?.licenseKey === key && pending.body && pending.result) {
+		return saveActivatedLicence(pending);
+	}
+
 	// First verify the license
 	const verification = await verifyLicenseKey(licenseKey);
 	if (!verification.valid) {
 		throw new Error(verification.error || "Invalid license key");
+	}
+	// The server answered but without the plan: activating now would use up
+	// an activation for a licence without its features
+	const verifiedPlan = verification.offlineValidation ? null : planFromServer(verification.license?.features);
+	if (!verification.offlineValidation && !verifiedPlan) {
+		throw new Error(PLAN_MISSING_MESSAGE);
 	}
 
 	// Build pharmacy object for remote API if pharmacyInfo provided
@@ -367,22 +431,22 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 	const license = remoteResult.license || {};
 	const activation = remoteResult.activation || {};
 
-	// Map server features and limits to frontend format
 	const tier = license.tier || verification.tier || "basic";
 	// The real plan: custom plans (e.g. GOLD_TIER) have the legacy tier basic
-	const planCode = String(license.tierCode || tier).toLowerCase();
-	const features = license.features
-		? mapServerFeaturesToFrontend(license.features, tier)
-		: TIER_FEATURES[tier] || TIER_FEATURES.basic;
-	const serverLimits = serverLimitsOf(license);
-	const limits = serverLimits
-		? mapServerLimitsToFrontend(serverLimits)
-		: TIER_LIMITS[tier] || TIER_LIMITS.basic;
+	const planCode = String(license.tierCode || verification.license?.tierCode || tier).toLowerCase();
+	// The plan's features and limits: from the activation answer, else from
+	// the verification a moment ago. Neither (the server was unreachable for
+	// the verification and could not read the plan for the activation): the
+	// licence is saved without a plan, the features stay as they are, and the
+	// licence check brings the plan.
+	const plan = planFromServer(license.features) || verifiedPlan;
+	const features = plan?.features ?? null;
+	const limits = plan?.limits ?? null;
 
-	// Store license info in local backend database
-	try {
-		await api.post("/licenses/store", {
-			license_key: licenseKey.trim().toUpperCase(),
+	return saveActivatedLicence({
+		licenseKey: key,
+		body: {
+			license_key: key,
 			tier: tier,
 			plan_code: planCode,
 			status: "active",
@@ -391,81 +455,95 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 			valid_from: license.validFrom,
 			expires_at: license.expiresAt,
 			duration: license.duration,
-			features: JSON.stringify(features),
-			limits: JSON.stringify(limits),
-		});
-	} catch (storeError) {
-		log.warn("Could not store license locally:", storeError.message);
-		// Continue anyway - remote activation succeeded
-	}
-
-	// Store full license key for future deactivation
-	storeLicenseKey(licenseKey.trim().toUpperCase());
-
-	// Update feature configuration
-	await updateFeatureConfig(features);
-
-	return {
-		success: true,
-		tier: tier,
-		planCode,
-		tierName: planDisplayName(planCode),
-		duration: license.duration,
-		validFrom: license.validFrom,
-		expiresAt: license.expiresAt,
-		features: features,
-		limits: limits,
-		activationId: activation.id,
-		message: remoteResult.message || "License activated successfully",
-	};
+			features: features ? JSON.stringify(features) : null,
+			limits: limits ? JSON.stringify(limits) : null,
+		},
+		result: {
+			tier,
+			planCode,
+			duration: license.duration,
+			validFrom: license.validFrom,
+			expiresAt: license.expiresAt,
+			features,
+			limits,
+			activationId: activation.id,
+			message: remoteResult.message || "License activated successfully",
+		},
+	});
 };
+
+/**
+ * Save a licence left unsaved by an earlier activation (at an admin's
+ * sign-in). Resolves to true when it was saved.
+ */
+export const finishPendingActivation = async () => {
+	const pending = readJsonStorage(PENDING_STORE_STORAGE);
+	if (!pending?.body || !pending.result) return false;
+	try {
+		await saveActivatedLicence(pending);
+		return true;
+	} catch (error) {
+		log.warn("The activated licence is still not saved:", error.message);
+		return false;
+	}
+};
+
+// Answers from the licence server meaning the licence is no longer active
+// there, so this PC can go back to the free plan
+const ALREADY_FREE_ON_SERVER = [
+	"Active activation not found",
+	"License key not found",
+	"License has been revoked",
+	"License has been suspended",
+	"License has expired",
+];
 
 /**
  * Deactivate current license
  * 1. Deactivates on remote license server via licenseApi
- * 2. Clears license info from local backend
+ * 2. Clears license info from local backend and puts the pharmacy on the
+ *    free plan
  */
 export const deactivateLicense = async () => {
-	// Get the full license key for API deactivation
-	const fullLicenseKey = getStoredLicenseKey();
+	await assertCanManageLicence();
 
-	if (!fullLicenseKey) {
+	// The licence to deactivate: this PC's database is the record (admins get
+	// the full key)
+	const current = await api.get("/licenses/current");
+	const row = current?.data;
+	if (!row?.license_key) {
 		throw new Error("No active license found to deactivate");
-	}
-
-	// Get activation ID if stored (for more reliable deactivation)
-	let activationId = null;
-	try {
-		const currentLicense = await getCurrentLicense();
-		activationId = currentLicense.activationId;
-	} catch (e) {
-		// Continue without activation ID
 	}
 
 	// Deactivate on REMOTE license server
 	try {
-		await licenseApi.deactivateLicense(fullLicenseKey, activationId);
+		await licenseApi.deactivateLicense(row.license_key, row.activation_id || null);
 	} catch (remoteError) {
-		// If remote deactivation fails, still try to clean up locally
 		log.error("Remote deactivation failed:", remoteError.message);
-		// Re-throw if it's not a network error - the license might still be active on server
-		if (!remoteError.message.includes("CORS") && !remoteError.message.includes("fetch")) {
+		const message = String(remoteError.message || "").trim();
+		const alreadyFree = ALREADY_FREE_ON_SERVER.includes(message);
+		// licenseApi marks a request that got no answer with network: true
+		// (never guess from the message: an answer can mention "fetch" too)
+		const noConnection = remoteError.network === true;
+		// No connection: clean up here anyway (as before). Any other problem
+		// means the licence may still be active on the server.
+		if (!alreadyFree && !noConnection) {
 			throw remoteError;
 		}
 	}
 
-	// Clear license info from local backend
+	// Clear the licence from this PC and go back to the free plan, in one step
+	const free = currentFreePlan();
 	try {
-		await api.post("/licenses/clear");
+		await api.post("/licenses/clear", { free_features: free.features, free_plan_code: free.code });
 	} catch (clearError) {
-		log.warn("Could not clear license from backend:", clearError.message);
+		throw new Error(
+			`The licence was deactivated with the licence server, but this PC could not remove it (${clearError.message}). Try again.`
+		);
 	}
 
-	// Clear stored license key
 	clearStoredLicenseKey();
-
-	// Back to the free plan's features
-	await switchToFreePlan();
+	await refreshFeatureConfig();
 
 	return {
 		success: true,
@@ -593,54 +671,6 @@ export const getLicenseHistory = async () => {
 };
 
 /**
- * Check license status with remote server (periodic verification)
- */
-export const verifyLicenseWithServer = async () => {
-	const storedKey = getStoredLicenseKey();
-	if (!storedKey) {
-		return { verified: false, message: "No license key found" };
-	}
-
-	try {
-		// Verify with REMOTE license server
-		const response = await licenseApi.verifyLicense(storedKey);
-
-		if (!response.valid) {
-			// License was revoked or expired on server: back to the free plan
-			await switchToFreePlan();
-
-			return {
-				verified: false,
-				revoked: true,
-				message: response.message || "License is no longer valid",
-			};
-		}
-
-		return {
-			verified: true,
-			license: response.license,
-			tier: response.tier,
-			message: "License verified successfully",
-		};
-	} catch (error) {
-		// Network error - assume still valid for offline operation
-		if (error.message.includes("CORS") || error.message.includes("fetch")) {
-			return {
-				verified: true,
-				offline: true,
-				message: "Offline verification - license assumed valid",
-			};
-		}
-		// Other errors - license may be invalid
-		return {
-			verified: false,
-			error: error.message,
-			message: error.message || "License verification failed",
-		};
-	}
-};
-
-/**
  * Check if license server is reachable
  */
 export const checkServerConnection = async () => {
@@ -648,39 +678,152 @@ export const checkServerConnection = async () => {
 };
 
 /**
- * Bring a feature config up to date with the free plan (pure). Only the
- * features whose setting in the free plan changed since `previous` (the free
- * plan last applied on this PC) change, so features a pharmacy switched on or
- * off in Settings > Features stay as they are. Features the config lacks
- * (saved by an older version) are added.
+ * Ask the backend to check this PC's licence with the licence server now
+ * (POST /licenses/check; at most once an hour unless an admin forces it),
+ * and wait for the answer. When the check changed the pharmacy's features,
+ * this session gets them at once (refreshFeatureConfig). Tells listeners
+ * with LICENCE_CHECKED_EVENT.
+ *
+ * Resolves to { result, licence, checking }: result is null while the
+ * server still hasn't answered after maxWaitMs (checking: true).
  */
-export const mergeFreePlanChanges = (stored, previous, plan) => {
-	const next = { ...(stored && typeof stored === "object" ? stored : {}) };
-	for (const key of APP_FEATURE_KEYS) {
-		if (!(key in next) || Boolean(plan[key]) !== Boolean(previous?.[key])) {
-			next[key] = Boolean(plan[key]);
-		}
+export const runLicenceCheck = async ({ force = false, pollMs = 3000, maxWaitMs = 150000 } = {}) => {
+	const started = (await api.post("/licenses/check", force ? { force: true } : {}))?.data || {};
+	const runId = started.runId;
+	let state = started;
+	const finished = (s) => Boolean(s?.result) && (runId === undefined || s.result.id >= runId);
+	const deadline = Date.now() + maxWaitMs;
+	while (!finished(state) && Date.now() < deadline) {
+		await sleep(pollMs);
+		state = (await api.get("/licenses/check"))?.data || {};
 	}
-	return next;
+	const result = finished(state) ? state.result : null;
+
+	if (result?.changed) {
+		await refreshFeatureConfig();
+	}
+	const outcome = { result, licence: state.licence || null, checking: !result };
+	if (typeof window !== "undefined") {
+		window.dispatchEvent(new CustomEvent(LICENCE_CHECKED_EVENT, { detail: outcome }));
+	}
+	return outcome;
 };
 
-const sameFeatures = (a, b) =>
-	APP_FEATURE_KEYS.every((key) => Boolean(a?.[key]) === Boolean(b?.[key]));
+const formatDate = (value) => {
+	const date = new Date(value);
+	return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString();
+};
 
-// True only if this PC has no licence key and no active licence row (an
-// expired licence still counts as a licence). Throws if it can't tell.
+// What the licence server's answers mean, for the pharmacy
+const SERVER_ANSWER_WARNINGS = {
+	revoked: "The licence server says this licence has been revoked. Your features still work for now. Contact Adurofie to sort it out.",
+	suspended: "The licence server says this licence has been suspended. Your features still work for now. Contact Adurofie to sort it out.",
+	expired: "The licence server says this licence has expired. Your features still work for now. Contact Adurofie to renew it.",
+	pharmacy_inactive: "The licence server says your pharmacy's account is not active. Your features still work for now. Contact Adurofie to sort it out.",
+	not_found: "The licence server does not recognise this licence key. Your features still work for now. Contact Adurofie support.",
+};
+
+/**
+ * Warnings about this PC's licence, from getCurrentLicense() (pure):
+ * [{ kind, severity: 'error' | 'warning', message }]. Nothing is switched off
+ * because of them in this version.
+ */
+export const licenceWarnings = (info, now = new Date()) => {
+	if (!info?.licensed) return [];
+	const warnings = [];
+	if (SERVER_ANSWER_WARNINGS[info.checkStatus]) {
+		warnings.push({
+			kind: info.checkStatus,
+			severity: info.checkStatus === "not_found" ? "warning" : "error",
+			message: SERVER_ANSWER_WARNINGS[info.checkStatus],
+		});
+	}
+	if (info.isExpired && info.checkStatus !== "expired") {
+		warnings.push({
+			kind: "expired_locally",
+			severity: "error",
+			message: `This licence expired on ${formatDate(info.expiresAt)}. Contact Adurofie to renew it.`,
+		});
+	}
+	// Not confirmed by the licence server for a long time (never: since the
+	// activation), and its last check got no answer (check_error is set then;
+	// an answer clears it). Not before a check was tried: a PC updated to this
+	// version has none yet (the first runs at sign-in or a minute after the
+	// start), and it may well be online. A PC whose last check got the
+	// server's answer (revoked, expired...) reached the server, and that
+	// answer is its warning.
+	const lastCheckGotNoAnswer = Boolean(info.lastCheckedAt) && Boolean(info.checkError);
+	const verifiedAt = info.lastVerifiedAt || info.activatedAt;
+	const age = verifiedAt ? now.getTime() - new Date(verifiedAt).getTime() : NaN;
+	if (lastCheckGotNoAnswer && Number.isFinite(age) && age >= UNVERIFIED_WARNING_DAYS * DAY_MS) {
+		const since = info.lastVerifiedAt
+			? formatDate(info.lastVerifiedAt)
+			: `it was activated on ${formatDate(info.activatedAt)}`;
+		warnings.push({
+			kind: "unverified",
+			severity: "warning",
+			message: `The licence server has not confirmed this licence since ${since}: this PC could not reach the licence server at its last check. Connect this PC to the internet so the licence can be checked.`,
+		});
+	}
+	return warnings;
+};
+
+/**
+ * Features switched off because the plan doesn't include them, not yet seen
+ * by an admin: { id, features, featureNames, planCode, at } or null
+ */
+export const getLicenceNotice = async () => {
+	const notice = (await api.get("/licenses/notice"))?.data;
+	if (!notice || !Array.isArray(notice.features) || !notice.features.length) return null;
+	return { ...notice, featureNames: notice.features.map(featureLabel) };
+};
+
+export const dismissLicenceNotice = async (id) => {
+	await api.post("/licenses/notice/dismiss", { id });
+};
+
+// "A", "A and B", "A, B and C"
+const listNames = (names) =>
+	names.length <= 1 ? names[0] || "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/**
+ * The notice's text (pure), e.g. "Backup & Restore is not in your plan
+ * (Gold) and was switched off."
+ */
+export const switchedOffMessage = (notice) => {
+	const keys = notice?.features || [];
+	const names = listNames(notice?.featureNames || keys.map(featureLabel));
+	const many = keys.length > 1;
+	const planName = planDisplayName(notice?.planCode);
+	const plan = `${notice?.source === "free" ? "the free plan" : "your plan"}${planName ? ` (${planName})` : ""}`;
+	return `${names} ${many ? "are" : "is"} not in ${plan} and ${many ? "were" : "was"} switched off.`;
+};
+
+// True only if this PC has no active licence row. Throws if it can't tell.
 const hasNoLicence = async () => {
-	if (getStoredLicenseKey()) return false;
 	const current = await api.get("/licenses/current");
 	return Boolean(current?.success) && !current.data;
 };
 
+// The admin platform's BASIC plan, if this PC has its whole plan (limits
+// included) from the licence server
+const completeFreePlan = () => {
+	const free = getFreePlan();
+	const cached = getCachedPlan(FREE_PLAN_CODE);
+	if (!free || !cached) return null;
+	const { users, branches, products } = cached.limits || {};
+	if (![users, branches, products].every((value) => typeof value === "number")) return null;
+	return { ...free, limits: { users, branches, products } };
+};
+
 /**
  * Keep a PC without a licence on the free plan (the admin platform's BASIC
- * plan), so changes to that plan reach it. It never touches a licensed PC: it
- * stops if this PC has a licence key, an active licence (even an expired one),
- * or if the licence or the saved features can't be read. When unsure, it
- * leaves the pharmacy's features as they are.
+ * plan), so changes to that plan reach it. The backend applies it
+ * (POST /licenses/free-plan): features the plan doesn't include are switched
+ * off, features new in it are switched on, and the pharmacy's own switches
+ * for the rest stay. It never touches a licensed PC (the backend checks that
+ * in the same transaction), and does nothing if this PC never got the whole
+ * free plan from the licence server.
  *
  * refresh: ask the licence server for the plans first (else use its last
  * answer). Resolves to true when it changed this session's features.
@@ -688,6 +831,8 @@ const hasNoLicence = async () => {
 export const applyFreePlanIfUnlicensed = async ({ refresh = true } = {}) => {
 	try {
 		if (!(await hasNoLicence())) return false;
+		// A key left by an earlier version means nothing without a licence row
+		clearStoredLicenseKey();
 		if (refresh) {
 			await getPlanComparison();
 			// A licence may have been activated while the plans were loading
@@ -698,38 +843,33 @@ export const applyFreePlanIfUnlicensed = async ({ refresh = true } = {}) => {
 		return false;
 	}
 
-	const free = getFreePlan();
+	const free = completeFreePlan();
 	if (!free) return false;
 
-	let saved;
-	try {
-		saved = await readSavedFeatureConfig();
-	} catch (error) {
-		log.warn("Could not read the saved features, so the free plan was not applied:", error.message);
-		return false;
-	}
-
+	// The first time only (the backend keeps the record afterwards): the free
+	// plan an earlier version applied, so the pharmacy's own switches stay.
+	// None: the built-in Basic plan; a damaged record: the plan itself (then
+	// only features outside it change).
 	const applied = readAppliedFreePlan();
-	if (applied === null && saved) {
-		// The record of what was applied is damaged, so what the pharmacy
-		// changed can't be told apart: keep its features, start again from here
-		rememberAppliedFreePlan(free.features);
-		return false;
-	}
-	// Without a saved config the app uses the built-in Basic plan
-	const stored = saved || TIER_FEATURES.basic;
-	const next = mergeFreePlanChanges(stored, applied || TIER_FEATURES.basic, free.features);
-	if (saved && sameFeatures(stored, next)) {
-		// Already up to date (the pharmacy may have made the same change)
-		rememberAppliedFreePlan(free.features);
-		return false;
-	}
+	const previous = applied === undefined ? TIER_FEATURES.basic : applied === null ? free.features : applied;
 
-	// Activation saves the licence key before the licence's features
-	if (getStoredLicenseKey()) return false;
-	if (await updateFeatureConfig(next)) {
-		rememberAppliedFreePlan(free.features);
+	let result;
+	try {
+		result = (
+			await api.post("/licenses/free-plan", {
+				features: free.features,
+				limits: free.limits,
+				plan_code: free.code,
+				previous,
+			})
+		)?.data;
+	} catch (error) {
+		log.warn("Could not apply the free plan:", error.message);
+		return false;
 	}
+	if (!result?.applied || !result.changed) return false;
+
+	await refreshFeatureConfig();
 	return true;
 };
 
@@ -737,13 +877,18 @@ export default {
 	getCurrentLicense,
 	verifyLicenseKey,
 	activateLicense,
+	finishPendingActivation,
 	deactivateLicense,
+	clearStoredLicenseKey,
 	getTierInfo,
 	getAllTiers,
 	getAllTiersSync,
 	checkLimit,
 	getLicenseHistory,
-	verifyLicenseWithServer,
 	checkServerConnection,
+	runLicenceCheck,
+	licenceWarnings,
+	getLicenceNotice,
+	dismissLicenceNotice,
 	applyFreePlanIfUnlicensed,
 };

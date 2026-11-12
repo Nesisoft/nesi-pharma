@@ -54,27 +54,6 @@ export const PAYMENT_METHOD_LABELS = {
 	[PAYMENT_METHODS.CREDIT_NOTE]: "Credit Note",
 };
 
-export const generateInvoiceNumber = async (
-	organizationId,
-	prefix = "SINV"
-) => {
-	try {
-		const response = await api.get("/supplier-invoices/next-number");
-		return response.data?.invoice_number || `${prefix}-${Date.now()}`;
-	} catch (error) {
-		return `${prefix}-${Date.now()}`;
-	}
-};
-
-export const generatePaymentReference = async (organizationId) => {
-	try {
-		const response = await api.get("/supplier-payments/next-reference");
-		return response.data?.payment_reference || `PAY-${Date.now()}`;
-	} catch (error) {
-		return `PAY-${Date.now()}`;
-	}
-};
-
 export const createSupplierInvoice = async (
 	invoiceData,
 	items,
@@ -319,8 +298,6 @@ export default {
 	INVOICE_STATUS_COLORS,
 	PAYMENT_METHODS,
 	PAYMENT_METHOD_LABELS,
-	generateInvoiceNumber,
-	generatePaymentReference,
 	createSupplierInvoice,
 	createInvoiceFromGRN,
 	postSupplierInvoice,

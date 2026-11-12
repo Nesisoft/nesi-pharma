@@ -64,11 +64,11 @@ const pendingSales = new Map();
  * The backend prices the items from their batches and checks the total and
  * the tenders (`payments`: one { method, amount, reference } per tender) add
  * up. Pass `idempotencyKey` (one per checkout) to make retries safe; without
- * it a key is generated for this request.
+ * it a key is generated for this request. The backend gives the sale its
+ * number (returned as `saleNumber`).
  */
 export const createSale = async (saleData) => {
 	const {
-		saleNumber,
 		customerId,
 		subtotal,
 		discountAmount,
@@ -90,7 +90,6 @@ export const createSale = async (saleData) => {
 		: [{ method: paymentMethod, amount: roundMoney(totalAmount) }];
 
 	const body = {
-		sale_number: saleNumber,
 		customer_id: customerId || null,
 		subtotal,
 		discount_amount: discountAmount,
@@ -118,7 +117,7 @@ export const createSale = async (saleData) => {
 		.create({ ...body, idempotency_key: idempotencyKey || newIdempotencyKey() })
 		.then((response) => {
 			const sale = response.data;
-			return { id: sale.id, saleNumber: sale.sale_number || saleNumber };
+			return { id: sale.id, saleNumber: sale.sale_number };
 		})
 		.catch((error) => {
 			log.error("Error creating sale:", error);
@@ -203,19 +202,6 @@ export const getSaleItems = async (saleId) => {
 	}
 };
 
-/**
- * Generate next sale number
- */
-export const generateSaleNumber = async (branchId) => {
-	try {
-		const response = await api.get("/sales/next-number");
-		return response.data?.sale_number || `SL-${Date.now()}`;
-	} catch (error) {
-		log.error("Error generating sale number:", error);
-		return `SL-${Date.now()}`;
-	}
-};
-
 export default {
 	getSales,
 	getSale,
@@ -224,5 +210,4 @@ export default {
 	getTodaysSales,
 	voidSale,
 	getSaleItems,
-	generateSaleNumber,
 };

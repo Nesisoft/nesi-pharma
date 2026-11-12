@@ -15,6 +15,7 @@ import fs from 'fs';
 import { createMenu } from './menu.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 import { loadWindowState, trackWindowState } from './windowState.js';
+import { licenceServerUrl } from './licenceServer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -271,6 +272,14 @@ function spawnBackend(nodeExecutable, port) {
       BACKEND_CLIENT_TOKEN,
       DB_PATH: path.join(dataPath, 'pharmacy.db'),
       DATA_DIR: dataPath,
+      // The backend re-checks the licence with the licence server
+      // (backend/src/services/licenceCheck.js): the address the renderer
+      // was built with
+      LICENSE_API_URL: licenceServerUrl({ isPackaged: app.isPackaged, env: process.env }),
+      // Trust the Windows certificate store too, as the renderer does: antivirus
+      // HTTPS scanning, common on pharmacy PCs, signs with its own certificate,
+      // which Node's built-in list doesn't have
+      NODE_USE_SYSTEM_CA: '1',
     };
 
     writeBackendLog(

@@ -4,6 +4,7 @@ import { Header } from './Header';
 import { ProfileModal } from '../ProfileModal';
 import { NotificationBanner } from '../NotificationBanner';
 import { BackupHealthBanner } from '../backup/BackupHealthBanner';
+import { LicenceNoticeBanner } from '../license/LicenceNoticeBanner';
 import { ForcedPasswordChangeModal } from '../ForcedPasswordChange';
 import { SectionErrorBoundary } from '../SectionErrorBoundary';
 import { useIdleTimer } from '@/hooks/useIdleTimer';
@@ -50,6 +51,9 @@ export const MainLayout = ({ children }) => {
 
         {/* Backups have stopped working (only for people who manage backups) */}
         <BackupHealthBanner />
+
+        {/* Licence: features switched off, or what the licence check found (admins only) */}
+        <LicenceNoticeBanner />
 
         <Header
           onMenuToggle={() => setSidebarOpen(!sidebarOpen)}

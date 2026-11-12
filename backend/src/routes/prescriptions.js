@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -176,54 +176,60 @@ router.post('/', requirePermission('prescriptions.create'), async (req, res, nex
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'At least one item is required'));
     }
 
-    const prescriptionNumber = await generateReferenceNumber(db, 'prescriptions', 'prescription_number', 'RX', req.organizationId);
+    // The prescription, its items and the audit entry are saved together,
+    // with a number from the counter
+    const prescription = await db.transaction(async (trx) => {
+      const prescriptionNumber = await nextDocumentNumber(trx, 'prescription', req.organizationId);
 
-    const prescription = {
-      id: generateId(),
-      organization_id: req.organizationId,
-      branch_id: branch_id || req.branchId,
-      prescription_number: prescriptionNumber,
-      customer_id: customer_id || null,
-      prescriber_name: prescriber_name || null,
-      prescriber_license: prescriber_license || null,
-      diagnosis: diagnosis || null,
-      notes: notes || null,
-      created_at: now()
-    };
-
-    await db('prescriptions').insert(prescription);
-
-    // Insert items
-    for (const item of items) {
-      await db('prescription_items').insert({
+      const prescription = {
         id: generateId(),
-        prescription_id: prescription.id,
-        product_id: item.product_id,
-        quantity: item.quantity,
-        dosage: item.dosage || null,
-        frequency: item.frequency || null,
-        duration: item.duration || null,
-        notes: item.notes || null
-      });
-    }
+        organization_id: req.organizationId,
+        branch_id: branch_id || req.branchId,
+        prescription_number: prescriptionNumber,
+        customer_id: customer_id || null,
+        prescriber_name: prescriber_name || null,
+        prescriber_license: prescriber_license || null,
+        diagnosis: diagnosis || null,
+        notes: notes || null,
+        created_at: now()
+      };
 
-    // Audit log for prescription creation
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: prescription.branch_id,
-      entityType: 'prescription',
-      entityId: prescription.id,
-      action: 'create',
-      description: `Created prescription ${prescription.prescription_number}${prescriber_name ? ` by ${prescriber_name}` : ''}`,
-      newValues: { prescription_number: prescription.prescription_number, prescriber_name, items_count: items.length },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      await trx('prescriptions').insert(prescription);
+
+      // Insert items
+      for (const item of items) {
+        await trx('prescription_items').insert({
+          id: generateId(),
+          prescription_id: prescription.id,
+          product_id: item.product_id,
+          quantity: item.quantity,
+          dosage: item.dosage || null,
+          frequency: item.frequency || null,
+          duration: item.duration || null,
+          notes: item.notes || null
+        });
+      }
+
+      // Audit log for prescription creation
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: prescription.branch_id,
+        entityType: 'prescription',
+        entityId: prescription.id,
+        action: 'create',
+        description: `Created prescription ${prescription.prescription_number}${prescriber_name ? ` by ${prescriber_name}` : ''}`,
+        newValues: { prescription_number: prescription.prescription_number, prescriber_name, items_count: items.length },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+
+      return prescription;
     });
 
     res.status(201).json(successResponse(prescription));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

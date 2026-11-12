@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -30,16 +30,6 @@ router.get('/', requirePermission('supplier_payments.view'), async (req, res, ne
     const payments = await query.orderBy('sp.payment_date', 'desc').limit(limit).offset(offset);
 
     res.json(paginatedResponse(payments, total.count, page, limit));
-  } catch (error) {
-    next(error);
-  }
-});
-
-// GET /api/v1/supplier-payments/next-reference - Get next payment reference
-router.get('/next-reference', requirePermission('supplier_payments.create'), async (req, res, next) => {
-  try {
-    const paymentReference = await generateReferenceNumber(db, 'supplier_payments', 'payment_reference', 'PAY', req.organizationId);
-    res.json(successResponse({ payment_reference: paymentReference }));
   } catch (error) {
     next(error);
   }
@@ -103,7 +93,7 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         throw new ApiError(409, 'CONFLICT', 'The invoice was changed by another payment; reload it and try again');
       }
 
-      const paymentRef = await generateReferenceNumber(trx, 'supplier_payments', 'payment_reference', 'PAY', req.organizationId);
+      const paymentRef = await nextDocumentNumber(trx, 'supplier_payment', req.organizationId);
 
       const payment = {
         id: generateId(),
