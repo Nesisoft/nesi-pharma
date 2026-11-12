@@ -70,41 +70,44 @@ export const getCurrentSession = async (branchId, userId) => {
 };
 
 /**
- * Calculate expected cash based on sales during session
+ * The cash a session's drawer should hold, worked out by the server with the
+ * same rule the close uses (for a closed session: the figures it was closed
+ * with). { openingBalance, cashSales, cashRefunds, expectedBalance,
+ * transactionCount, refundCount, salesCount, status }
  */
-export const calculateExpectedCash = async (branchId, sessionOpenedAt) => {
+export const getSessionExpected = async (sessionId) => {
 	try {
-		if (!branchId) {
-			return {
-				totalCashSales: 0,
-				totalCashRefunds: 0,
-				netCash: 0,
-				transactionCount: 0,
-				refundCount: 0,
-			};
-		}
-
-		const response = await api.get("/cash-sessions/calculate-expected", {
-			opened_at: sessionOpenedAt,
-		});
-
-		return (
-			response.data || {
-				totalCashSales: 0,
-				totalCashRefunds: 0,
-				netCash: 0,
-				transactionCount: 0,
-				refundCount: 0,
-			}
-		);
+		const response = await api.get(`/cash-sessions/${sessionId}/expected`);
+		return response.data;
 	} catch (error) {
-		log.error("Error calculating expected cash:", error);
+		log.error("Error getting expected cash:", error);
 		throw error;
 	}
 };
 
 /**
- * Close cash session (end of shift)
+ * Cash sales made today while no cash session was open, so no cash-up counts
+ * them: { count, cashTotal, scope } (scope 'own' = the user's own sales,
+ * 'branch' = the whole branch's)
+ */
+export const getSalesWithoutSession = async (branchId) => {
+	try {
+		if (!branchId) {
+			return { count: 0, cashTotal: 0, scope: "own" };
+		}
+		const response = await api.get("/cash-sessions/sales-without-session", {
+			branch_id: branchId,
+		});
+		return response.data || { count: 0, cashTotal: 0, scope: "own" };
+	} catch (error) {
+		log.error("Error getting sales made without a cash session:", error);
+		throw error;
+	}
+};
+
+/**
+ * Close cash session (end of shift). The server works out the expected cash
+ * and the difference; the result shows its figures.
  */
 export const closeCashSession = async (sessionId, closingData) => {
 	try {
@@ -124,12 +127,12 @@ export const closeCashSession = async (sessionId, closingData) => {
 		return {
 			sessionId,
 			openingBalance: result.opening_balance,
-			closingBalance: parseFloat(closingBalance),
+			closingBalance: result.closing_balance,
 			expectedBalance: result.expected_balance,
 			variance: result.variance,
 			cashSales: result.cash_sales,
 			cashRefunds: result.cash_refunds,
-			varianceStatus: getVarianceStatus(Math.abs(result.variance)),
+			varianceStatus: getVarianceStatus(Math.abs(result.variance || 0)),
 		};
 	} catch (error) {
 		log.error("Error closing cash session:", error);
@@ -159,11 +162,12 @@ export const getSessionHistory = async (branchId, options = {}) => {
 			return [];
 		}
 
-		const { userId, startDate, endDate, limit = 50 } = options;
+		const { userId, status, startDate, endDate, limit = 50 } = options;
 
 		const response = await api.cashSessions.list({
 			branch_id: branchId,
 			user_id: userId,
+			status,
 			start_date: startDate,
 			end_date: endDate,
 			limit,
@@ -176,20 +180,30 @@ export const getSessionHistory = async (branchId, options = {}) => {
 	}
 };
 
+// Stats with no closed session to count
+export const EMPTY_STATS = Object.freeze({
+	totalSessions: 0,
+	totalCashHandled: 0,
+	netVariance: 0,
+	totalShort: 0,
+	totalOver: 0,
+	sessionsShort: 0,
+	sessionsOver: 0,
+	sessionsWithVariance: 0,
+	averageVariance: 0,
+	accuracyRate: null,
+});
+
 /**
- * Get reconciliation summary stats
+ * Totals over the sessions closed in the period (only the user's own
+ * sessions without cash_sessions.view_all). Differences are signed:
+ * netVariance is over minus short. accuracyRate is null when no session
+ * can be rated.
  */
 export const getReconciliationStats = async (branchId, period = "month") => {
 	try {
 		if (!branchId) {
-			return {
-				totalSessions: 0,
-				totalCashHandled: 0,
-				totalVariance: 0,
-				averageVariance: 0,
-				sessionsWithVariance: 0,
-				accuracyRate: 100,
-			};
+			return { ...EMPTY_STATS };
 		}
 
 		const response = await api.get("/cash-sessions/stats", {
@@ -197,16 +211,7 @@ export const getReconciliationStats = async (branchId, period = "month") => {
 			period,
 		});
 
-		return (
-			response.data || {
-				totalSessions: 0,
-				totalCashHandled: 0,
-				totalVariance: 0,
-				averageVariance: 0,
-				sessionsWithVariance: 0,
-				accuracyRate: 100,
-			}
-		);
+		return response.data || { ...EMPTY_STATS };
 	} catch (error) {
 		log.error("Error getting reconciliation stats:", error);
 		throw error;
@@ -218,7 +223,8 @@ export default {
 	VARIANCE_THRESHOLDS,
 	openCashSession,
 	getCurrentSession,
-	calculateExpectedCash,
+	getSessionExpected,
+	getSalesWithoutSession,
 	closeCashSession,
 	getVarianceStatus,
 	getSessionHistory,

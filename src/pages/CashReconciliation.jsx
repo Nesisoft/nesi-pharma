@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Card, Button, Input, Modal, Table, Badge, FeatureUpgradePage } from '@/components/common';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Card, Button, Modal, Table, Badge, FeatureUpgradePage } from '@/components/common';
 import { DollarSign, Clock, CheckCircle, AlertTriangle, TrendingUp, TrendingDown, Play, Square, History, Wallet } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
@@ -7,29 +7,79 @@ import { FEATURES } from '@/config/features';
 import {
   openCashSession,
   getCurrentSession,
-  calculateExpectedCash,
+  getSessionExpected,
+  getSalesWithoutSession,
   closeCashSession,
   getSessionHistory,
   getReconciliationStats,
   getVarianceStatus,
-  SESSION_STATUS,
 } from '@/services/cashReconciliation';
 import toast from 'react-hot-toast';
 
+const toAmount = (value) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+};
+
+const round2 = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+const formatCurrency = (amount) => `GHS ${Math.abs(toAmount(amount)).toFixed(2)}`;
+
+// +GHS 5.00 over, -GHS 5.00 short
+const formatSignedCurrency = (amount) => {
+  const value = round2(toAmount(amount));
+  if (value > 0) return `+${formatCurrency(value)}`;
+  if (value < 0) return `-${formatCurrency(value)}`;
+  return formatCurrency(0);
+};
+
+const formatDateTime = (dateStr) => {
+  if (!dateStr) return '-';
+  const date = new Date(dateStr);
+  return date.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const plural = (count, one, many) => (count === 1 ? one : many);
+
+// Short, over or balanced, for a counted amount against the expected one
+const describeDifference = (difference) => {
+  if (difference > 0) return { label: 'Over', tone: 'green', Icon: TrendingUp };
+  if (difference < 0) return { label: 'Short', tone: 'red', Icon: TrendingDown };
+  return { label: 'Balanced', tone: 'green', Icon: CheckCircle };
+};
+
 export const CashReconciliation = () => {
-  const { branchId, user } = useAuth();
+  const { branchId, user, hasPermission } = useAuth();
   const { isEnabled: cashReconciliationEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.CASH_RECONCILIATION);
 
+  // Till users (pos.access) have their own session; cash_sessions.view_all
+  // sees every till of the branch; close_others closes a till left open
+  const canUseTill = hasPermission('pos.access');
+  const canViewAll = hasPermission('cash_sessions.view_all');
+  const canCloseOthers = hasPermission('cash_sessions.close_others');
+
   const [currentSession, setCurrentSession] = useState(null);
-  const [sessionHistory, setSessionHistory] = useState([]);
-  const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [sessionLoadFailed, setSessionLoadFailed] = useState(false);
   const [cashFlowData, setCashFlowData] = useState(null);
+  const [sessionHistory, setSessionHistory] = useState([]);
+  const [openTills, setOpenTills] = useState([]);
+  const [stats, setStats] = useState(null);
+  const [outsideSessions, setOutsideSessions] = useState(null);
+  const [loading, setLoading] = useState(true);
 
   // Modal states
   const [showOpenModal, setShowOpenModal] = useState(false);
-  const [showCloseModal, setShowCloseModal] = useState(false);
+  const [closeTarget, setCloseTarget] = useState(null);
+  const [closeFigures, setCloseFigures] = useState(null);
+  const [closeFiguresError, setCloseFiguresError] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const closeRequest = useRef(0);
 
   // Form states
   const [openingBalance, setOpeningBalance] = useState('');
@@ -37,43 +87,63 @@ export const CashReconciliation = () => {
   const [closingBalance, setClosingBalance] = useState('');
   const [closingNotes, setClosingNotes] = useState('');
 
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    // Each part loads on its own: one that fails (or that the user may not
+    // see) doesn't hide the others
+    const [sessionResult, historyResult, statsResult, outsideResult, openTillsResult] = await Promise.allSettled([
+      canUseTill ? getCurrentSession(branchId, user.id) : Promise.resolve(null),
+      getSessionHistory(branchId, { limit: 20 }),
+      getReconciliationStats(branchId, 'month'),
+      getSalesWithoutSession(branchId),
+      canViewAll ? getSessionHistory(branchId, { status: 'open', limit: 100 }) : Promise.resolve([]),
+    ]);
+
+    const failed = [];
+    const session = sessionResult.status === 'fulfilled' ? sessionResult.value : null;
+    setCurrentSession(session);
+    setSessionLoadFailed(sessionResult.status === 'rejected');
+    if (sessionResult.status === 'rejected') failed.push('your cash session');
+
+    setSessionHistory(historyResult.status === 'fulfilled' ? historyResult.value : []);
+    if (historyResult.status === 'rejected') failed.push('the session history');
+
+    setStats(statsResult.status === 'fulfilled' ? statsResult.value : null);
+    if (statsResult.status === 'rejected') failed.push('the totals');
+
+    setOutsideSessions(outsideResult.status === 'fulfilled' ? outsideResult.value : null);
+
+    setOpenTills(openTillsResult.status === 'fulfilled' ? openTillsResult.value : []);
+    if (openTillsResult.status === 'rejected') failed.push('the open tills');
+
+    // The expected cash comes from the server, worked out the way the close does it
+    let figures = null;
+    if (session) {
+      try {
+        figures = await getSessionExpected(session.id);
+      } catch {
+        failed.push('the expected cash');
+      }
+    }
+    setCashFlowData(figures);
+
+    if (failed.length > 0) {
+      toast.error(`Could not load ${failed.join(', ')}. Try again in a moment.`);
+    }
+    setLoading(false);
+  }, [branchId, user?.id, canUseTill, canViewAll]);
+
   useEffect(() => {
     if (branchId && user?.id) {
       loadData();
     }
-  }, [branchId, user?.id]);
-
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const [session, history, statsData] = await Promise.all([
-        getCurrentSession(branchId, user.id),
-        getSessionHistory(branchId, { limit: 20 }),
-        getReconciliationStats(branchId, 'month'),
-      ]);
-
-      setCurrentSession(session);
-      setSessionHistory(history);
-      setStats(statsData);
-
-      // If there's an open session, calculate current cash flow
-      if (session) {
-        const cashFlow = await calculateExpectedCash(branchId, session.opened_at);
-        setCashFlowData(cashFlow);
-      }
-    } catch (error) {
-      console.error('Error loading data:', error);
-      toast.error('Failed to load data');
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [branchId, user?.id, loadData]);
 
   const handleOpenSession = async (e) => {
     e.preventDefault();
 
-    if (!openingBalance || parseFloat(openingBalance) < 0) {
-      toast.error('Please enter a valid opening balance');
+    if (openingBalance === '' || !(parseFloat(openingBalance) >= 0)) {
+      toast.error('Enter the cash in the drawer (0 or more)');
       return;
     }
 
@@ -99,27 +169,54 @@ export const CashReconciliation = () => {
     }
   };
 
+  // Open the close dialog for a session, with the expected cash worked out
+  // by the server at this moment
+  const startClosing = async (session) => {
+    const request = closeRequest.current + 1;
+    closeRequest.current = request;
+    setCloseTarget(session);
+    setClosingBalance('');
+    setClosingNotes('');
+    setCloseFigures(null);
+    setCloseFiguresError(null);
+    try {
+      const figures = await getSessionExpected(session.id);
+      if (closeRequest.current === request) setCloseFigures(figures);
+    } catch (error) {
+      if (closeRequest.current === request) {
+        setCloseFiguresError(error.message || 'Could not work out the expected cash');
+      }
+    }
+  };
+
+  const stopClosing = () => {
+    closeRequest.current += 1;
+    setCloseTarget(null);
+  };
+
   const handleCloseSession = async (e) => {
     e.preventDefault();
 
-    if (!closingBalance || parseFloat(closingBalance) < 0) {
-      toast.error('Please enter a valid closing balance');
+    if (closingBalance === '' || !(parseFloat(closingBalance) >= 0)) {
+      toast.error('Enter the cash counted in the drawer (0 or more)');
       return;
     }
 
     setIsProcessing(true);
     try {
-      const result = await closeCashSession(currentSession.id, {
+      const result = await closeCashSession(closeTarget.id, {
         closingBalance: parseFloat(closingBalance),
         notes: closingNotes,
       });
 
-      const varianceMsg = result.variance >= 0
-        ? `Over by GHS ${result.variance.toFixed(2)}`
-        : `Short by GHS ${Math.abs(result.variance).toFixed(2)}`;
+      // The difference the server saved
+      const variance = round2(toAmount(result.variance));
+      const outcome = variance === 0
+        ? 'The drawer balanced'
+        : `${variance > 0 ? 'Over' : 'Short'} by ${formatCurrency(variance)}`;
 
-      toast.success(`Session closed. ${varianceMsg}`);
-      setShowCloseModal(false);
+      toast.success(`Session ${closeTarget.session_number} closed. ${outcome}`);
+      stopClosing();
       setClosingBalance('');
       setClosingNotes('');
       loadData();
@@ -129,27 +226,6 @@ export const CashReconciliation = () => {
     } finally {
       setIsProcessing(false);
     }
-  };
-
-  const formatCurrency = (amount) => {
-    return `GHS ${(amount || 0).toFixed(2)}`;
-  };
-
-  const formatDateTime = (dateStr) => {
-    if (!dateStr) return '-';
-    const date = new Date(dateStr);
-    return date.toLocaleString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  };
-
-  const getExpectedClosingBalance = () => {
-    if (!currentSession || !cashFlowData) return 0;
-    return currentSession.opening_balance + cashFlowData.netCash;
   };
 
   const historyColumns = [
@@ -175,20 +251,21 @@ export const CashReconciliation = () => {
     {
       header: 'Closing',
       accessor: 'closing_balance',
-      render: (row) => row.closing_balance !== null ? formatCurrency(row.closing_balance) : '-',
+      render: (row) => (row.closing_balance !== null && row.closing_balance !== undefined ? formatCurrency(row.closing_balance) : '-'),
     },
     {
-      header: 'Variance',
+      header: 'Over/Short',
       accessor: 'variance',
       render: (row) => {
-        if (row.variance === null) return '-';
-        const status = getVarianceStatus(Math.abs(row.variance));
+        if (row.variance === null || row.variance === undefined) return '-';
+        const variance = round2(toAmount(row.variance));
+        const status = getVarianceStatus(Math.abs(variance));
         return (
           <div className="flex items-center gap-2">
-            <span className={row.variance >= 0 ? 'text-green-600' : 'text-red-600'}>
-              {row.variance >= 0 ? '+' : ''}{formatCurrency(row.variance)}
+            <span className={variance < 0 ? 'text-red-600' : 'text-green-600'}>
+              {formatSignedCurrency(variance)}
             </span>
-            {Math.abs(row.variance) > 5 && (
+            {Math.abs(variance) > 5 && (
               <Badge variant={status.variant} size="sm">{status.label}</Badge>
             )}
           </div>
@@ -206,6 +283,38 @@ export const CashReconciliation = () => {
     },
   ];
 
+  // Other users' tills that are still open (for users who see every till)
+  const otherOpenTills = openTills.filter((session) => session.user_id !== user?.id);
+  const openTillColumns = [
+    {
+      header: 'Session',
+      accessor: 'session_number',
+      render: (row) => <span className="font-mono text-sm">{row.session_number}</span>,
+    },
+    { header: 'Cashier', accessor: 'user_name' },
+    {
+      header: 'Opened',
+      accessor: 'opened_at',
+      render: (row) => formatDateTime(row.opened_at),
+    },
+    {
+      header: 'Opening',
+      accessor: 'opening_balance',
+      render: (row) => formatCurrency(row.opening_balance),
+    },
+    ...(canCloseOthers
+      ? [{
+        header: '',
+        accessor: 'id',
+        render: (row) => (
+          <Button size="sm" variant="secondary" icon={Square} onClick={() => startClosing(row)}>
+            Close
+          </Button>
+        ),
+      }]
+      : []),
+  ];
+
   if (loading || featureLoading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -219,6 +328,18 @@ export const CashReconciliation = () => {
     return <FeatureUpgradePage featureName="Cash Reconciliation" icon={Wallet} />;
   }
 
+  const ownStats = stats?.scope === 'own';
+  const netVariance = round2(toAmount(stats?.netVariance));
+  const netTone = netVariance < 0 ? 'red' : 'green';
+  const NetIcon = netVariance < 0 ? TrendingDown : TrendingUp;
+
+  const closingOwnSession = closeTarget && closeTarget.user_id === user?.id;
+  const counted = closingBalance === '' ? null : parseFloat(closingBalance);
+  const difference = closeFigures && counted !== null && Number.isFinite(counted)
+    ? round2(counted - toAmount(closeFigures.expectedBalance))
+    : null;
+  const differenceView = difference === null ? null : describeDifference(difference);
+
   return (
     <div>
       <div className="mb-6">
@@ -227,7 +348,7 @@ export const CashReconciliation = () => {
       </div>
 
       {/* No Session Banner */}
-      {!currentSession && (
+      {canUseTill && !currentSession && !sessionLoadFailed && (
         <div className="mb-6 bg-gradient-to-r from-blue-600 to-blue-700 text-white rounded-lg p-6 shadow-lg">
           <div className="flex items-center gap-4">
             <div className="bg-white dark:bg-slate-800/20 p-3 rounded-lg">
@@ -236,7 +357,7 @@ export const CashReconciliation = () => {
             <div className="flex-1">
               <h3 className="text-xl font-bold mb-1">Please Open a Cash Session to Start Selling</h3>
               <p className="text-blue-100">
-                You need to open a cash session before you can process sales in the POS. Count your cash drawer and record the opening balance.
+                Count your cash drawer and record the opening balance. Cash sales made while no session is open are not counted in any cash-up.
               </p>
             </div>
             <Button
@@ -250,125 +371,177 @@ export const CashReconciliation = () => {
         </div>
       )}
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-        <Card className="bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-blue-100 dark:bg-blue-800/50 rounded-lg">
-              <History className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-            </div>
-            <div>
-              <div className="text-blue-600 dark:text-blue-400 text-sm font-medium">Sessions This Month</div>
-              <div className="text-2xl font-bold text-blue-900 dark:text-blue-100">{stats?.totalSessions || 0}</div>
-            </div>
-          </div>
-        </Card>
-        <Card className="bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-green-100 dark:bg-green-800/50 rounded-lg">
-              <DollarSign className="w-6 h-6 text-green-600 dark:text-green-400" />
-            </div>
-            <div>
-              <div className="text-green-600 dark:text-green-400 text-sm font-medium">Cash Handled</div>
-              <div className="text-2xl font-bold text-green-900 dark:text-green-100">{formatCurrency(stats?.totalCashHandled)}</div>
-            </div>
-          </div>
-        </Card>
-        <Card className="bg-purple-50 dark:bg-purple-900/20 border-purple-200 dark:border-purple-800">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-purple-100 dark:bg-purple-800/50 rounded-lg">
-              <CheckCircle className="w-6 h-6 text-purple-600 dark:text-purple-400" />
-            </div>
-            <div>
-              <div className="text-purple-600 dark:text-purple-400 text-sm font-medium">Accuracy Rate</div>
-              <div className="text-2xl font-bold text-purple-900 dark:text-purple-100">{stats?.accuracyRate || 100}%</div>
-            </div>
-          </div>
-        </Card>
-        <Card className={stats?.totalVariance >= 0 ? "bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800" : "bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800"}>
-          <div className="flex items-center gap-3">
-            <div className={stats?.totalVariance >= 0 ? "p-2 bg-green-100 dark:bg-green-800/50 rounded-lg" : "p-2 bg-red-100 dark:bg-red-800/50 rounded-lg"}>
-              {stats?.totalVariance >= 0 ? (
-                <TrendingUp className="w-6 h-6 text-green-600 dark:text-green-400" />
-              ) : (
-                <TrendingDown className="w-6 h-6 text-red-600 dark:text-red-400" />
-              )}
-            </div>
-            <div>
-              <div className={stats?.totalVariance >= 0 ? "text-green-600 dark:text-green-400 text-sm font-medium" : "text-red-600 dark:text-red-400 text-sm font-medium"}>
-                Net Variance
-              </div>
-              <div className={stats?.totalVariance >= 0 ? "text-2xl font-bold text-green-900 dark:text-green-100" : "text-2xl font-bold text-red-900 dark:text-red-100"}>
-                {stats?.totalVariance >= 0 ? '+' : ''}{formatCurrency(stats?.totalVariance)}
-              </div>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Current Session */}
-      <Card className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Current Session</h2>
-          {!currentSession ? (
-            <Button variant="primary" icon={Play} onClick={() => setShowOpenModal(true)}>
-              Start Session
-            </Button>
-          ) : (
-            <Button variant="danger" icon={Square} onClick={() => setShowCloseModal(true)}>
-              End Session
-            </Button>
-          )}
+      {/* Cash sales today that no session counts */}
+      {outsideSessions?.count > 0 && (
+        <div className="mb-6 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100">
+          <AlertTriangle className="w-5 h-5 mt-0.5 flex-shrink-0" />
+          <p className="text-sm">
+            {outsideSessions.scope === 'own'
+              ? `You made ${outsideSessions.count} cash ${plural(outsideSessions.count, 'sale', 'sales')} today (${formatCurrency(outsideSessions.cashTotal)}) while no cash session was open.`
+              : `${outsideSessions.count} cash ${plural(outsideSessions.count, 'sale', 'sales')} in this branch today (${formatCurrency(outsideSessions.cashTotal)}) ${plural(outsideSessions.count, 'was', 'were')} made while no cash session was open.`}
+            {' '}{plural(outsideSessions.count, 'It is', 'They are')} not counted in any cash-up.
+          </p>
         </div>
+      )}
 
-        {currentSession ? (
-          <div className="space-y-4">
-            <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-4">
-              <div className="flex items-center gap-2 mb-3">
-                <CheckCircle className="w-5 h-5 text-green-600 dark:text-green-400" />
-                <span className="font-medium text-green-900 dark:text-green-100">Session Active</span>
-                <Badge variant="success" size="sm">{currentSession.session_number}</Badge>
+      {/* Stats Cards */}
+      {stats && (
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+          <Card className="bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-blue-100 dark:bg-blue-800/50 rounded-lg">
+                <History className="w-6 h-6 text-blue-600 dark:text-blue-400" />
               </div>
-
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">Opened At</p>
-                  <p className="font-medium text-slate-900 dark:text-white">{formatDateTime(currentSession.opened_at)}</p>
+              <div>
+                <div className="text-blue-600 dark:text-blue-400 text-sm font-medium">
+                  {ownStats ? 'Your Sessions This Month' : 'Sessions This Month'}
                 </div>
-                <div>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">Opening Balance</p>
-                  <p className="font-medium text-slate-900 dark:text-white">{formatCurrency(currentSession.opening_balance)}</p>
-                </div>
-                <div>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">Cash Sales</p>
-                  <p className="font-medium text-green-600 dark:text-green-400">
-                    +{formatCurrency(cashFlowData?.totalCashSales)} ({cashFlowData?.transactionCount || 0} txns)
-                  </p>
-                </div>
-                <div>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">Cash Refunds</p>
-                  <p className="font-medium text-red-600 dark:text-red-400">
-                    -{formatCurrency(cashFlowData?.totalCashRefunds)} ({cashFlowData?.refundCount || 0})
-                  </p>
-                </div>
+                <div className="text-2xl font-bold text-blue-900 dark:text-blue-100">{stats.totalSessions ?? 0}</div>
               </div>
-
-              <div className="mt-4 pt-4 border-t border-green-200 dark:border-green-800">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-slate-600 dark:text-slate-300">Expected Cash in Drawer:</span>
-                  <span className="text-xl font-bold text-slate-900 dark:text-white">{formatCurrency(getExpectedClosingBalance())}</span>
+            </div>
+          </Card>
+          <Card className="bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-green-100 dark:bg-green-800/50 rounded-lg">
+                <DollarSign className="w-6 h-6 text-green-600 dark:text-green-400" />
+              </div>
+              <div>
+                <div className="text-green-600 dark:text-green-400 text-sm font-medium">Cash Handled</div>
+                <div className="text-2xl font-bold text-green-900 dark:text-green-100">{formatCurrency(stats.totalCashHandled)}</div>
+              </div>
+            </div>
+          </Card>
+          <Card className="bg-purple-50 dark:bg-purple-900/20 border-purple-200 dark:border-purple-800">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-purple-100 dark:bg-purple-800/50 rounded-lg">
+                <CheckCircle className="w-6 h-6 text-purple-600 dark:text-purple-400" />
+              </div>
+              <div>
+                <div className="text-purple-600 dark:text-purple-400 text-sm font-medium">Accuracy Rate</div>
+                <div className="text-2xl font-bold text-purple-900 dark:text-purple-100" data-testid="accuracy-rate">
+                  {stats.accuracyRate === null || stats.accuracyRate === undefined ? '-' : `${stats.accuracyRate}%`}
+                </div>
+                <div className="text-xs text-purple-600 dark:text-purple-400">Sessions that balanced exactly</div>
+              </div>
+            </div>
+          </Card>
+          <Card className={netTone === 'red' ? 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800' : 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800'}>
+            <div className="flex items-center gap-3">
+              <div className={netTone === 'red' ? 'p-2 bg-red-100 dark:bg-red-800/50 rounded-lg' : 'p-2 bg-green-100 dark:bg-green-800/50 rounded-lg'}>
+                <NetIcon className={netTone === 'red' ? 'w-6 h-6 text-red-600 dark:text-red-400' : 'w-6 h-6 text-green-600 dark:text-green-400'} />
+              </div>
+              <div>
+                <div className={netTone === 'red' ? 'text-red-600 dark:text-red-400 text-sm font-medium' : 'text-green-600 dark:text-green-400 text-sm font-medium'}>
+                  Net Over/Short
+                </div>
+                <div
+                  data-testid="net-variance"
+                  className={netTone === 'red' ? 'text-2xl font-bold text-red-700 dark:text-red-300' : 'text-2xl font-bold text-green-900 dark:text-green-100'}
+                >
+                  {formatSignedCurrency(netVariance)}
+                </div>
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  Short {formatCurrency(stats.totalShort)} ({stats.sessionsShort ?? 0}) · Over {formatCurrency(stats.totalOver)} ({stats.sessionsOver ?? 0})
                 </div>
               </div>
             </div>
+          </Card>
+        </div>
+      )}
+
+      {/* Current Session (users who sell at a till) */}
+      {canUseTill && (
+        <Card className="mb-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Current Session</h2>
+            {currentSession ? (
+              <Button variant="danger" icon={Square} onClick={() => startClosing(currentSession)}>
+                End Session
+              </Button>
+            ) : !sessionLoadFailed && (
+              <Button variant="primary" icon={Play} onClick={() => setShowOpenModal(true)}>
+                Start Session
+              </Button>
+            )}
           </div>
-        ) : (
-          <div className="text-center py-8">
-            <Clock className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-            <p className="text-slate-600 dark:text-slate-300">No active session</p>
-            <p className="text-sm text-slate-500 mt-1">Start a new session to begin tracking cash</p>
+
+          {sessionLoadFailed ? (
+            <div className="text-center py-8">
+              <AlertTriangle className="w-12 h-12 text-amber-500 mx-auto mb-3" />
+              <p className="text-slate-600 dark:text-slate-300">Your cash session could not be loaded.</p>
+              <Button variant="secondary" className="mt-3" onClick={loadData}>Try again</Button>
+            </div>
+          ) : currentSession ? (
+            <div className="space-y-4">
+              <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-4">
+                <div className="flex items-center gap-2 mb-3">
+                  <CheckCircle className="w-5 h-5 text-green-600 dark:text-green-400" />
+                  <span className="font-medium text-green-900 dark:text-green-100">Session Active</span>
+                  <Badge variant="success" size="sm">{currentSession.session_number}</Badge>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">Opened At</p>
+                    <p className="font-medium text-slate-900 dark:text-white">{formatDateTime(currentSession.opened_at)}</p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">Opening Balance</p>
+                    <p className="font-medium text-slate-900 dark:text-white">{formatCurrency(currentSession.opening_balance)}</p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">Cash Sales</p>
+                    <p className="font-medium text-green-600 dark:text-green-400">
+                      +{formatCurrency(cashFlowData?.cashSales)} ({cashFlowData?.transactionCount ?? 0} {plural(cashFlowData?.transactionCount, 'sale', 'sales')})
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">Cash Refunds</p>
+                    <p className="font-medium text-red-600 dark:text-red-400">
+                      -{formatCurrency(cashFlowData?.cashRefunds)} ({cashFlowData?.refundCount ?? 0})
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-4 border-t border-green-200 dark:border-green-800">
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm text-slate-600 dark:text-slate-300">Expected Cash in Drawer:</span>
+                    <span className="text-xl font-bold text-slate-900 dark:text-white" data-testid="current-expected">
+                      {cashFlowData ? formatCurrency(cashFlowData.expectedBalance) : '-'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+                    Counts the cash part of every sale and refund at this till since it opened, including those by staff with no session of their own.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-center py-8">
+              <Clock className="w-12 h-12 text-slate-400 mx-auto mb-3" />
+              <p className="text-slate-600 dark:text-slate-300">No active session</p>
+              <p className="text-sm text-slate-500 mt-1">Start a new session to begin tracking cash</p>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Other users' open tills (users who see every till) */}
+      {canViewAll && (
+        <Card className="mb-6">
+          <div className="flex items-center gap-2 mb-4">
+            <Wallet className="w-5 h-5 text-slate-600" />
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Open Tills</h2>
           </div>
-        )}
-      </Card>
+          {otherOpenTills.length > 0 ? (
+            <Table columns={openTillColumns} data={otherOpenTills} />
+          ) : (
+            <div className="text-center py-6">
+              <p className="text-slate-500">No other tills are open</p>
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Session History */}
       <Card>
@@ -452,40 +625,55 @@ export const CashReconciliation = () => {
 
       {/* Close Session Modal */}
       <Modal
-        isOpen={showCloseModal}
-        onClose={() => setShowCloseModal(false)}
-        title="End Cash Session"
+        isOpen={Boolean(closeTarget)}
+        onClose={stopClosing}
+        title={closingOwnSession ? 'End Cash Session' : `Close ${closeTarget?.user_name || 'another user'}'s Cash Session`}
         size="md"
       >
-        {currentSession && (
+        {closeTarget && (
           <form onSubmit={handleCloseSession} className="space-y-4">
-            {/* Session Summary */}
+            {/* Session Summary, worked out by the server just now */}
             <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-3">
-              <div className="flex justify-between">
-                <span className="text-slate-600 dark:text-slate-300">Opening Balance:</span>
-                <span className="font-medium">{formatCurrency(currentSession.opening_balance)}</span>
+              <div className="flex justify-between text-sm text-slate-500 dark:text-slate-400">
+                <span>Session {closeTarget.session_number}</span>
+                <span>Opened {formatDateTime(closeTarget.opened_at)}</span>
               </div>
-              <div className="flex justify-between text-green-600">
-                <span>Cash Sales:</span>
-                <span className="font-medium">+{formatCurrency(cashFlowData?.totalCashSales)}</span>
-              </div>
-              <div className="flex justify-between text-red-600">
-                <span>Cash Refunds:</span>
-                <span className="font-medium">-{formatCurrency(cashFlowData?.totalCashRefunds)}</span>
-              </div>
-              <div className="flex justify-between pt-3 border-t border-slate-200 dark:border-slate-700">
-                <span className="font-medium text-slate-900 dark:text-white">Expected Balance:</span>
-                <span className="font-bold text-lg">{formatCurrency(getExpectedClosingBalance())}</span>
-              </div>
+              {closeFiguresError ? (
+                <p className="text-sm text-red-600">
+                  The expected cash could not be worked out ({closeFiguresError}). You can still close the session: the difference is worked out when it closes.
+                </p>
+              ) : !closeFigures ? (
+                <p className="text-sm text-slate-500">Working out the expected cash...</p>
+              ) : (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600 dark:text-slate-300">Opening Balance:</span>
+                    <span className="font-medium">{formatCurrency(closeFigures.openingBalance)}</span>
+                  </div>
+                  <div className="flex justify-between text-green-600">
+                    <span>Cash Sales:</span>
+                    <span className="font-medium">+{formatCurrency(closeFigures.cashSales)}</span>
+                  </div>
+                  <div className="flex justify-between text-red-600">
+                    <span>Cash Refunds:</span>
+                    <span className="font-medium">-{formatCurrency(closeFigures.cashRefunds)}</span>
+                  </div>
+                  <div className="flex justify-between pt-3 border-t border-slate-200 dark:border-slate-700">
+                    <span className="font-medium text-slate-900 dark:text-white">Expected Balance:</span>
+                    <span className="font-bold text-lg" data-testid="close-expected">{formatCurrency(closeFigures.expectedBalance)}</span>
+                  </div>
+                </>
+              )}
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+              <label htmlFor="closing-balance" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                 Actual Cash in Drawer <span className="text-red-500">*</span>
               </label>
               <div className="relative">
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">GHS</span>
                 <input
+                  id="closing-balance"
                   type="number"
                   min="0"
                   step="0.01"
@@ -498,30 +686,16 @@ export const CashReconciliation = () => {
               </div>
             </div>
 
-            {/* Variance Preview */}
-            {closingBalance && (
-              <div className={`rounded-lg p-4 ${
-                parseFloat(closingBalance) >= getExpectedClosingBalance()
-                  ? 'bg-green-50 border border-green-200'
-                  : 'bg-red-50 border border-red-200'
-              }`}>
+            {/* Over/short against the server's expected cash */}
+            {differenceView && (
+              <div className={`rounded-lg p-4 ${differenceView.tone === 'red' ? 'bg-red-50 border border-red-200' : 'bg-green-50 border border-green-200'}`}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    {parseFloat(closingBalance) >= getExpectedClosingBalance() ? (
-                      <TrendingUp className="w-5 h-5 text-green-600" />
-                    ) : (
-                      <TrendingDown className="w-5 h-5 text-red-600" />
-                    )}
-                    <span className="font-medium">
-                      {parseFloat(closingBalance) >= getExpectedClosingBalance() ? 'Over' : 'Short'}
-                    </span>
+                    <differenceView.Icon className={`w-5 h-5 ${differenceView.tone === 'red' ? 'text-red-600' : 'text-green-600'}`} />
+                    <span className="font-medium" data-testid="close-difference-label">{differenceView.label}</span>
                   </div>
-                  <span className={`text-xl font-bold ${
-                    parseFloat(closingBalance) >= getExpectedClosingBalance()
-                      ? 'text-green-600'
-                      : 'text-red-600'
-                  }`}>
-                    {formatCurrency(Math.abs(parseFloat(closingBalance) - getExpectedClosingBalance()))}
+                  <span className={`text-xl font-bold ${differenceView.tone === 'red' ? 'text-red-600' : 'text-green-600'}`}>
+                    {formatCurrency(difference)}
                   </span>
                 </div>
               </div>
@@ -534,7 +708,7 @@ export const CashReconciliation = () => {
               <textarea
                 value={closingNotes}
                 onChange={(e) => setClosingNotes(e.target.value)}
-                placeholder="Explain any variance..."
+                placeholder="Explain any difference..."
                 rows={2}
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
               />
@@ -544,7 +718,7 @@ export const CashReconciliation = () => {
               <Button
                 type="button"
                 variant="ghost"
-                onClick={() => setShowCloseModal(false)}
+                onClick={stopClosing}
                 disabled={isProcessing}
               >
                 Cancel
@@ -553,9 +727,9 @@ export const CashReconciliation = () => {
                 type="submit"
                 variant="danger"
                 icon={Square}
-                disabled={isProcessing}
+                disabled={isProcessing || (!closeFigures && !closeFiguresError)}
               >
-                {isProcessing ? 'Closing...' : 'End Session'}
+                {isProcessing ? 'Closing...' : closingOwnSession ? 'End Session' : 'Close Session'}
               </Button>
             </div>
           </form>

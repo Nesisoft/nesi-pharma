@@ -1,0 +1,296 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+// The common components pull in the theme store, which reads matchMedia at import time
+vi.hoisted(() => {
+  window.matchMedia ??= (query) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  });
+});
+
+// The signed-in user; each test sets the role and permissions
+const auth = vi.hoisted(() => ({ user: null, permissions: [] }));
+vi.mock('@/hooks/useAuth', () => ({
+  useAuth: () => ({
+    user: auth.user,
+    userId: auth.user?.id,
+    branchId: 'b1',
+    organizationId: 'o1',
+    isAdmin: auth.user?.role === 'admin',
+    // Admins have every permission, as in the real hook
+    hasPermission: (...required) =>
+      auth.user?.role === 'admin' || required.some((permission) => auth.permissions.includes(permission)),
+  }),
+}));
+vi.mock('@/hooks/useFeature', () => ({
+  useFeature: () => ({ isEnabled: true, loading: false }),
+}));
+vi.mock('@/services/cashReconciliation', () => ({
+  openCashSession: vi.fn(),
+  getCurrentSession: vi.fn(),
+  getSessionExpected: vi.fn(),
+  getSalesWithoutSession: vi.fn(),
+  closeCashSession: vi.fn(),
+  getSessionHistory: vi.fn(),
+  getReconciliationStats: vi.fn(),
+  getVarianceStatus: () => ({ level: 'acceptable', label: 'Acceptable', variant: 'success' }),
+}));
+vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+
+import toast from 'react-hot-toast';
+import {
+  getCurrentSession,
+  getSessionExpected,
+  getSalesWithoutSession,
+  closeCashSession,
+  getSessionHistory,
+  getReconciliationStats,
+} from '@/services/cashReconciliation';
+import { CashReconciliation } from '../CashReconciliation';
+
+const USERS = {
+  cashier: { id: 'cashier-1', role: 'cashier', full_name: 'Ama Cashier' },
+  accountant: { id: 'accountant-1', role: 'accountant', full_name: 'Kofi Accountant' },
+  admin: { id: 'admin-1', role: 'admin', full_name: 'Owner' },
+};
+
+const session = (id, userId, userName, fields = {}) => ({
+  id,
+  session_number: `CS-2026-${id}`,
+  user_id: userId,
+  user_name: userName,
+  branch_id: 'b1',
+  opening_balance: 100,
+  opened_at: '2026-11-12T08:00:00.000Z',
+  status: 'open',
+  ...fields,
+});
+
+const CASHIER_TILL = session('0007', USERS.cashier.id, USERS.cashier.full_name);
+const ADMIN_TILL = session('0008', USERS.admin.id, USERS.admin.full_name, { opening_balance: 50 });
+
+// The server's figures for a till: open 100, 20 cash taken, 10 refunded
+const figures = (fields = {}) => ({
+  openingBalance: 100,
+  cashSales: 20,
+  cashRefunds: 10,
+  expectedBalance: 110,
+  transactionCount: 1,
+  refundCount: 1,
+  status: 'open',
+  ...fields,
+});
+
+const STATS = {
+  totalSessions: 2,
+  totalCashHandled: 300,
+  netVariance: -5,
+  totalShort: 10,
+  totalOver: 5,
+  sessionsShort: 1,
+  sessionsOver: 1,
+  sessionsWithVariance: 2,
+  averageVariance: 7.5,
+  accuracyRate: 0,
+};
+
+const signIn = (role, permissions = []) => {
+  auth.user = USERS[role];
+  auth.permissions = permissions;
+};
+
+const renderPage = async () => {
+  render(
+    <MemoryRouter>
+      <CashReconciliation />
+    </MemoryRouter>
+  );
+  await screen.findByText('Cash Reconciliation');
+};
+
+// The history list, or the open tills list when asked for status 'open'
+const history = ({ open = [], closed = [] } = {}) =>
+  getSessionHistory.mockImplementation(async (branchId, options = {}) =>
+    (options.status === 'open' ? open : [...open, ...closed])
+  );
+
+describe('Cash Reconciliation page', () => {
+  beforeEach(() => {
+    getCurrentSession.mockResolvedValue(null);
+    getSessionExpected.mockResolvedValue(figures());
+    getSalesWithoutSession.mockResolvedValue({ count: 0, cashTotal: 0, scope: 'own' });
+    getReconciliationStats.mockResolvedValue({ ...STATS, scope: 'all' });
+    closeCashSession.mockResolvedValue({ variance: -5 });
+    history();
+  });
+
+  describe('for a cashier', () => {
+    beforeEach(() => {
+      signIn('cashier', ['pos.access', 'pos.process_sale']);
+      getCurrentSession.mockResolvedValue(CASHIER_TILL);
+      getReconciliationStats.mockResolvedValue({ ...STATS, scope: 'own' });
+      history({ open: [CASHIER_TILL] });
+    });
+
+    it('shows the open session with the expected cash the server worked out', async () => {
+      await renderPage();
+
+      expect(await screen.findByText('Session Active')).toBeInTheDocument();
+      expect(screen.getAllByText('CS-2026-0007').length).toBeGreaterThan(0);
+      expect(screen.getByTestId('current-expected')).toHaveTextContent('GHS 110.00');
+      expect(getSessionExpected).toHaveBeenCalledWith('0007');
+      expect(screen.queryByText('Please Open a Cash Session to Start Selling')).not.toBeInTheDocument();
+
+      // Their own totals; no list of other tills
+      expect(screen.getByText('Your Sessions This Month')).toBeInTheDocument();
+      expect(screen.queryByText('Open Tills')).not.toBeInTheDocument();
+      expect(getSessionHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('still shows the session when the totals can\'t be loaded', async () => {
+      getReconciliationStats.mockRejectedValue(new Error('Insufficient permissions'));
+      await renderPage();
+
+      expect(await screen.findByText('Session Active')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'End Session' })).toBeInTheDocument();
+      expect(screen.queryByTestId('accuracy-rate')).not.toBeInTheDocument();
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('the totals'));
+    });
+
+    it('fetches the expected cash again when ending the session, and shows the server\'s result', async () => {
+      await renderPage();
+      await screen.findByText('Session Active');
+
+      // A sale was made since the page loaded
+      getSessionExpected.mockResolvedValue(figures({ cashSales: 30, expectedBalance: 120, transactionCount: 2 }));
+      fireEvent.click(screen.getByRole('button', { name: 'End Session' }));
+
+      expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 120.00');
+      expect(getSessionExpected).toHaveBeenCalledTimes(2);
+
+      fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '115' } });
+      expect(screen.getByTestId('close-difference-label')).toHaveTextContent('Short');
+
+      const dialog = screen.getByText('End Cash Session').closest('.relative');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
+
+      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 115, notes: '' }));
+      // The difference the server saved, not one worked out here
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith('Session CS-2026-0007 closed. Short by GHS 5.00')
+      );
+    });
+
+    it('says how many cash sales today were made with no session open', async () => {
+      getCurrentSession.mockResolvedValue(null);
+      history();
+      getSalesWithoutSession.mockResolvedValue({ count: 2, cashTotal: 15, scope: 'own' });
+      await renderPage();
+
+      expect(
+        await screen.findByText(/You made 2 cash sales today \(GHS 15\.00\) while no cash session was open\. They are not counted in any cash-up\./)
+      ).toBeInTheDocument();
+      expect(screen.getByText('Please Open a Cash Session to Start Selling')).toBeInTheDocument();
+      expect(getSessionExpected).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('for an accountant (sees every till, sells at none)', () => {
+    beforeEach(() => {
+      signIn('accountant', ['cash_sessions.view_all', 'cash_sessions.close_others', 'reports.view_financial']);
+      history({ open: [CASHIER_TILL], closed: [session('0005', USERS.cashier.id, USERS.cashier.full_name, { status: 'closed', variance: -5, closing_balance: 95 })] });
+    });
+
+    it('shows the totals, the history and the open tills without asking for a till of their own', async () => {
+      await renderPage();
+
+      expect(await screen.findByText('Open Tills')).toBeInTheDocument();
+      expect(getCurrentSession).not.toHaveBeenCalled();
+      expect(screen.queryByText('Please Open a Cash Session to Start Selling')).not.toBeInTheDocument();
+      expect(screen.queryByText('Current Session')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Start Session' })).not.toBeInTheDocument();
+      expect(toast.error).not.toHaveBeenCalled();
+
+      // Signed totals: accuracy 0% stays 0%, a net shortage is shown as one
+      expect(screen.getByText('Sessions This Month')).toBeInTheDocument();
+      expect(screen.getByTestId('accuracy-rate')).toHaveTextContent('0%');
+      expect(screen.getByTestId('net-variance')).toHaveTextContent('-GHS 5.00');
+      expect(screen.getByTestId('net-variance').className).toContain('text-red-700');
+      expect(screen.getByText(/Short GHS 10\.00 \(1\) · Over GHS 5\.00 \(1\)/)).toBeInTheDocument();
+
+      expect(getSessionHistory).toHaveBeenCalledWith('b1', { status: 'open', limit: 100 });
+      expect(screen.getAllByText('CS-2026-0005').length).toBe(1);
+    });
+
+    it('closes a till the cashier left open', async () => {
+      await renderPage();
+      await screen.findByText('Open Tills');
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+      expect(await screen.findByText(`Close ${USERS.cashier.full_name}'s Cash Session`)).toBeInTheDocument();
+      expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 110.00');
+      expect(getSessionExpected).toHaveBeenCalledWith('0007');
+
+      fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
+      expect(screen.getByTestId('close-difference-label')).toHaveTextContent('Balanced');
+      closeCashSession.mockResolvedValue({ variance: 0 });
+      fireEvent.click(screen.getByRole('button', { name: 'Close Session' }));
+
+      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 110, notes: '' }));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Session CS-2026-0007 closed. The drawer balanced'));
+    });
+
+    it('shows no Close button without permission to close other users\' tills', async () => {
+      signIn('accountant', ['cash_sessions.view_all']);
+      await renderPage();
+
+      expect(await screen.findByText('Open Tills')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+    });
+
+    it('shows no accuracy figure when no session was closed', async () => {
+      getReconciliationStats.mockResolvedValue({ ...STATS, totalSessions: 0, netVariance: 0, accuracyRate: null, scope: 'all' });
+      await renderPage();
+
+      expect(await screen.findByTestId('accuracy-rate')).toHaveTextContent('-');
+      expect(screen.getByTestId('net-variance')).toHaveTextContent('GHS 0.00');
+    });
+  });
+
+  describe('for an admin', () => {
+    beforeEach(() => {
+      signIn('admin');
+      getCurrentSession.mockResolvedValue(ADMIN_TILL);
+      getSessionExpected.mockImplementation(async (id) =>
+        (id === ADMIN_TILL.id ? figures({ openingBalance: 50, expectedBalance: 60 }) : figures())
+      );
+      history({ open: [ADMIN_TILL, CASHIER_TILL] });
+      getSalesWithoutSession.mockResolvedValue({ count: 1, cashTotal: 7, scope: 'branch' });
+    });
+
+    it('shows their own till and every other open till, which they can close', async () => {
+      await renderPage();
+
+      expect(await screen.findByText('Session Active')).toBeInTheDocument();
+      expect(screen.getByTestId('current-expected')).toHaveTextContent('GHS 60.00');
+      expect(getCurrentSession).toHaveBeenCalledWith('b1', USERS.admin.id);
+
+      // Their own till is not listed again among the other open tills
+      const closeButtons = screen.getAllByRole('button', { name: 'Close' });
+      expect(closeButtons).toHaveLength(1);
+      expect(
+        screen.getByText(/1 cash sale in this branch today \(GHS 7\.00\) was made while no cash session was open\. It is not counted in any cash-up\./)
+      ).toBeInTheDocument();
+
+      fireEvent.click(closeButtons[0]);
+      expect(await screen.findByText(`Close ${USERS.cashier.full_name}'s Cash Session`)).toBeInTheDocument();
+      expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 110.00');
+    });
+  });
+});
