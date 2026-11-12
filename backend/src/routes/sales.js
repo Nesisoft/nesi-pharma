@@ -18,6 +18,7 @@ import {
 	ApiError,
 	handleRouteError,
 } from "../utils/helpers.js";
+import { findTillSession } from "../services/cashSessions.js";
 
 const router = express.Router();
 
@@ -551,6 +552,11 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 
 			const saleNumber = await nextDocumentNumber(trx, "sale", targetBranch);
 
+			// The till the money goes into: the seller's open cash session, or
+			// the branch's latest open one. A sale is never refused for want of
+			// a session; without one it is in no cash-up.
+			const cashSessionId = await findTillSession(trx, targetBranch, req.user.id);
+
 			const sale = {
 				id: generateId(),
 				branch_id: targetBranch,
@@ -573,6 +579,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				net_amount: total,
 				net_item_count: pricedLines.reduce((sum, line) => sum + line.quantity, 0),
 				idempotency_key: idempotencyKey,
+				cash_session_id: cashSessionId,
 				created_by: req.user.id,
 				created_at: now(),
 				updated_at: now(),

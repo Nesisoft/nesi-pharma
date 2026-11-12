@@ -4,7 +4,8 @@ import {
   VARIANCE_THRESHOLDS,
   openCashSession,
   getCurrentSession,
-  calculateExpectedCash,
+  getSessionExpected,
+  getSalesWithoutSession,
   closeCashSession,
   getVarianceStatus,
   getSessionHistory,
@@ -109,28 +110,32 @@ describe('Cash Reconciliation Service', () => {
     });
   });
 
-  describe('calculateExpectedCash', () => {
-    it('returns zero values when branchId missing', async () => {
-      const result = await calculateExpectedCash(null, '2024-01-01');
-
-      expect(result.totalCashSales).toBe(0);
-      expect(result.netCash).toBe(0);
-    });
-
-    it('returns calculated expected cash', async () => {
+  describe('getSessionExpected', () => {
+    it('returns the server\'s figures for the session', async () => {
       api.get.mockResolvedValue({
-        data: {
-          totalCashSales: 500,
-          totalCashRefunds: 50,
-          netCash: 450,
-          transactionCount: 10,
-        },
+        data: { openingBalance: 100, cashSales: 20, cashRefunds: 10, expectedBalance: 110 },
       });
 
-      const result = await calculateExpectedCash('branch-1', '2024-01-01');
+      const result = await getSessionExpected('s1');
 
-      expect(result.totalCashSales).toBe(500);
-      expect(result.netCash).toBe(450);
+      expect(api.get).toHaveBeenCalledWith('/cash-sessions/s1/expected');
+      expect(result.expectedBalance).toBe(110);
+    });
+  });
+
+  describe('getSalesWithoutSession', () => {
+    it('returns nothing to report without a branch', async () => {
+      expect(await getSalesWithoutSession(null)).toEqual({ count: 0, cashTotal: 0, scope: 'own' });
+      expect(api.get).not.toHaveBeenCalled();
+    });
+
+    it('asks for today\'s cash sales made with no session open', async () => {
+      api.get.mockResolvedValue({ data: { count: 2, cashTotal: 15, scope: 'branch' } });
+
+      const result = await getSalesWithoutSession('branch-1');
+
+      expect(api.get).toHaveBeenCalledWith('/cash-sessions/sales-without-session', { branch_id: 'branch-1' });
+      expect(result).toEqual({ count: 2, cashTotal: 15, scope: 'branch' });
     });
   });
 
@@ -210,7 +215,9 @@ describe('Cash Reconciliation Service', () => {
       const result = await getReconciliationStats(null);
 
       expect(result.totalSessions).toBe(0);
-      expect(result.accuracyRate).toBe(100);
+      expect(result.netVariance).toBe(0);
+      // No session to rate: no accuracy figure rather than 100%
+      expect(result.accuracyRate).toBeNull();
     });
 
     it('returns reconciliation stats', async () => {
@@ -218,7 +225,9 @@ describe('Cash Reconciliation Service', () => {
         data: {
           totalSessions: 50,
           totalCashHandled: 25000,
-          totalVariance: 100,
+          netVariance: -20,
+          totalShort: 60,
+          totalOver: 40,
           averageVariance: 2,
           sessionsWithVariance: 10,
           accuracyRate: 98,

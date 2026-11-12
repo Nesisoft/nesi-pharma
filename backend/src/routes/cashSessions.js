@@ -3,31 +3,81 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, today, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import {
+  computeSessionCash,
+  storedSessionCash,
+  cashSalesOutsideSessions,
+  summarizeClosedSessions,
+} from '../services/cashSessions.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
+// How sales and refunds are attributed to a till, and how its expected cash
+// is worked out: services/cashSessions.js
+
+const canViewAll = (req) => hasPermission(req, 'cash_sessions.view_all');
+
+// Cash sessions of the user's organization, with the till user's name
+function organizationSessions(knex, req) {
+  return knex('cash_sessions as cs')
+    .join('branches as b', 'cs.branch_id', 'b.id')
+    .leftJoin('users as u', 'cs.user_id', 'u.id')
+    .where('b.organization_id', req.organizationId);
+}
+
+// A session the user may see: their own, or any with cash_sessions.view_all.
+// Anything else is answered as not found.
+async function findVisibleSession(req, id) {
+  const session = await organizationSessions(db, req)
+    .where('cs.id', id)
+    .select('cs.*', 'u.full_name as user_name')
+    .first();
+  if (!session || (session.user_id !== req.user.id && !canViewAll(req))) {
+    throw new ApiError(404, 'NOT_FOUND', 'Cash session not found');
+  }
+  return session;
+}
+
+// The figures cash-up shows: worked out now for an open session, as saved
+// for a closed one
+async function sessionCash(knex, session) {
+  const figures = session.status === 'open' ? await computeSessionCash(knex, session) : storedSessionCash(session);
+  return {
+    sessionId: session.id,
+    sessionNumber: session.session_number,
+    status: session.status,
+    openedAt: session.opened_at,
+    closedAt: session.closed_at || null,
+    ...figures,
+  };
+}
+
+// A branch the request may look at: the user's own, or with view_all another
+// branch of the organization
+async function requestedBranch(req) {
+  const asked = req.query.branch_id;
+  if (!asked || asked === req.branchId || !canViewAll(req)) return req.branchId;
+  const branch = await db('branches').where({ id: asked, organization_id: req.organizationId }).first('id');
+  if (!branch) throw new ApiError(404, 'NOT_FOUND', 'Branch not found');
+  return branch.id;
+}
+
 // GET /api/v1/cash-sessions
 router.get('/', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
-    const { branch_id, user_id, status } = req.query;
+    const { user_id, status } = req.query;
+    const branchId = await requestedBranch(req);
 
-    let query = db('cash_sessions as cs')
-      .join('users as u', 'cs.user_id', 'u.id')
-      .select('cs.*', 'u.full_name as user_name');
-
-    if (branch_id) {
-      query = query.where('cs.branch_id', branch_id);
-    } else if (req.branchId) {
-      query = query.where('cs.branch_id', req.branchId);
-    }
+    let query = organizationSessions(db, req);
+    if (branchId) query = query.where('cs.branch_id', branchId);
 
     // Without cash_sessions.view_all (e.g. cashiers) users only see their own tills
-    if (!hasPermission(req, 'cash_sessions.view_all')) {
+    if (!canViewAll(req)) {
       query = query.where('cs.user_id', req.user.id);
     } else if (user_id) {
       query = query.where('cs.user_id', user_id);
@@ -35,11 +85,15 @@ router.get('/', requirePermission('cash_sessions.view_all', 'pos.access'), async
     if (status) query = query.where('cs.status', status);
 
     const total = await query.clone().count('* as count').first();
-    const sessions = await query.orderBy('cs.opened_at', 'desc').limit(limit).offset(offset);
+    const sessions = await query
+      .select('cs.*', 'u.full_name as user_name')
+      .orderBy('cs.opened_at', 'desc')
+      .limit(limit)
+      .offset(offset);
 
     res.json(paginatedResponse(sessions, total.count, page, limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -66,157 +120,120 @@ router.get('/current', requirePermission('pos.access'), async (req, res, next) =
   }
 });
 
-// GET /api/v1/cash-sessions/calculate-expected - Calculate expected cash for session
+// GET /api/v1/cash-sessions/calculate-expected - Expected cash of the
+// caller's open session (the same figures as GET /:id/expected). Kept for
+// older screens: opened_at and branch_id in the query are ignored.
 router.get('/calculate-expected', requirePermission('pos.access'), async (req, res, next) => {
   try {
-    const { opened_at, branch_id } = req.query;
-    const branchFilter = branch_id || req.branchId;
-
-    if (!opened_at) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'opened_at parameter is required'));
+    const session = await db('cash_sessions')
+      .where('user_id', req.user.id)
+      .where('status', 'open')
+      .orderBy('opened_at', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .first();
+    if (!session) {
+      return res.json(successResponse(null));
     }
 
-    // Get cash sales since session opened
-    let salesQuery = db('sales')
-      .where('sale_date', '>=', opened_at)
-      .where('status', 'completed');
-
-    if (branchFilter) {
-      salesQuery = salesQuery.where('branch_id', branchFilter);
-    }
-
-    // Get sales with cash payment (either direct cash or mixed payments containing cash)
-    const cashSales = await salesQuery
-      .where(function() {
-        this.where('payment_method', 'Cash')
-          .orWhere('is_mixed_payment', true);
-      })
-      .select('id', 'total_amount', 'payment_method', 'is_mixed_payment');
-
-    // For mixed payments, get the cash portion from sale_payments
-    let totalCashSales = 0;
-    let transactionCount = 0;
-
-    for (const sale of cashSales) {
-      if (sale.is_mixed_payment) {
-        const cashPayment = await db('sale_payments')
-          .where('sale_id', sale.id)
-          .where('payment_method', 'Cash')
-          .first();
-        if (cashPayment) {
-          totalCashSales += parseFloat(cashPayment.amount) || 0;
-          transactionCount++;
-        }
-      } else {
-        totalCashSales += parseFloat(sale.total_amount) || 0;
-        transactionCount++;
-      }
-    }
-
-    // Get cash refunds since session opened
-    let refundsQuery = db('returns')
-      .where('return_date', '>=', opened_at)
-      .where('refund_method', 'cash');
-
-    if (branchFilter) {
-      refundsQuery = refundsQuery.where('branch_id', branchFilter);
-    }
-
-    const refunds = await refundsQuery.select('total_refund_amount');
-    const totalCashRefunds = refunds.reduce((sum, r) => sum + (parseFloat(r.total_refund_amount) || 0), 0);
-    const refundCount = refunds.length;
-
-    const netCash = totalCashSales - totalCashRefunds;
-
+    const cash = await sessionCash(db, session);
     res.json(successResponse({
-      totalCashSales,
-      totalCashRefunds,
-      netCash,
-      transactionCount,
-      refundCount
+      ...cash,
+      // The names older screens read
+      totalCashSales: cash.cashSales,
+      totalCashRefunds: cash.cashRefunds,
+      netCash: roundMoney(cash.cashSales - cash.cashRefunds),
     }));
   } catch (error) {
     next(error);
   }
 });
 
-// GET /api/v1/cash-sessions/stats - Get reconciliation statistics
-router.get('/stats', requirePermission('cash_sessions.view_all'), async (req, res, next) => {
+// GET /api/v1/cash-sessions/stats - Totals over sessions closed in the period.
+// Users without cash_sessions.view_all get their own sessions only.
+router.get('/stats', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
-    const { branch_id, period = 'month' } = req.query;
-    const branchFilter = branch_id || req.branchId;
+    const { period = 'month' } = req.query;
+    const branchId = await requestedBranch(req);
 
     // Calculate date range based on period
-    const now = new Date();
+    const current = new Date();
     let startDate;
     switch (period) {
       case 'today':
-        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        startDate = new Date(current.getFullYear(), current.getMonth(), current.getDate());
         break;
       case 'week':
-        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        startDate = new Date(current.getTime() - 7 * 24 * 60 * 60 * 1000);
+        break;
+      case 'year':
+        startDate = new Date(current.getFullYear(), 0, 1);
         break;
       case 'month':
       default:
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        break;
-      case 'year':
-        startDate = new Date(now.getFullYear(), 0, 1);
+        startDate = new Date(current.getFullYear(), current.getMonth(), 1);
         break;
     }
 
-    let query = db('cash_sessions')
-      .where('status', 'closed')
-      .where('closed_at', '>=', startDate.toISOString());
+    let query = organizationSessions(db, req)
+      .where('cs.status', 'closed')
+      .where('cs.closed_at', '>=', startDate.toISOString());
+    if (branchId) query = query.where('cs.branch_id', branchId);
+    const ownOnly = !canViewAll(req);
+    if (ownOnly) query = query.where('cs.user_id', req.user.id);
 
-    if (branchFilter) {
-      query = query.where('branch_id', branchFilter);
-    }
+    const sessions = await query.select('cs.variance', 'cs.cash_sales');
 
-    const sessions = await query.select(
-      'closing_balance',
-      'expected_balance',
-      'variance',
-      'cash_sales',
-      'cash_refunds'
-    );
-
-    const totalSessions = sessions.length;
-    const totalCashHandled = sessions.reduce((sum, s) => sum + parseFloat(s.cash_sales || 0), 0);
-    const totalVariance = sessions.reduce((sum, s) => sum + Math.abs(parseFloat(s.variance || 0)), 0);
-    const sessionsWithVariance = sessions.filter(s => Math.abs(parseFloat(s.variance || 0)) > 0.01).length;
-
-    const stats = {
-      totalSessions,
-      totalCashHandled,
-      totalVariance,
-      averageVariance: totalSessions > 0 ? totalVariance / totalSessions : 0,
-      sessionsWithVariance,
-      accuracyRate: totalSessions > 0 ? ((totalSessions - sessionsWithVariance) / totalSessions) * 100 : 100
-    };
-
-    res.json(successResponse(stats));
+    res.json(successResponse({ ...summarizeClosedSessions(sessions), scope: ownOnly ? 'own' : 'all' }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
+  }
+});
+
+// GET /api/v1/cash-sessions/sales-without-session - Cash sales made today
+// while no cash session was open, so no cash-up counts them. The user's own
+// sales, or the whole branch's with cash_sessions.view_all.
+router.get('/sales-without-session', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
+  try {
+    const branchId = await requestedBranch(req);
+    const ownOnly = !canViewAll(req);
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+
+    const result = branchId
+      ? await cashSalesOutsideSessions(db, {
+        branchId,
+        userId: ownOnly ? req.user.id : null,
+        from: start.toISOString(),
+        to: end.toISOString(),
+      })
+      : { count: 0, cashTotal: 0 };
+
+    res.json(successResponse({ date: today(), scope: ownOnly ? 'own' : 'branch', ...result }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// GET /api/v1/cash-sessions/:id/expected - The cash the drawer should hold
+// (the figures the close will save)
+router.get('/:id/expected', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
+  try {
+    const session = await findVisibleSession(req, req.params.id);
+    res.json(successResponse(await sessionCash(db, session)));
+  } catch (error) {
+    handleRouteError(error, res, next);
   }
 });
 
 // GET /api/v1/cash-sessions/:id
 router.get('/:id', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
-    const session = await db('cash_sessions as cs')
-      .join('users as u', 'cs.user_id', 'u.id')
-      .where('cs.id', req.params.id)
-      .select('cs.*', 'u.full_name as user_name')
-      .first();
-
-    if (!session) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Cash session not found'));
-    }
-
-    res.json(successResponse(session));
+    res.json(successResponse(await findVisibleSession(req, req.params.id)));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -228,9 +245,11 @@ router.post('/open', requirePermission('pos.access'), async (req, res, next) => 
   try {
     const { opening_balance, opening_notes, branch_id } = req.body;
 
-    if (opening_balance === undefined) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Opening balance is required'));
+    const counted = parseNumber(opening_balance);
+    if (counted === null || counted < 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Enter the cash in the drawer as an amount of 0 or more'));
     }
+    const openingBalance = roundMoney(counted);
 
     const targetBranch = branch_id || req.branchId;
 
@@ -252,7 +271,7 @@ router.post('/open', requirePermission('pos.access'), async (req, res, next) => 
         session_number: sessionNumber,
         branch_id: targetBranch,
         user_id: req.user.id,
-        opening_balance,
+        opening_balance: openingBalance,
         status: 'open',
         opened_at: now(),
         opening_notes: opening_notes || null,
@@ -270,10 +289,10 @@ router.post('/open', requirePermission('pos.access'), async (req, res, next) => 
         entityType: 'cash_session',
         entityId: session.id,
         action: 'open',
-        description: `Cash session ${session.session_number} opened with balance ${opening_balance}`,
+        description: `Cash session ${session.session_number} opened with balance ${openingBalance.toFixed(2)}`,
         newValues: {
           session_number: session.session_number,
-          opening_balance
+          opening_balance: openingBalance
         },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
@@ -289,114 +308,100 @@ router.post('/open', requirePermission('pos.access'), async (req, res, next) => 
 });
 
 // POST /api/v1/cash-sessions/:id/close - Close a cash session
-router.post('/:id/close', requirePermission('pos.access'), async (req, res, next) => {
+// Users close their own session; closing someone else's (a till left open)
+// needs cash_sessions.close_others. The expected cash is worked out with the
+// same function as the preview, and the session is closed only if it is still
+// open, all in one transaction.
+router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_others'), async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { closing_balance, closing_notes } = req.body;
+    const { closing_notes } = req.body;
 
-    if (closing_balance === undefined) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Closing balance is required'));
+    const counted = parseNumber(req.body.closing_balance);
+    if (counted === null || counted < 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Enter the cash counted in the drawer as an amount of 0 or more'));
     }
+    const closingBalance = roundMoney(counted);
 
-    const session = await db('cash_sessions')
-      .where('id', id)
-      .first();
+    const closed = await db.transaction(async (trx) => {
+      const session = await organizationSessions(trx, req)
+        .where('cs.id', id)
+        .select('cs.*', 'u.full_name as user_name')
+        .first();
 
-    if (!session) {
-      return res.status(404).json(errorResponse('NOT_FOUND', 'Cash session not found'));
-    }
+      if (!session) {
+        throw new ApiError(404, 'NOT_FOUND', 'Cash session not found');
+      }
+      const ownSession = session.user_id === req.user.id;
+      if (!ownSession && !hasPermission(req, 'cash_sessions.close_others')) {
+        throw new ApiError(403, 'FORBIDDEN', 'You can only close your own cash session');
+      }
+      if (session.status !== 'open') {
+        throw new ApiError(400, 'INVALID_STATUS', 'This cash session is already closed');
+      }
 
-    if (session.user_id !== req.user.id && req.user.role !== 'admin') {
-      return res.status(403).json(errorResponse('FORBIDDEN', 'You can only close your own sessions'));
-    }
+      const cash = await computeSessionCash(trx, session);
+      const variance = roundMoney(closingBalance - cash.expectedBalance);
+      const closedAt = now();
 
-    if (session.status !== 'open') {
-      return res.status(400).json(errorResponse('INVALID_STATUS', 'Session is already closed'));
-    }
+      const updated = await trx('cash_sessions')
+        .where({ id, status: 'open' })
+        .update({
+          closing_balance: closingBalance,
+          expected_balance: cash.expectedBalance,
+          variance,
+          cash_sales: cash.cashSales,
+          cash_refunds: cash.cashRefunds,
+          transaction_count: cash.transactionCount,
+          refund_count: cash.refundCount,
+          status: 'closed',
+          closed_at: closedAt,
+          closing_notes: closing_notes || null,
+          updated_at: closedAt
+        });
+      if (updated === 0) {
+        throw new ApiError(400, 'INVALID_STATUS', 'This cash session is already closed');
+      }
 
-    // Calculate expected balance from sales
-    const salesResult = await db('sales')
-      .where('branch_id', session.branch_id)
-      .where('created_by', session.user_id)
-      .where('payment_method', 'Cash')
-      .where('sale_date', '>=', session.opened_at)
-      .where('status', 'completed')
-      .sum('total_amount as total')
-      .first();
+      const difference = variance === 0
+        ? 'no difference'
+        : `${variance < 0 ? 'short' : 'over'} by ${Math.abs(variance).toFixed(2)}`;
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: session.branch_id,
+        entityType: 'cash_session',
+        entityId: id,
+        action: 'close',
+        description: `Cash session ${session.session_number}${ownSession ? '' : ` of ${session.user_name || 'another user'}`} closed: ${closingBalance.toFixed(2)} counted, ${cash.expectedBalance.toFixed(2)} expected, ${difference}`,
+        oldValues: {
+          opening_balance: session.opening_balance,
+          status: 'open'
+        },
+        newValues: {
+          closing_balance: closingBalance,
+          expected_balance: cash.expectedBalance,
+          variance,
+          cash_sales: cash.cashSales,
+          cash_refunds: cash.cashRefunds,
+          transaction_count: cash.transactionCount,
+          refund_count: cash.refundCount,
+          status: 'closed',
+          closed_by: req.user.id
+        },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
 
-    const refundsResult = await db('returns as r')
-      .join('sales as s', 'r.sale_id', 's.id')
-      .where('r.branch_id', session.branch_id)
-      .where('r.processed_by', session.user_id)
-      .where('r.refund_method', 'cash')
-      .where('r.return_date', '>=', session.opened_at)
-      .sum('r.total_refund_amount as total')
-      .first();
-
-    const cashSales = parseFloat(salesResult?.total || 0);
-    const cashRefunds = parseFloat(refundsResult?.total || 0);
-    const expectedBalance = parseFloat(session.opening_balance) + cashSales - cashRefunds;
-    const variance = closing_balance - expectedBalance;
-
-    // Count transactions
-    const transactionCount = await db('sales')
-      .where('branch_id', session.branch_id)
-      .where('created_by', session.user_id)
-      .where('sale_date', '>=', session.opened_at)
-      .count('* as count')
-      .first();
-
-    const refundCount = await db('returns')
-      .where('branch_id', session.branch_id)
-      .where('processed_by', session.user_id)
-      .where('return_date', '>=', session.opened_at)
-      .count('* as count')
-      .first();
-
-    await db('cash_sessions').where('id', id).update({
-      closing_balance,
-      expected_balance: expectedBalance,
-      variance,
-      cash_sales: cashSales,
-      cash_refunds: cashRefunds,
-      transaction_count: transactionCount?.count || 0,
-      refund_count: refundCount?.count || 0,
-      status: 'closed',
-      closed_at: now(),
-      closing_notes: closing_notes || null,
-      updated_at: now()
+      return organizationSessions(trx, req)
+        .where('cs.id', id)
+        .select('cs.*', 'u.full_name as user_name')
+        .first();
     });
 
-    const updated = await db('cash_sessions').where('id', id).first();
-
-    // Create audit log for closing cash session
-    await createAuditLog(db, {
-      organizationId: req.organizationId,
-      userId: req.user.id,
-      branchId: session.branch_id,
-      entityType: 'cash_session',
-      entityId: id,
-      action: 'close',
-      description: `Cash session ${session.session_number} closed with balance ${closing_balance} (variance: ${variance.toFixed(2)})`,
-      oldValues: {
-        opening_balance: session.opening_balance,
-        status: 'open'
-      },
-      newValues: {
-        closing_balance,
-        expected_balance: expectedBalance,
-        variance,
-        cash_sales: cashSales,
-        transaction_count: transactionCount?.count || 0,
-        status: 'closed'
-      },
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
-    });
-
-    res.json(successResponse(updated));
+    res.json(successResponse(closed));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
