@@ -13,11 +13,15 @@ import {
   queryFile,
   editFile,
   migrationFiles,
+  migrationsFrom,
   MIGRATIONS_DIR,
 } from './backupFixtures.js';
 import { DOCUMENTS, YEAR, documentRow, insertIntoFile, ownerOf } from './documentFixtures.js';
 
 const MIGRATION = '023_add_document_counters.js';
+// buildPharmacyDatabase() stops before migration 023 when told to skip this
+// many (later migrations are skipped too)
+const BEFORE_MIGRATION = migrationsFrom(MIGRATION);
 const UNIQUE_INDEXES = Object.values(DOCUMENTS).map(({ table, scope, column }) => `${table}_${scope}_${column}_unique`);
 
 /**
@@ -124,8 +128,8 @@ describe('Document counters migration', () => {
     fs.mkdirSync(dataDir, { recursive: true });
     dbFile = path.join(dataDir, 'pharmacy.db');
 
-    // The PC's database before the update (one migration behind) with old data
-    await buildPharmacyDatabase(dbFile, { name: 'Before Update', skipLastMigrations: 1, password: TEST_PASSWORD });
+    // The PC's database before the update (before migration 023) with old data
+    await buildPharmacyDatabase(dbFile, { name: 'Before Update', skipLastMigrations: BEFORE_MIGRATION, password: TEST_PASSWORD });
     owner = ownerOf(dbFile);
     oldRows = oldDocuments(owner);
     for (const [table, rows] of Object.entries(oldRows)) insertIntoFile(dbFile, table, rows);
@@ -307,11 +311,11 @@ describe('Document counters migration', () => {
     it('updates it the same way, duplicates and all', async () => {
       await setBackupLicence(t.db, owner.organizationId, true);
       const file = path.join(root, 'older-backup.db');
-      await buildPharmacyDatabase(file, { name: 'Older Backup', skipLastMigrations: 1, password: TEST_PASSWORD, username: 'older' });
+      await buildPharmacyDatabase(file, { name: 'Older Backup', skipLastMigrations: BEFORE_MIGRATION, password: TEST_PASSWORD, username: 'older' });
       const backupOwner = ownerOf(file);
       const backupRows = oldDocuments(backupOwner);
       for (const [table, rows] of Object.entries(backupRows)) insertIntoFile(file, table, rows);
-      assert.equal(queryFile(file, 'SELECT count(*) AS n FROM knex_migrations')[0].n, migrationFiles().length - 1);
+      assert.equal(queryFile(file, 'SELECT count(*) AS n FROM knex_migrations')[0].n, migrationFiles().indexOf(MIGRATION));
 
       const token = await t.tokenFor({ id: owner.userId });
       const { status, body } = await t.request('POST', '/backups/restore', {
@@ -328,11 +332,10 @@ describe('Document counters migration', () => {
     });
   });
 
-  describe('a database from version 1.0.0 (four migrations behind)', () => {
+  describe('a database from version 1.0.0 (migrations up to 019)', () => {
     it('is brought up to date in one go', async () => {
       const file = path.join(root, 'version-1.0.0.db');
       const skipped = migrationFiles().length - migrationFiles().indexOf('019_add_user_is_deletable.js') - 1;
-      assert.equal(skipped, 4);
       await buildPharmacyDatabase(file, { name: 'Version 1.0.0', skipLastMigrations: skipped });
       const fileOwner = ownerOf(file);
       // 1.0.0 saved users without a branch, which migration 020 fixes
@@ -358,7 +361,7 @@ describe('Document counters migration', () => {
   describe('an index that can\'t be built', () => {
     it('is logged and skipped, so the app still starts; it is added once the data allows it', async () => {
       const file = path.join(root, 'future-dated.db');
-      await buildPharmacyDatabase(file, { name: 'Wrong Clock', skipLastMigrations: 1 });
+      await buildPharmacyDatabase(file, { name: 'Wrong Clock', skipLastMigrations: BEFORE_MIGRATION });
       const fileOwner = ownerOf(file);
       // Saved while the PC's clock was years ahead: "newer" than the update
       const future = '2099-01-01T00:00:00.000Z';
@@ -409,7 +412,10 @@ describe('Document counters migration', () => {
 
       const other = openKnex(file);
       try {
-        await other.migrate.down();
+        // Undo the migrations from 023 on, the latest first
+        while ((await other('knex_migrations').pluck('name')).includes(MIGRATION)) {
+          await other.migrate.down();
+        }
         assert.equal(await other.schema.hasTable('document_counters'), false);
         assert.equal(uniqueIndexesIn(file).length, 0);
         assert.ok(!(await other('knex_migrations').pluck('name')).includes(MIGRATION));
