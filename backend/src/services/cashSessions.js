@@ -99,7 +99,12 @@ export function cashPaidOnSale(sale) {
 
 /**
  * The cash a refund paid out: all of a cash refund, the cash share of the
- * sale for original_method, nothing for store credit
+ * sale for original_method, nothing for store credit.
+ *
+ * For original_method the cash share is worked out on the sale's refunds so
+ * far (refunded_before: the sale's earlier refunds, in any way and at any
+ * till), so the parts of a sale refunded in several goes add up to its cash:
+ * 1.00 cash of a 3.00 sale comes back as 0.33 + 0.33 + 0.34, not 0.99.
  */
 export function cashPaidOutOnRefund(refund) {
   const amount = toNumber(refund.total_refund_amount);
@@ -108,10 +113,23 @@ export function cashPaidOutOnRefund(refund) {
   if (method === 'original_method') {
     const saleTotal = toNumber(refund.total_amount);
     if (saleTotal <= 0) return 0;
-    const cashShare = Math.min(cashPaidOnSale(refund) / saleTotal, 1);
-    return amount * cashShare;
+    const cash = cashPaidOnSale(refund);
+    const before = Math.max(toNumber(refund.refunded_before), 0);
+    const cashShareOf = (refunded) => roundMoney(cash * Math.min(refunded / saleTotal, 1));
+    return roundMoney(cashShareOf(before + amount) - cashShareOf(before));
   }
   return 0;
+}
+
+// What the sale of a refund (on "returns as r") had refunded before it.
+// Refunds are put in order by date, then id, so every refund of a sale has
+// its own place even when two share a time.
+function refundedBeforeColumn(knex) {
+  return knex.raw(
+    `(SELECT COALESCE(SUM(r2.total_refund_amount), 0) FROM returns r2
+      WHERE r2.sale_id = r.sale_id
+        AND (r2.return_date < r.return_date OR (r2.return_date = r.return_date AND r2.id < r.id))) AS refunded_before`
+  );
 }
 
 // Linked to the session, or (saved before links existed) by the session's
@@ -147,7 +165,7 @@ export async function computeSessionCash(db, session) {
     userColumn: 'r.processed_by',
     dateColumn: 'r.return_date',
     branchColumn: 'r.branch_id',
-  }).select('r.id', 'r.total_refund_amount', 'r.refund_method', ...saleCashColumns(db));
+  }).select('r.id', 'r.total_refund_amount', 'r.refund_method', refundedBeforeColumn(db), ...saleCashColumns(db));
 
   let cashSales = 0;
   let transactionCount = 0;

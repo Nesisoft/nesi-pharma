@@ -363,6 +363,62 @@ describe('Cash-up', () => {
       assert.equal(closed.body.data.cash_refunds, 22.5);
     });
 
+    it('give back exactly the cash a split sale took when it is refunded the original way in parts', async () => {
+      const b = await newBranch();
+      const session = await b.open('pharmacist', 100);
+
+      // 3 x 1.00 paid 1.00 cash + 2.00 card, then each unit back the original
+      // way: a third of 1.00 each time, 0.33 + 0.33 + 0.34
+      const sale = await b.sell('pharmacist', {
+        qty: 3,
+        price: 1,
+        payments: [{ method: 'Cash', amount: 1 }, { method: 'Card', amount: 2 }],
+      });
+      await b.refund('pharmacist', sale, 1, 'original_method');
+      assert.equal((await b.expected('pharmacist', session)).cashRefunds, 0.33);
+      await b.refund('pharmacist', sale, 1, 'original_method');
+      await b.refund('pharmacist', sale, 1, 'original_method');
+      assert.equal((await t.db('sales').where('id', sale.id).first()).status, 'refunded');
+
+      const preview = await b.expected('pharmacist', session);
+      assert.deepEqual(pick(preview, FIGURES), {
+        openingBalance: 100,
+        cashSales: 1,
+        cashRefunds: 1,
+        expectedBalance: 100,
+        transactionCount: 1,
+        refundCount: 3,
+      });
+      const closed = await b.close('pharmacist', session, 100);
+      assert.equal(closed.status, 200);
+      assert.equal(closed.body.data.variance, 0);
+    });
+
+    it('count the cash share of every part, also when parts were refunded in another way or at another till', async () => {
+      const b = await newBranch();
+      // 4 x 2.50 paid 6.00 cash + 4.00 card, sold before any till was open
+      const sale = await b.sell('pharmacist', {
+        qty: 4,
+        price: 2.5,
+        payments: [{ method: 'Cash', amount: 6 }, { method: 'Card', amount: 4 }],
+      });
+      // One unit as store credit before the till opened (no cash, no till)
+      await b.refund('pharmacist', sale, 1, 'store_credit');
+
+      const session = await b.open('cashier', 50);
+      // Three more back the original way: 60% of 2.50 each, 1.50 + 1.50 + 1.50
+      await b.refund('pharmacist', sale, 1, 'original_method');
+      await b.refund('pharmacist', sale, 2, 'original_method');
+
+      const preview = await b.expected('cashier', session);
+      assert.deepEqual(pick(preview, ['cashSales', 'cashRefunds', 'expectedBalance', 'refundCount']), {
+        cashSales: 0,
+        cashRefunds: 4.5,
+        expectedBalance: 45.5,
+        refundCount: 2,
+      });
+    });
+
     it('must be cash, original_method or store_credit', async () => {
       const b = await newBranch();
       const sale = await b.sell('pharmacist', { qty: 3 });
