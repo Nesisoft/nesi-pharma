@@ -10,7 +10,7 @@ import {
 	errorResponse,
 	parsePagination,
 	paginatedResponse,
-	generateReferenceNumber,
+	nextDocumentNumber,
 	createAuditLog,
 	today,
 	roundMoney,
@@ -84,24 +84,6 @@ router.get("/", requirePermission("sales.view", "sales.view_all"), async (req, r
 		}));
 
 		res.json(paginatedResponse(enrichedSales, total.count, page, limit));
-	} catch (error) {
-		next(error);
-	}
-});
-
-// GET /api/v1/sales/next-number - Get next sale number
-router.get("/next-number", async (req, res, next) => {
-	try {
-		const targetBranch = req.query.branch_id || req.branchId;
-		const saleNumber = await generateReferenceNumber(
-			db,
-			"sales",
-			"sale_number",
-			"SL",
-			targetBranch,
-			"branch_id"
-		);
-		res.json(successResponse({ sale_number: saleNumber }));
 	} catch (error) {
 		next(error);
 	}
@@ -567,14 +549,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				changeAmount = roundMoney(cashHandedOver - total);
 			}
 
-			const saleNumber = await generateReferenceNumber(
-				trx,
-				"sales",
-				"sale_number",
-				"SL",
-				targetBranch,
-				"branch_id"
-			);
+			const saleNumber = await nextDocumentNumber(trx, "sale", targetBranch);
 
 			const sale = {
 				id: generateId(),

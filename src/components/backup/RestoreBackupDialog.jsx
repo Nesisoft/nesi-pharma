@@ -308,6 +308,10 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
                       </p>
                     )}
                     {preview.current?.openCashSessions > 0 && <p>Open cash sessions will be removed.</p>}
+                    <p>
+                      Receipt numbers and other document numbers given out after this backup was made will be given out again, so the
+                      same number can end up on two printed receipts or orders.
+                    </p>
                     <p>A safety copy of the current data is kept first, so this can be undone. Everyone will need to sign in again.</p>
                   </div>
                 </div>

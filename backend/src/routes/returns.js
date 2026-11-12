@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -134,7 +134,7 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         totalRefund = roundMoney(parseFloat(sale.total_amount) - previousRefunds);
       }
 
-      const returnNumber = await generateReferenceNumber(trx, 'returns', 'return_number', 'RET', sale.branch_id, 'branch_id');
+      const returnNumber = await nextDocumentNumber(trx, 'return', sale.branch_id);
 
       const returnRecord = {
         id: generateId(),

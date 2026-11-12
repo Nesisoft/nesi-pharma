@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createLogger } from '../utils/logger.js';
+import { documentNumberIndexNotice, ensureDocumentNumberIndexes } from '../utils/helpers.js';
 
 const log = createLogger('database');
 
@@ -98,6 +99,12 @@ export async function initializeDatabase() {
       await backups.clearPreUpdateMarker();
     }
     log.info('Migrations completed successfully');
+    // An index migration 023 couldn't create (it logged why): try again, and
+    // say so in Settings > Backup & Restore while one is still missing
+    const { missing } = await ensureDocumentNumberIndexes(db);
+    if (backups && missing) {
+      await backups.setStartupNotice('DOCUMENT_NUMBER_CHECK_OFF', documentNumberIndexNotice(missing));
+    }
   } catch (error) {
     log.error({ err: error }, 'Migration failed');
     // knex refuses to run when the database lists migrations this version

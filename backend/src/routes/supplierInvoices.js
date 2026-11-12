@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, generateReferenceNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 
 const router = express.Router();
 
@@ -111,16 +111,6 @@ router.get('/statistics', requirePermission('supplier_invoices.view'), async (re
   }
 });
 
-// GET /api/v1/supplier-invoices/next-number - Get next invoice number
-router.get('/next-number', requirePermission('supplier_invoices.manage'), async (req, res, next) => {
-  try {
-    const invoiceNumber = await generateReferenceNumber(db, 'supplier_invoices', 'invoice_number', 'SI', req.organizationId);
-    res.json(successResponse({ invoice_number: invoiceNumber }));
-  } catch (error) {
-    next(error);
-  }
-});
-
 // GET /api/v1/supplier-invoices/:id
 router.get('/:id', requirePermission('supplier_invoices.view'), async (req, res, next) => {
   try {
@@ -193,7 +183,7 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
         throw new ApiError(400, 'VALIDATION_ERROR', 'Supplier not found');
       }
 
-      const invoiceNumber = await generateReferenceNumber(trx, 'supplier_invoices', 'invoice_number', 'SI', req.organizationId);
+      const invoiceNumber = await nextDocumentNumber(trx, 'supplier_invoice', req.organizationId);
 
       const invoice = {
         id: generateId(),

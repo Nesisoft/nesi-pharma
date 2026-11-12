@@ -48,19 +48,6 @@ export const PO_ITEM_STATUS = {
 };
 
 /**
- * Generate PO number
- */
-export const generatePONumber = async (organizationId) => {
-	try {
-		const response = await api.get("/purchase-orders/next-number");
-		return response.data?.po_number || `PO-${Date.now()}`;
-	} catch (error) {
-		log.error("Error generating PO number:", error);
-		return `PO-${Date.now()}`;
-	}
-};
-
-/**
  * Create a new Purchase Order
  */
 export const createPurchaseOrder = async (poData, items, userId, branchId) => {
@@ -316,7 +303,6 @@ export default {
 	PO_STATUS_LABELS,
 	PO_STATUS_COLORS,
 	PO_ITEM_STATUS,
-	generatePONumber,
 	createPurchaseOrder,
 	getPurchaseOrders,
 	getPurchaseOrder,
