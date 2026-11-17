@@ -12,9 +12,11 @@ import {
   getPlanComparisonSync,
   getCachedPlan,
   getFreePlan,
+  currentFreePlan,
   planDisplayName,
 } from '../plans';
 import { APP_FEATURE_KEYS } from '@/config/features';
+import { BUILTIN_RECORDED_AT, builtinPlan } from '@/config/builtinPlans';
 
 // What GET /api/public/license/plans answers (admin platform)
 const serverResponse = {
@@ -115,14 +117,66 @@ describe('Plans service', () => {
   });
 
   describe('builtinComparison', () => {
-    it('is the four built-in plans with their rows', () => {
+    it('is the plans recorded from the licence server, with the date they were recorded', () => {
       const builtin = builtinComparison();
 
       expect(builtin.source).toBe('builtin');
+      expect(builtin.fetchedAt).toBe(BUILTIN_RECORDED_AT);
       expect(builtin.plans.map((p) => p.id)).toEqual(['basic', 'standard', 'professional', 'enterprise']);
-      expect(builtin.plans[0].limits).toEqual({ users: 1, branches: 1, products: 50 });
-      const core = builtin.groups.find((g) => g.id === 'core');
-      expect(core.features[0].byPlan).toEqual({ basic: true, standard: true, professional: true, enterprise: true });
+      // The free plan has 500 products and the alerts (the old built-in rows said 50, and no alerts)
+      expect(builtin.plans[0].limits).toEqual({ users: 1, branches: 1, products: 500 });
+      const byKey = Object.fromEntries(builtin.groups.flatMap((g) => g.features).map((f) => [f.key, f.byPlan]));
+      expect(byKey.expiryAlerts.basic).toBe(true);
+      expect(byKey.lowStockAlerts.basic).toBe(true);
+      // Standard has no sales analytics in the recorded plans
+      expect(byKey.salesAnalytics).toEqual({ basic: false, standard: false, professional: true, enterprise: true });
+    });
+  });
+
+  describe('normalizePlans prices', () => {
+    it('keeps each plan\'s price, currency and the admin platform\'s order', () => {
+      const { plans } = normalizePlans({
+        plans: [
+          { code: 'BASIC', price: '0', currency: 'GHS' },
+          { code: 'STANDARD', price: '500.50', currency: 'GHS' },
+          { code: 'CUSTOM', price: 'call us' },
+          { code: 'OTHER' },
+        ],
+      });
+
+      expect(plans.map((p) => [p.code, p.price, p.currency, p.order])).toEqual([
+        ['BASIC', 0, 'GHS', 0],
+        ['STANDARD', 500.5, 'GHS', 1],
+        ['CUSTOM', null, '', 2],
+        ['OTHER', null, '', 3],
+      ]);
+    });
+  });
+
+  describe('currentFreePlan', () => {
+    it('is the built-in BASIC plan before the PC first reaches the server', () => {
+      useWorkingLocalStorage();
+
+      const free = currentFreePlan();
+
+      expect(free).toMatchObject({ code: 'BASIC', name: 'Basic', limits: { users: 1, branches: 1, products: 500 } });
+      expect(free.features).toEqual(builtinPlan('BASIC').features);
+    });
+
+    it('is the licence server\'s last answer once there is one, however old (never the built-in plan over it)', async () => {
+      const store = useWorkingLocalStorage();
+      getLicensePlans.mockResolvedValue(serverResponse);
+      await getPlanComparison();
+      // An old answer
+      const cached = JSON.parse(store.pms_plan_comparison);
+      store.pms_plan_comparison = JSON.stringify({ ...cached, fetchedAt: '2020-01-01T00:00:00.000Z' });
+
+      const free = currentFreePlan();
+
+      expect(free).toMatchObject({ code: 'BASIC', name: 'Starter' });
+      // The server's BASIC (Starter) has no expiry alerts; the built-in one has
+      expect(free.features.expiryAlerts).toBe(false);
+      expect(getPlanComparisonSync().source).toBe('cache');
     });
   });
 

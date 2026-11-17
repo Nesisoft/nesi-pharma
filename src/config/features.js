@@ -10,6 +10,7 @@ import {
 	isCompletePlan,
 	planLimits,
 } from "../../backend/src/constants/features.js";
+import { currentFreePlan } from "@/services/plans";
 
 export { APP_FEATURE_KEYS, toAppFeatures, mergePlanFeatures, sameAppFeatures, isCompletePlan, planLimits };
 
@@ -65,122 +66,46 @@ export const FEATURE_LABELS = {
 export const featureLabel = (key) =>
 	FEATURE_LABELS[key] || String(key).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toUpperCase());
 
-// Feature configurations per tier
-export const TIER_FEATURES = {
-	basic: {
-		[FEATURES.MODULES.CUSTOMERS]: false,
-		[FEATURES.MODULES.PRESCRIPTIONS]: false,
-		[FEATURES.MODULES.SUPPLIERS]: false,
-		[FEATURES.MODULES.BARCODE_SCANNING]: false,
-		[FEATURES.MODULES.MULTI_USER]: false,
-		[FEATURES.MODULES.ADVANCED_REPORTS]: false,
-		[FEATURES.MODULES.STOCK_ADJUSTMENTS]: true,
-		[FEATURES.MODULES.AUDIT_LOG]: false,
-		[FEATURES.MODULES.NOTIFICATIONS]: false,
-		[FEATURES.MODULES.CART_HOLDING]: false,
-		[FEATURES.MODULES.CASH_RECONCILIATION]: false,
-		[FEATURES.MODULES.EXPIRY_ALERTS]: false,
-		[FEATURES.MODULES.LOW_STOCK_ALERTS]: false,
-		[FEATURES.MODULES.PURCHASE_ORDERS]: false,
-		[FEATURES.MODULES.GOODS_RECEIVING]: false,
-		[FEATURES.MODULES.SUPPLIER_INVOICING]: false,
-		// Tier-restricted features - disabled for basic
-		[FEATURES.MODULES.DASHBOARD_ANALYTICS]: false,
-		[FEATURES.MODULES.SALES_REFUND]: false,
-		[FEATURES.MODULES.FEFO_RECOMMENDATIONS]: false,
-		[FEATURES.MODULES.INVENTORY_REPORTS]: false,
-		[FEATURES.MODULES.PERIOD_COMPARISON]: false,
-		[FEATURES.MODULES.SALES_ANALYTICS]: false,
-		[FEATURES.MODULES.BACKUP_RESTORE]: false,
-	},
-
-	standard: {
-		[FEATURES.MODULES.CUSTOMERS]: true,
-		[FEATURES.MODULES.PRESCRIPTIONS]: true,
-		[FEATURES.MODULES.SUPPLIERS]: true,
-		[FEATURES.MODULES.BARCODE_SCANNING]: true,
-		[FEATURES.MODULES.MULTI_USER]: true, // Max 3 users
-		[FEATURES.MODULES.ADVANCED_REPORTS]: false,
-		[FEATURES.MODULES.STOCK_ADJUSTMENTS]: true,
-		[FEATURES.MODULES.AUDIT_LOG]: false,
-		[FEATURES.MODULES.NOTIFICATIONS]: true,
-		[FEATURES.MODULES.CART_HOLDING]: true,
-		[FEATURES.MODULES.CASH_RECONCILIATION]: true,
-		[FEATURES.MODULES.EXPIRY_ALERTS]: true,
-		[FEATURES.MODULES.LOW_STOCK_ALERTS]: true,
-		[FEATURES.MODULES.PURCHASE_ORDERS]: true,
-		[FEATURES.MODULES.GOODS_RECEIVING]: true,
-		[FEATURES.MODULES.SUPPLIER_INVOICING]: true,
-		// Tier-restricted features - enabled for standard+
-		[FEATURES.MODULES.DASHBOARD_ANALYTICS]: true,
-		[FEATURES.MODULES.SALES_REFUND]: true,
-		[FEATURES.MODULES.FEFO_RECOMMENDATIONS]: true,
-		[FEATURES.MODULES.INVENTORY_REPORTS]: true,
-		[FEATURES.MODULES.PERIOD_COMPARISON]: true,
-		[FEATURES.MODULES.SALES_ANALYTICS]: true,
-		[FEATURES.MODULES.BACKUP_RESTORE]: true,
-	},
-
-	professional: {
-		[FEATURES.MODULES.CUSTOMERS]: true,
-		[FEATURES.MODULES.PRESCRIPTIONS]: true,
-		[FEATURES.MODULES.SUPPLIERS]: true,
-		[FEATURES.MODULES.BARCODE_SCANNING]: true,
-		[FEATURES.MODULES.MULTI_USER]: true, // Max 10 users
-		[FEATURES.MODULES.ADVANCED_REPORTS]: true,
-		[FEATURES.MODULES.STOCK_ADJUSTMENTS]: true,
-		[FEATURES.MODULES.AUDIT_LOG]: true,
-		[FEATURES.MODULES.NOTIFICATIONS]: true,
-		[FEATURES.MODULES.CART_HOLDING]: true,
-		[FEATURES.MODULES.CASH_RECONCILIATION]: true,
-		[FEATURES.MODULES.EXPIRY_ALERTS]: true,
-		[FEATURES.MODULES.LOW_STOCK_ALERTS]: true,
-		[FEATURES.MODULES.PURCHASE_ORDERS]: true,
-		[FEATURES.MODULES.GOODS_RECEIVING]: true,
-		[FEATURES.MODULES.SUPPLIER_INVOICING]: true,
-		// Tier-restricted features - enabled for professional+
-		[FEATURES.MODULES.DASHBOARD_ANALYTICS]: true,
-		[FEATURES.MODULES.SALES_REFUND]: true,
-		[FEATURES.MODULES.FEFO_RECOMMENDATIONS]: true,
-		[FEATURES.MODULES.INVENTORY_REPORTS]: true,
-		[FEATURES.MODULES.PERIOD_COMPARISON]: true,
-		[FEATURES.MODULES.SALES_ANALYTICS]: true,
-		[FEATURES.MODULES.BACKUP_RESTORE]: true,
-	},
-
-	enterprise: {
-		[FEATURES.MODULES.CUSTOMERS]: true,
-		[FEATURES.MODULES.PRESCRIPTIONS]: true,
-		[FEATURES.MODULES.SUPPLIERS]: true,
-		[FEATURES.MODULES.BARCODE_SCANNING]: true,
-		[FEATURES.MODULES.MULTI_USER]: true, // Unlimited
-		[FEATURES.MODULES.ADVANCED_REPORTS]: true,
-		[FEATURES.MODULES.STOCK_ADJUSTMENTS]: true,
-		[FEATURES.MODULES.AUDIT_LOG]: true,
-		[FEATURES.MODULES.NOTIFICATIONS]: true,
-		[FEATURES.MODULES.CART_HOLDING]: true,
-		[FEATURES.MODULES.CASH_RECONCILIATION]: true,
-		[FEATURES.MODULES.EXPIRY_ALERTS]: true,
-		[FEATURES.MODULES.LOW_STOCK_ALERTS]: true,
-		[FEATURES.MODULES.PURCHASE_ORDERS]: true,
-		[FEATURES.MODULES.GOODS_RECEIVING]: true,
-		[FEATURES.MODULES.SUPPLIER_INVOICING]: true,
-		// Tier-restricted features - enabled for enterprise
-		[FEATURES.MODULES.DASHBOARD_ANALYTICS]: true,
-		[FEATURES.MODULES.SALES_REFUND]: true,
-		[FEATURES.MODULES.FEFO_RECOMMENDATIONS]: true,
-		[FEATURES.MODULES.INVENTORY_REPORTS]: true,
-		[FEATURES.MODULES.PERIOD_COMPARISON]: true,
-		[FEATURES.MODULES.SALES_ANALYTICS]: true,
-		[FEATURES.MODULES.BACKUP_RESTORE]: true,
-	},
-};
+// The built-in Basic plan of 1.2.0 and earlier, frozen. Only used as the
+// plan "applied before" the first time a PC applies the free plan
+// (applyFreePlanIfUnlicensed in src/services/license.js): features the
+// pharmacy switched off itself stay off, and features that plan didn't have
+// (such as expiry and low-stock alerts) are switched on. Never update it
+// from the plans snapshot (src/config/plansSnapshot.json): those features
+// would then stay off on PCs that saved them off under the old plan.
+export const LEGACY_BUILTIN_FREE_FEATURES = Object.freeze({
+	customers: false,
+	prescriptions: false,
+	suppliers: false,
+	barcodeScanning: false,
+	multiUser: false,
+	advancedReporting: false,
+	stockAdjustments: true,
+	auditLog: false,
+	notifications: false,
+	cartHolding: false,
+	cashReconciliation: false,
+	expiryAlerts: false,
+	lowStockAlerts: false,
+	purchaseOrders: false,
+	goodsReceiving: false,
+	supplierInvoicing: false,
+	dashboardAnalytics: false,
+	salesRefund: false,
+	fefoRecommendations: false,
+	inventoryReports: false,
+	periodComparison: false,
+	salesAnalytics: false,
+	backupRestore: false,
+});
 
 /**
  * The pharmacy's feature switches (system_settings.feature_config), kept for
  * this session until they change (refreshFeatureConfig). Every signed-in
  * role may read them (GET /licenses/features), so the till gets the real
- * flags too. Falls back to the built-in Basic plan, without keeping it.
+ * flags too. While none are saved (a new PC) or they can't be read, falls
+ * back to the free plan's features (the licence server's last answer, else
+ * the built-in BASIC plan), without keeping them.
  */
 export async function getFeatureConfig() {
 	// Return cached features if available
@@ -199,8 +124,8 @@ export async function getFeatureConfig() {
 		console.warn("Could not fetch feature config from API:", error.message);
 	}
 
-	// Default to basic tier
-	return TIER_FEATURES.basic;
+	// None saved yet (a new PC) or unreadable: the free plan's
+	return currentFreePlan().features;
 }
 
 /**
@@ -217,8 +142,8 @@ export function notifyFeaturesChanged(features) {
  * the free plan, an activation), and tell the feature hooks. If they can't
  * be read (the backend is busy, e.g. during a restore), this session keeps
  * the features it has and the hooks are not told: never fall back to the
- * built-in Basic plan here, it would take paid features off the sidebar and
- * the till. The 10-minute watch (reloadFeatureConfigIfChanged) picks the
+ * free plan here, it would take paid features off the sidebar and the till
+ * (only a session that never read them gets the free plan's). The 10-minute watch (reloadFeatureConfigIfChanged) picks the
  * change up later. Resolves to the features this session uses.
  */
 export async function refreshFeatureConfig() {
@@ -234,7 +159,7 @@ export async function refreshFeatureConfig() {
 	} catch (error) {
 		console.warn("Could not read the features again:", error.message);
 	}
-	return featureCache ?? TIER_FEATURES.basic;
+	return featureCache ?? currentFreePlan().features;
 }
 
 /**

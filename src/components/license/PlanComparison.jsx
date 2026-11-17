@@ -26,7 +26,9 @@ function sourceNotice(comparison, refreshing) {
     return `The licence server couldn't be reached, so these are the plans as of ${when}.`;
   }
   if (comparison.source === 'builtin') {
-    return 'The licence server couldn\'t be reached, so these are the standard plans built into the app. The plans on offer may differ.';
+    const recorded = comparison.fetchedAt ? new Date(comparison.fetchedAt) : null;
+    const when = recorded && !Number.isNaN(recorded.getTime()) ? ` as of ${recorded.toLocaleDateString()}` : '';
+    return `The licence server couldn't be reached, so these are the plans built into the app${when}. The plans on offer may have changed since.`;
   }
   return null;
 }

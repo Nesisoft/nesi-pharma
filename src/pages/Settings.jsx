@@ -14,7 +14,7 @@ import {
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
-import { FEATURES, TIER_FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
+import { FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
 import BackupSettings from '@/components/backup/BackupSettings';
 import PlanComparison from '@/components/license/PlanComparison';
 import { usePlanComparison } from '@/hooks/usePlanComparison';

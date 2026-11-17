@@ -13,13 +13,11 @@
  * PC without a licence uses: getFreePlan().
  */
 import { getLicensePlans } from "./licenseApi";
-import { APP_FEATURE_KEYS, toAppFeatures } from "@/config/features";
-import {
-	BUILTIN_FEATURE_GROUPS,
-	TIER_DESCRIPTIONS,
-	TIER_DISPLAY_NAMES,
-	TIER_LIMITS,
-} from "@/config/builtinPlans";
+// Straight from the shared catalogue, not "@/config/features": that file
+// uses this one for the free plan, so this one must not import it back
+import { APP_FEATURE_KEYS, toAppFeatures } from "../../backend/src/constants/features.js";
+import { BUILTIN_PLANS_RESPONSE, BUILTIN_RECORDED_AT, builtinPlan } from "@/config/builtinPlans";
+import { FREE_PLAN_CODE } from "@/config/planSnapshotTools";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("plans");
@@ -27,7 +25,7 @@ const log = createLogger("plans");
 const CACHE_KEY = "pms_plan_comparison";
 
 // The admin platform's plan that a PC without a licence uses
-export const FREE_PLAN_CODE = "BASIC";
+export { FREE_PLAN_CODE };
 
 // Admin platform feature categories, in display order
 const CATEGORIES = [
@@ -51,6 +49,13 @@ function toLimit(value) {
 	return value !== null && value !== undefined && Number.isFinite(number) ? number : null;
 }
 
+// The server sends prices as text ("500"); null when there is none
+function toPrice(value) {
+	if (value === null || value === undefined || value === "") return null;
+	const number = Number(value);
+	return Number.isFinite(number) ? number : null;
+}
+
 /**
  * Turn the server's { plans, features } into what the page shows (pure).
  * Only features this app implements are listed: the admin platform's
@@ -62,11 +67,15 @@ export function normalizePlans(response) {
 	const catalogue = Array.isArray(response?.features) ? response.features : [];
 	const plans = serverPlans
 		.filter((plan) => plan && typeof plan.code === "string" && plan.code)
-		.map((plan) => ({
+		.map((plan, index) => ({
 			id: plan.code.toLowerCase(),
 			code: plan.code,
 			name: plan.name || titleCase(plan.code.toLowerCase()),
 			description: plan.description || "",
+			price: toPrice(plan.price),
+			currency: typeof plan.currency === "string" ? plan.currency : "",
+			// The admin platform's display order
+			order: index,
 			limits: {
 				users: toLimit(plan.limits?.maxUsers),
 				branches: toLimit(plan.limits?.maxBranches),
@@ -104,28 +113,12 @@ export function normalizePlans(response) {
 }
 
 /**
- * The built-in table, for a PC that has never reached the licence server
+ * The built-in plans, for a PC that has never reached the licence server: the
+ * licence server's answer recorded in src/config/plansSnapshot.json, shown
+ * the same way. fetchedAt is when it was recorded.
  */
 export function builtinComparison() {
-	const plans = Object.keys(TIER_DISPLAY_NAMES).map((id) => ({
-		id,
-		code: id.toUpperCase(),
-		name: TIER_DISPLAY_NAMES[id],
-		description: TIER_DESCRIPTIONS[id],
-		limits: { ...TIER_LIMITS[id] },
-	}));
-	const groups = BUILTIN_FEATURE_GROUPS.map((group) => ({
-		id: group.id,
-		name: group.name,
-		description: group.description,
-		features: group.features.map((feature) => ({
-			name: feature.name,
-			description: feature.description,
-			note: feature.note,
-			byPlan: Object.fromEntries(plans.map((plan) => [plan.id, feature[plan.id] === true])),
-		})),
-	}));
-	return { plans, groups, source: "builtin", fetchedAt: null };
+	return { ...normalizePlans(BUILTIN_PLANS_RESPONSE), source: "builtin", fetchedAt: BUILTIN_RECORDED_AT };
 }
 
 function readCache() {
@@ -147,7 +140,8 @@ function writeCache(response) {
 
 /**
  * What to show straight away, without waiting for the server: the last
- * answer from the server, else the built-in table
+ * answer from the server, else the built-in plans. The PC's own answer always
+ * wins, however old: the free plan (getFreePlan) comes from it too.
  */
 export function getPlanComparisonSync() {
 	const cached = readCache();
@@ -199,27 +193,38 @@ export function getCachedPlan(code) {
 export function planDisplayName(code) {
 	if (!code) return "";
 	const id = String(code).toLowerCase();
-	return getCachedPlan(id)?.name || TIER_DISPLAY_NAMES[id] || titleCase(id);
+	return getCachedPlan(id)?.name || builtinPlan(id)?.name || titleCase(id);
 }
 
 /**
  * The free plan, which a PC without a licence uses: the admin platform's
  * BASIC plan as of the licence server's last answer, with this app's
  * features. null if this PC never reached the server (or BASIC isn't on
- * offer), in which case the built-in Basic plan applies.
+ * offer), in which case the built-in one applies (currentFreePlan).
  */
 export function getFreePlan() {
 	const plan = getCachedPlan(FREE_PLAN_CODE);
 	if (!plan) return null;
+	const builtinLimits = builtinPlan(FREE_PLAN_CODE)?.limits || {};
 	return {
 		id: plan.id,
 		code: plan.code,
 		name: plan.name,
 		features: toAppFeatures(plan.features),
 		limits: {
-			users: plan.limits.users ?? TIER_LIMITS.basic.users,
-			branches: plan.limits.branches ?? TIER_LIMITS.basic.branches,
-			products: plan.limits.products ?? TIER_LIMITS.basic.products,
+			users: plan.limits.users ?? builtinLimits.users ?? null,
+			branches: plan.limits.branches ?? builtinLimits.branches ?? null,
+			products: plan.limits.products ?? builtinLimits.products ?? null,
 		},
 	};
+}
+
+/**
+ * The free plan to show, and the features of a pharmacy that has none saved
+ * yet: the licence server's last answer (getFreePlan), else the built-in
+ * BASIC plan. Never apply it to the pharmacy: applying the free plan needs a
+ * real answer from the server (applyFreePlanIfUnlicensed in license.js).
+ */
+export function currentFreePlan() {
+	return getFreePlan() || builtinPlan(FREE_PLAN_CODE);
 }
