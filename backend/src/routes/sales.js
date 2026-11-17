@@ -19,6 +19,8 @@ import {
 	handleRouteError,
 } from "../utils/helpers.js";
 import { findTillSession } from "../services/cashSessions.js";
+import { tillBranch } from "../services/branchWrites.js";
+import { cashSessionRequired } from "../services/runtimeSettings.js";
 
 const router = express.Router();
 
@@ -420,10 +422,13 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				.json(errorResponse("VALIDATION_ERROR", "total_amount must be a number"));
 		}
 
-		const targetBranch = branch_id || req.branchId;
+		// Always the seller's own branch: a different branch_id in the body is
+		// ignored (services/branchWrites.js)
+		const targetBranch = tillBranch(req, branch_id, "sale");
 
 		const result = await db.transaction(async (trx) => {
-			// The same checkout sent twice returns the first sale
+			// The same checkout sent twice returns the first sale (before the
+			// till check: a retry after the till was closed still gets its sale)
 			if (idempotencyKey) {
 				const existing = await trx("sales")
 					.where("idempotency_key", idempotencyKey)
@@ -441,6 +446,27 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 						existing.id
 					);
 					return { sale: { ...existing, payments: existingPayments }, replayed: true };
+				}
+			}
+
+			// "Require cash session" (with Cash Reconciliation in the plan): the
+			// seller must have their own till open in the branch
+			if (await cashSessionRequired(trx, req.organizationId)) {
+				const ownTill = await trx("cash_sessions")
+					.where({ branch_id: targetBranch, user_id: req.user.id, status: "open" })
+					.first("id");
+				if (!ownTill) {
+					// e.g. an admin moved the user to another branch while their till was open
+					const tillElsewhere = await trx("cash_sessions")
+						.where({ user_id: req.user.id, status: "open" })
+						.first("id");
+					throw new ApiError(
+						409,
+						"CASH_SESSION_REQUIRED",
+						tillElsewhere
+							? "Your open till is in another branch. Close it on the Cash Reconciliation page, then open a till here."
+							: "Open your till first: this pharmacy requires your own till to be open before you sell."
+					);
 				}
 			}
 
@@ -553,8 +579,9 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 			const saleNumber = await nextDocumentNumber(trx, "sale", targetBranch);
 
 			// The till the money goes into: the seller's open cash session, or
-			// the branch's latest open one. A sale is never refused for want of
-			// a session; without one it is in no cash-up.
+			// the branch's latest open one. Unless the pharmacy requires an open
+			// till (above), a sale is never refused for want of a session;
+			// without one it is in no cash-up.
 			const cashSessionId = await findTillSession(trx, targetBranch, req.user.id);
 
 			const sale = {

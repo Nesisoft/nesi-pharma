@@ -70,6 +70,8 @@ export async function startTestServer({
     settings: '../src/routes/settings.js',
     reports: '../src/routes/reports.js',
     alerts: '../src/routes/alerts.js',
+    'held-carts': '../src/routes/heldCarts.js',
+    users: '../src/routes/users.js',
   };
 
   const app = express();

@@ -4,6 +4,7 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { writeBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
@@ -176,6 +177,9 @@ router.post('/', requirePermission('prescriptions.create'), async (req, res, nex
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'At least one item is required'));
     }
 
+    // The user's own branch; another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
+
     // The prescription, its items and the audit entry are saved together,
     // with a number from the counter
     const prescription = await db.transaction(async (trx) => {
@@ -184,7 +188,7 @@ router.post('/', requirePermission('prescriptions.create'), async (req, res, nex
       const prescription = {
         id: generateId(),
         organization_id: req.organizationId,
-        branch_id: branch_id || req.branchId,
+        branch_id: targetBranch,
         prescription_number: prescriptionNumber,
         customer_id: customer_id || null,
         prescriber_name: prescriber_name || null,

@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { writeBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
@@ -219,6 +220,9 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
       totalCost += item.expected_quantity * item.unit_cost;
     });
 
+    // The user's own branch; another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
+
     // The order, its items and the audit entry are saved together, with a
     // number from the counter
     const order = await db.transaction(async (trx) => {
@@ -227,7 +231,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
       const order = {
         id: generateId(),
         organization_id: req.organizationId,
-        branch_id: branch_id || req.branchId,
+        branch_id: targetBranch,
         po_number: poNumber,
         supplier_id,
         status: 'draft',

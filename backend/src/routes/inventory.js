@@ -8,6 +8,9 @@ import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/s
 import { reportScope } from '../services/reportAccess.js';
 import { intParam } from '../services/reportPeriods.js';
 import { productStockLevels, byUrgency } from '../services/stockLevels.js';
+import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
+
+const BATCH_OF_ANOTHER_BRANCH = 'This stock batch belongs to another branch: change it there.';
 
 const router = express.Router();
 
@@ -143,7 +146,8 @@ router.post('/adjust', requirePermission('inventory.adjust_stock'), async (req, 
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Adjustment quantity must be a number other than zero'));
     }
 
-    const targetBranch = branch_id || req.branchId;
+    // The user's own branch; another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
 
     const updated = await db.transaction(async trx => {
       // Find existing inventory record
@@ -238,7 +242,8 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Quantity must be a number above zero'));
     }
 
-    const targetBranch = branch_id || req.branchId;
+    // The user's own branch; another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
 
     const { status, inventory } = await db.transaction(async trx => {
       // Verify product belongs to organization
@@ -383,6 +388,8 @@ router.patch('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) 
     if (!inventory) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
     }
+    // A batch of another branch: admins only
+    await assertBranchWritable(db, req, inventory.branch_id, BATCH_OF_ANOTHER_BRANCH);
 
     const oldPrice = inventory.selling_price;
     const updates = { updated_at: now() };
@@ -413,7 +420,7 @@ router.patch('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) 
     const updated = await db('inventory').where('id', id).first();
     res.json(successResponse(updated));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -435,6 +442,8 @@ router.post('/:id/dispose', requirePermission('inventory.adjust_stock'), async (
       if (!inventory) {
         throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
       }
+      // A batch of another branch: admins only
+      await assertBranchWritable(trx, req, inventory.branch_id, BATCH_OF_ANOTHER_BRANCH);
 
       const previousQuantity = inventory.quantity_in_stock;
 
@@ -514,6 +523,8 @@ router.post('/:id/return', requirePermission('inventory.adjust_stock'), async (r
       if (!inventory) {
         throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
       }
+      // A batch of another branch: admins only
+      await assertBranchWritable(trx, req, inventory.branch_id, BATCH_OF_ANOTHER_BRANCH);
 
       const returnQuantity = requestedQuantity ?? parseFloat(inventory.quantity_in_stock);
 

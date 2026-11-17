@@ -9,8 +9,12 @@
  *   session in the branch if they have one, otherwise the most recently
  *   opened session in the branch. So a refund paid out by a pharmacist at a
  *   cashier's till comes out of the cashier's drawer.
- * - A sale is never refused because no session is open; it just isn't in
- *   any session (cash-up says how many such cash sales there were today).
+ * - Without the "Require cash session" rule (services/runtimeSettings.js) a
+ *   sale or refund is never refused because no session is open; it just
+ *   isn't in any session (cash-up says how many such cash sales and cash
+ *   refunds there were today). With the rule, a sale needs the seller's own
+ *   open session and a refund that pays out cash needs an open session in
+ *   the branch.
  * - Sales and refunds saved before migration 025 have no link. For them the
  *   old rule still applies: same branch, made or processed by the session's
  *   user while the session was open.
@@ -258,6 +262,80 @@ export async function cashSalesOutsideSessions(db, { branchId, userId = null, fr
     }
   }
   return { count, cashTotal: roundMoney(cashTotal) };
+}
+
+/**
+ * Refunds in a branch between from and to (ISO times) that paid out cash
+ * while no session was open, so no cash-up takes them off a drawer: no link,
+ * and not found by the old rule either (the refunder's own session in the
+ * branch while it was open). Only userId's refunds when userId is given.
+ * Store credit, and original_method on a sale paid without cash, pay out
+ * no cash and are not counted.
+ */
+export async function refundsOutsideSessions(db, { branchId, userId = null, from, to }) {
+  let query = db('returns as r')
+    .leftJoin('sales as s', 'r.sale_id', 's.id')
+    .whereNull('r.cash_session_id')
+    .where('r.branch_id', branchId)
+    .where('r.return_date', '>=', from)
+    .where('r.return_date', '<', to)
+    .whereNotExists(function () {
+      this.select(db.raw('1'))
+        .from('cash_sessions as cs')
+        .whereRaw('cs.branch_id = r.branch_id')
+        .whereRaw('cs.user_id = r.processed_by')
+        .whereRaw('cs.opened_at <= r.return_date')
+        .where(function () {
+          this.whereNull('cs.closed_at').orWhereRaw('cs.closed_at >= r.return_date');
+        });
+    })
+    .select('r.id', 'r.total_refund_amount', 'r.refund_method', refundedBeforeColumn(db), ...saleCashColumns(db));
+  if (userId) query = query.where('r.processed_by', userId);
+
+  let count = 0;
+  let cashTotal = 0;
+  for (const refund of await query) {
+    const cash = roundMoney(cashPaidOutOnRefund(refund));
+    if (cash > 0) {
+      count += 1;
+      cashTotal += cash;
+    }
+  }
+  return { count, cashTotal: roundMoney(cashTotal) };
+}
+
+/**
+ * The cash part of a sale (for refunds): { totalAmount, cashPaid,
+ * refundedSoFar }, or null when there is no such sale. Call it with the
+ * transaction (trx) inside one.
+ */
+export async function saleCashForRefund(knex, saleId) {
+  const sale = await knex('sales as s')
+    .where('s.id', saleId)
+    .first('s.id', 's.refund_total', ...saleCashColumns(knex));
+  if (!sale) return null;
+  return {
+    sale,
+    totalAmount: roundMoney(toNumber(sale.total_amount)),
+    cashPaid: roundMoney(cashPaidOnSale(sale)),
+    refundedSoFar: roundMoney(toNumber(sale.refund_total)),
+  };
+}
+
+/**
+ * The cash a refund of `amount` by `method` would pay out on the sale whose
+ * saleCashForRefund() is `saleCash` (the same rule as cash-up)
+ */
+export function refundCashPaidOut(saleCash, { amount, method }) {
+  if (!saleCash) return 0;
+  return roundMoney(
+    cashPaidOutOnRefund({
+      ...saleCash.sale,
+      total_refund_amount: amount,
+      refund_method: method,
+      refunded_before: saleCash.refundedSoFar,
+    })
+  );
 }
 
 /**
