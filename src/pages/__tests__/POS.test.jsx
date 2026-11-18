@@ -35,6 +35,10 @@ vi.mock('@/services/heldCarts', () => ({
   cleanupExpiredCarts: vi.fn(),
 }));
 vi.mock('@/services/cashReconciliation', () => ({ getCurrentSession: vi.fn() }));
+vi.mock('@/services/runtimeSettings', () => ({
+  getRuntimeSettings: vi.fn(),
+  clearRuntimeSettingsCache: vi.fn(),
+}));
 vi.mock('@/services/sales', () => ({ createSale: vi.fn() }));
 vi.mock('@/services/receipt', () => ({
   generateReceiptData: vi.fn().mockResolvedValue(null),
@@ -46,13 +50,15 @@ vi.mock('@/components/features', async () => ({
   BatchSelectionModal: (await import('@/components/features/BatchSelectionModal')).BatchSelectionModal,
   Receipt: () => null,
   HeldCartsDrawer: () => null,
-  OpenCashSessionModal: () => null,
+  OpenCashSessionModal: ({ isOpen }) => (isOpen ? <div>Open your till dialog</div> : null),
 }));
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 
 import api from '@/api/client';
 import toast from 'react-hot-toast';
 import { createSale } from '@/services/sales';
+import { getCurrentSession } from '@/services/cashReconciliation';
+import { getRuntimeSettings } from '@/services/runtimeSettings';
 import { POS } from '../POS';
 
 const batch = (id, price, stock, expiry = '2027-12-31') => ({
@@ -106,13 +112,18 @@ const openPayment = (tendered) => {
 const soldItems = () =>
   createSale.mock.calls[0][0].items.map((item) => [item.inventory_id, item.quantity]);
 
+const productsOnly = () => {
+  api.get.mockImplementation((url) => {
+    if (url === '/sales/pos-products') return Promise.resolve({ success: true, data: PRODUCTS });
+    return Promise.resolve({ success: false, data: [] });
+  });
+};
+
 describe('POS selling loop', () => {
   beforeEach(() => {
     auth.permissions = ['pos.access', 'pos.process_sale', 'pos.apply_discount'];
-    api.get.mockImplementation((url) => {
-      if (url === '/sales/pos-products') return Promise.resolve({ success: true, data: PRODUCTS });
-      return Promise.resolve({ success: false, data: [] });
-    });
+    productsOnly();
+    getRuntimeSettings.mockResolvedValue({ requireCashSession: false, receipt: {} });
     createSale.mockResolvedValue({ id: 'sale-1' });
   });
 
@@ -238,5 +249,77 @@ describe('POS selling loop', () => {
         expect.anything()
       )
     );
+  });
+});
+
+describe('POS: "Require cash session"', () => {
+  beforeEach(() => {
+    // A cashier: no settings.view, so Settings' own endpoints answer 403
+    auth.permissions = ['pos.access', 'pos.process_sale'];
+    productsOnly();
+    getCurrentSession.mockReset();
+    getRuntimeSettings.mockReset();
+    toast.error.mockReset();
+    createSale.mockReset();
+  });
+
+  it('asks a cashier with no till open to open one when the pharmacy requires it', async () => {
+    getRuntimeSettings.mockResolvedValue({ requireCashSession: true, receipt: {} });
+    getCurrentSession.mockResolvedValue(null);
+    await renderPOS();
+
+    expect(await screen.findByText('Open your till dialog')).toBeInTheDocument();
+    expect(getCurrentSession).toHaveBeenCalledWith('b1', 'u1');
+    // Not the Settings endpoint a cashier can't read
+    expect(api.get).not.toHaveBeenCalledWith('/system-settings/require_cash_session');
+  });
+
+  it('lets a cashier whose till is open sell without asking', async () => {
+    getRuntimeSettings.mockResolvedValue({ requireCashSession: true, receipt: {} });
+    getCurrentSession.mockResolvedValue({ id: 'till-1', status: 'open' });
+    await renderPOS();
+
+    await waitFor(() => expect(getCurrentSession).toHaveBeenCalled());
+    expect(screen.queryByText('Open your till dialog')).not.toBeInTheDocument();
+  });
+
+  it("doesn't ask when the pharmacy doesn't require a till (setting off, or no Cash Reconciliation)", async () => {
+    getRuntimeSettings.mockResolvedValue({ requireCashSession: false, receipt: {} });
+    await renderPOS();
+
+    await waitFor(() => expect(getRuntimeSettings).toHaveBeenCalled());
+    expect(getCurrentSession).not.toHaveBeenCalled();
+    expect(screen.queryByText('Open your till dialog')).not.toBeInTheDocument();
+  });
+
+  it("keeps selling possible, with a warning, when the settings can't be read", async () => {
+    getRuntimeSettings.mockRejectedValue(Object.assign(new Error('Network error'), { code: 'NETWORK_ERROR' }));
+    await renderPOS();
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Could not check whether your till must be open'), expect.anything())
+    );
+    expect(screen.queryByText('Open your till dialog')).not.toBeInTheDocument();
+  });
+
+  it('asks for the till when the server refuses a sale for want of one', async () => {
+    getRuntimeSettings.mockResolvedValue({ requireCashSession: false, receipt: {} });
+    getCurrentSession.mockResolvedValue(null);
+    createSale.mockRejectedValue(
+      Object.assign(new Error('Open your till first: this pharmacy requires your own till to be open before you sell.'), {
+        code: 'CASH_SESSION_REQUIRED',
+        status: 409,
+      })
+    );
+    await renderPOS();
+
+    scan('60022');
+    openPayment('2');
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    expect(await screen.findByText('Open your till dialog')).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Open your till first'), expect.anything());
+    // The cart is kept for when the till is open (the product list and the cart line)
+    expect(screen.getAllByText('Amoxicillin').length).toBeGreaterThan(1);
   });
 });

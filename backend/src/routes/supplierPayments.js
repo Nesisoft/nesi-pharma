@@ -3,35 +3,48 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/supplier-payments
+const PAYMENT_SORTS = {
+  payment_date: { columns: ['sp.payment_date', 'sp.id'], order: 'desc' },
+  amount: { columns: ['sp.amount', 'sp.id'], order: 'desc' },
+};
+
+// GET /api/v1/supplier-payments - payments to suppliers of the organization
+// (accounts payable are kept per organization), newest first. ?search=
+// (payment reference, the supplier's reference, invoice number, supplier
+// name), ?supplier_id=, ?invoice_id=, ?payment_method=, ?period= or
+// ?date_from=&date_to= (payment date)
 router.get('/', requirePermission('supplier_payments.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { supplier_id, invoice_id, payment_method } = req.query;
+    const list = parseListQuery(req.query, { sorts: PAYMENT_SORTS, defaultSort: 'payment_date' });
 
-    let query = db('supplier_payments as sp')
+    const query = db('supplier_payments as sp')
       .join('suppliers as s', 'sp.supplier_id', 's.id')
       .join('supplier_invoices as si', 'sp.invoice_id', 'si.id')
-      .where('sp.organization_id', req.organizationId)
-      .select('sp.*', 's.name as supplier_name', 'si.invoice_number');
+      .where('sp.organization_id', req.organizationId);
+    for (const filter of ['supplier_id', 'invoice_id', 'payment_method']) {
+      const value = queryText(req.query[filter]);
+      if (value) query.where(`sp.${filter}`, value);
+    }
+    whereInWindow(query, 'sp.payment_date', parseDateWindow(req.query), { dateOnly: true });
+    whereSearch(query, ['sp.payment_reference', 'sp.reference_number', 'si.invoice_number', 's.name'], list.search);
 
-    if (supplier_id) query = query.where('sp.supplier_id', supplier_id);
-    if (invoice_id) query = query.where('sp.invoice_id', invoice_id);
-    if (payment_method) query = query.where('sp.payment_method', payment_method);
+    const { count } = await query.clone().count('* as count').first();
+    const payments = await applySort(query, PAYMENT_SORTS, list)
+      .select('sp.*', 's.name as supplier_name', 'si.invoice_number')
+      .limit(list.limit)
+      .offset(list.offset);
 
-    const total = await query.clone().count('* as count').first();
-    const payments = await query.orderBy('sp.payment_date', 'desc').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(payments, total.count, page, limit));
+    res.json(paginatedResponse(payments, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

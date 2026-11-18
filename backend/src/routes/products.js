@@ -4,9 +4,10 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import {
-  generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog,
+  generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog,
   ApiError, handleRouteError,
 } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImport.js';
 
 const router = express.Router();
@@ -14,31 +15,42 @@ const router = express.Router();
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/products
+// Sorts of the product list; names are compared without case (index
+// products(organization_id, name COLLATE NOCASE, id))
+const PRODUCT_SORTS = {
+  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
+  generic_name: { columns: ['generic_name COLLATE NOCASE', 'id'], order: 'asc' },
+  created_at: { columns: ['created_at', 'id'], order: 'desc' },
+  updated_at: { columns: ['updated_at', 'id'], order: 'desc' },
+};
+
+// GET /api/v1/products - the organization's products, deleted ones never.
+// ?search= (name, generic name, brand, barcode), ?status=active|inactive|all
+// (default all; the older ?is_active=1|0 still works), ?category_id=,
+// ?barcode= (exact), ?requires_prescription=1|0, ?sort=name|generic_name|
+// created_at|updated_at.
 router.get('/', async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { category_id, is_active, search, barcode } = req.query;
+    const list = parseListQuery(req.query, { sorts: PRODUCT_SORTS, defaultSort: 'name' });
 
-    let query = db('products').where('organization_id', req.organizationId);
+    const query = db('products').where('organization_id', req.organizationId).whereNull('deleted_at');
 
-    if (category_id) query = query.where('category_id', category_id);
-    if (is_active !== undefined) query = query.where('is_active', parseInt(is_active));
-    if (barcode) query = query.where('barcode', barcode);
-    if (search) {
-      query = query.where(function() {
-        this.where('name', 'like', `%${search}%`)
-          .orWhere('generic_name', 'like', `%${search}%`)
-          .orWhere('barcode', 'like', `%${search}%`);
-      });
-    }
+    const active = parseActiveFilter(req.query);
+    if (active !== null) query.where('is_active', active);
+    const categoryId = queryText(req.query.category_id);
+    if (categoryId) query.where('category_id', categoryId);
+    const barcode = queryText(req.query.barcode);
+    if (barcode) query.where('barcode', barcode);
+    const prescription = queryText(req.query.requires_prescription);
+    if (prescription) query.where('requires_prescription', ['1', 'true'].includes(prescription) ? 1 : 0);
+    whereSearch(query, ['name', 'generic_name', 'brand', 'barcode'], list.search);
 
-    const total = await query.clone().count('* as count').first();
-    const products = await query.orderBy('name').limit(limit).offset(offset);
+    const { count } = await query.clone().count('* as count').first();
+    const products = await applySort(query, PRODUCT_SORTS, list).limit(list.limit).offset(list.offset);
 
-    res.json(paginatedResponse(products, total.count, page, limit));
+    res.json(paginatedResponse(products, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

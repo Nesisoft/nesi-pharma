@@ -12,6 +12,7 @@ import {
   RECEIPT_PAPER_WIDTHS,
 } from '@/services/receipt';
 import api from '@/api/client';
+import { notifySettingsChanged } from '@/services/runtimeSettings';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
@@ -227,6 +228,8 @@ export const Settings = () => {
     setLoading(true);
     try {
       await api.put('/organizations/current', pharmacyData);
+      // Receipts print these details: read them again
+      notifySettingsChanged();
       toast.success('Pharmacy settings saved successfully');
     } catch (error) {
       console.error('Error saving pharmacy settings:', error);
@@ -250,6 +253,8 @@ export const Settings = () => {
           setting_type: typeof value === 'boolean' ? 'boolean' : 'string',
         });
       }
+      // The till and receipts read these (runtime settings): read them again
+      notifySettingsChanged();
       toast.success('System settings saved successfully');
     } catch (error) {
       console.error('Error saving system settings:', error);
@@ -652,6 +657,8 @@ export const Settings = () => {
                   name="tax_number"
                   value={pharmacyData.tax_number}
                   onChange={handlePharmacyChange}
+                  maxLength={50}
+                  helperText="Printed on receipts"
                 />
                 <div className="flex justify-end pt-4">
                   <Button
@@ -712,7 +719,7 @@ export const Settings = () => {
                           Require Cash Session for POS
                         </label>
                         <p className="text-sm text-slate-500 mt-1">
-                          When enabled, users must open a cash session before they can process sales in POS
+                          When on, each user must open their own till before they can sell, and a refund paid in cash needs an open till in the branch
                         </p>
                       </div>
                       <label className="relative inline-flex items-center cursor-pointer">

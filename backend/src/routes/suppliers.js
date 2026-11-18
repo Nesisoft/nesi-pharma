@@ -2,69 +2,66 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/suppliers
+const SUPPLIER_SORTS = {
+  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
+  created_at: { columns: ['created_at', 'id'], order: 'desc' },
+};
+
+// GET /api/v1/suppliers - ?search= (name, contact person, phone, email),
+// ?status=active|inactive|all (default all; or ?is_active=1|0)
 router.get('/', async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { search, is_active } = req.query;
+    const list = parseListQuery(req.query, { sorts: SUPPLIER_SORTS, defaultSort: 'name' });
 
-    let query = db('suppliers').where('organization_id', req.organizationId);
+    const query = db('suppliers').where('organization_id', req.organizationId);
+    const active = parseActiveFilter(req.query);
+    if (active !== null) query.where('is_active', active);
+    whereSearch(query, ['name', 'contact_person', 'phone', 'email'], list.search);
 
-    if (is_active !== undefined) {
-      query = query.where('is_active', parseInt(is_active));
-    }
+    const { count } = await query.clone().count('* as count').first();
+    const suppliers = await applySort(query, SUPPLIER_SORTS, list).limit(list.limit).offset(list.offset);
 
-    if (search) {
-      query = query.where(function() {
-        this.where('name', 'like', `%${search}%`)
-          .orWhere('contact_person', 'like', `%${search}%`)
-          .orWhere('phone', 'like', `%${search}%`);
-      });
-    }
-
-    const total = await query.clone().count('* as count').first();
-    const suppliers = await query.orderBy('name').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(suppliers, total.count, page, limit));
+    res.json(paginatedResponse(suppliers, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
-// GET /api/v1/suppliers/accounts - List all supplier accounts (A/P listing)
+const ACCOUNT_SORTS = {
+  balance_due: { columns: ['sa.balance_due', 'sa.id'], order: 'desc' },
+  name: { columns: ['s.name COLLATE NOCASE', 'sa.id'], order: 'asc' },
+};
+
+// GET /api/v1/suppliers/accounts - accounts payable of active suppliers, the
+// largest balance first: { data, total, page, limit, summary }.
+// ?search= (supplier name, contact person), ?has_balance=1
 router.get('/accounts', async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { search, has_balance } = req.query;
+    const list = parseListQuery(req.query, { sorts: ACCOUNT_SORTS, defaultSort: 'balance_due' });
+    const hasBalance = queryText(req.query.has_balance);
 
-    let query = db('supplier_accounts as sa')
+    const query = db('supplier_accounts as sa')
       .join('suppliers as s', 'sa.supplier_id', 's.id')
       .where('sa.organization_id', req.organizationId)
       .where('s.is_active', 1);
-
-    // Filter by search term
-    if (search) {
-      query = query.where(function() {
-        this.where('s.name', 'like', `%${search}%`)
-          .orWhere('s.contact_person', 'like', `%${search}%`);
-      });
-    }
+    whereSearch(query, ['s.name', 's.contact_person'], list.search);
 
     // Filter by those with outstanding balance
-    if (has_balance === '1' || has_balance === 'true') {
-      query = query.where('sa.balance_due', '>', 0);
+    if (hasBalance === '1' || hasBalance === 'true') {
+      query.where('sa.balance_due', '>', 0);
     }
 
     const total = await query.clone().count('* as count').first();
 
-    const accounts = await query
+    const accounts = await applySort(query, ACCOUNT_SORTS, list)
       .select(
         'sa.*',
         's.name as supplier_name',
@@ -73,9 +70,8 @@ router.get('/accounts', async (req, res, next) => {
         's.email',
         's.payment_terms'
       )
-      .orderBy('sa.balance_due', 'desc')
-      .limit(limit)
-      .offset(offset);
+      .limit(list.limit)
+      .offset(list.offset);
 
     // Calculate summary totals
     const totals = await db('supplier_accounts as sa')
@@ -91,23 +87,16 @@ router.get('/accounts', async (req, res, next) => {
       .first();
 
     res.json({
-      success: true,
-      data: accounts,
+      ...paginatedResponse(accounts, Number(total.count) || 0, list.page, list.limit),
       summary: {
         total_invoiced: parseFloat(totals.total_invoiced) || 0,
         total_paid: parseFloat(totals.total_paid) || 0,
         total_balance_due: parseFloat(totals.total_balance_due) || 0,
         suppliers_with_balance: parseInt(totals.suppliers_with_balance) || 0,
       },
-      pagination: {
-        page,
-        limit,
-        total: total.count,
-        pages: Math.ceil(total.count / limit)
-      }
     });
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -456,7 +445,7 @@ router.get('/:id/performance', async (req, res, next) => {
 router.get('/:id/purchase-orders', async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { page, limit, offset } = parsePagination(req.query);
+    const { page, limit, offset } = parseListQuery(req.query);
     const { status } = req.query;
 
     const supplier = await db('suppliers')
@@ -480,10 +469,11 @@ router.get('/:id/purchase-orders', async (req, res, next) => {
     const orders = await query
       .select('id', 'po_number', 'status', 'expected_date', 'total_estimated_cost', 'created_at')
       .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
       .limit(limit)
       .offset(offset);
 
-    res.json(paginatedResponse(orders, total.count, page, limit));
+    res.json(paginatedResponse(orders, Number(total.count) || 0, page, limit));
   } catch (error) {
     next(error);
   }
@@ -493,7 +483,7 @@ router.get('/:id/purchase-orders', async (req, res, next) => {
 router.get('/:id/goods-receipts', async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { page, limit, offset } = parsePagination(req.query);
+    const { page, limit, offset } = parseListQuery(req.query);
     const { status } = req.query;
 
     const supplier = await db('suppliers')
@@ -517,10 +507,11 @@ router.get('/:id/goods-receipts', async (req, res, next) => {
     const receipts = await query
       .select('id', 'grn_number', 'po_id', 'status', 'received_date', 'total_received_cost', 'invoice_number', 'created_at')
       .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
       .limit(limit)
       .offset(offset);
 
-    res.json(paginatedResponse(receipts, total.count, page, limit));
+    res.json(paginatedResponse(receipts, Number(total.count) || 0, page, limit));
   } catch (error) {
     next(error);
   }
@@ -530,7 +521,7 @@ router.get('/:id/goods-receipts', async (req, res, next) => {
 router.get('/:id/purchases', async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { page, limit, offset } = parsePagination(req.query);
+    const { page, limit, offset } = parseListQuery(req.query);
 
     const supplier = await db('suppliers')
       .where('id', id)
@@ -565,10 +556,11 @@ router.get('/:id/purchases', async (req, res, next) => {
         'gr.invoice_number'
       )
       .orderBy('gr.received_date', 'desc')
+      .orderBy('gri.id', 'desc')
       .limit(limit)
       .offset(offset);
 
-    res.json(paginatedResponse(purchases, total.count, page, limit));
+    res.json(paginatedResponse(purchases, Number(total.count) || 0, page, limit));
   } catch (error) {
     next(error);
   }

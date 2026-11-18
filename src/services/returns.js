@@ -7,6 +7,7 @@
 
 import { api } from "../api/client";
 import { createLogger } from "../utils/logger";
+import { roundMoney } from "../utils/money";
 
 const log = createLogger("returns");
 
@@ -27,6 +28,25 @@ export const REFUND_REASON_LABELS = {
 	[REFUND_REASONS.CUSTOMER_REQUEST]: "Customer Request",
 	[REFUND_REASONS.OVERCHARGE]: "Overcharge/Pricing Error",
 	[REFUND_REASONS.OTHER]: "Other",
+};
+
+/**
+ * The cash a refund pays out of the drawer, by the rule cash-up uses
+ * (backend services/cashSessions.js cashPaidOutOnRefund): all of a cash
+ * refund; for original_method the sale's cash share of it, worked out over
+ * the sale's refunds so far; nothing for store credit.
+ * sale: { totalAmount, cashPaid, refundedSoFar } (GET /cash-sessions/till)
+ */
+export const refundCashPaidOut = ({ method, amount, sale }) => {
+	const refund = roundMoney(amount);
+	if (method === "cash") return refund;
+	if (method !== "original_method" || !sale) return 0;
+	const saleTotal = Number(sale.totalAmount) || 0;
+	if (saleTotal <= 0) return 0;
+	const cash = Number(sale.cashPaid) || 0;
+	const before = Math.max(Number(sale.refundedSoFar) || 0, 0);
+	const cashShareOf = (refunded) => roundMoney(cash * Math.min(refunded / saleTotal, 1));
+	return roundMoney(cashShareOf(before + refund) - cashShareOf(before));
 };
 
 /**
@@ -104,6 +124,8 @@ export const processRefund = async (refundData) => {
 			returnItems: returnRecord.items || [],
 			totalRefundAmount: returnRecord.total_refund_amount,
 			isFullRefund: returnRecord.is_full_refund || false,
+			// The till the refund was paid from; null = no till was open
+			cashSessionId: returnRecord.cash_session_id ?? null,
 		};
 	} catch (error) {
 		log.error("Error processing refund:", error);
@@ -197,6 +219,7 @@ export const getSaleReturns = async (saleId) => {
 export default {
 	REFUND_REASONS,
 	REFUND_REASON_LABELS,
+	refundCashPaidOut,
 	getSaleForRefund,
 	processRefund,
 	getReturns,

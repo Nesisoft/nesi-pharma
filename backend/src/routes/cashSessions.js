@@ -8,8 +8,13 @@ import {
   computeSessionCash,
   storedSessionCash,
   cashSalesOutsideSessions,
+  refundsOutsideSessions,
   summarizeClosedSessions,
+  findTillSession,
+  saleCashForRefund,
 } from '../services/cashSessions.js';
+import { tillBranch, assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
+import { cashSessionRequired } from '../services/runtimeSettings.js';
 
 const router = express.Router();
 
@@ -29,13 +34,29 @@ function organizationSessions(knex, req) {
     .where('b.organization_id', req.organizationId);
 }
 
-// A session the user may see: their own, or any with cash_sessions.view_all.
-// Anything else is answered as not found.
-async function findVisibleSession(req, id) {
-  const session = await organizationSessions(db, req)
+// A session of the organization by id. The caller's own session is found
+// even when its branch is not (or no longer) one of the organization's: a
+// till opened in a branch that doesn't exist must still be closable, or its
+// user could neither close it nor open another.
+async function findOrganizationSession(knex, req, id) {
+  const session = await organizationSessions(knex, req)
     .where('cs.id', id)
     .select('cs.*', 'u.full_name as user_name')
     .first();
+  if (session) return session;
+  return knex('cash_sessions as cs')
+    .join('users as u', 'cs.user_id', 'u.id')
+    .where('cs.id', id)
+    .where('cs.user_id', req.user.id)
+    .where('u.organization_id', req.organizationId)
+    .select('cs.*', 'u.full_name as user_name')
+    .first();
+}
+
+// A session the user may see: their own, or any with cash_sessions.view_all.
+// Anything else is answered as not found.
+async function findVisibleSession(req, id) {
+  const session = await findOrganizationSession(db, req, id);
   if (!session || (session.user_id !== req.user.id && !canViewAll(req))) {
     throw new ApiError(404, 'NOT_FOUND', 'Cash session not found');
   }
@@ -190,9 +211,11 @@ router.get('/stats', requirePermission('cash_sessions.view_all', 'pos.access'), 
   }
 });
 
-// GET /api/v1/cash-sessions/sales-without-session - Cash sales made today
-// while no cash session was open, so no cash-up counts them. The user's own
-// sales, or the whole branch's with cash_sessions.view_all.
+// GET /api/v1/cash-sessions/sales-without-session - Cash sales made and
+// cash refunds paid out today while no cash session was open, so no cash-up
+// counts them. The user's own, or the whole branch's with
+// cash_sessions.view_all. { count, cashTotal } are the sales (as in 1.2.0),
+// refunds: { count, cashTotal } the refunds.
 router.get('/sales-without-session', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
     const branchId = await requestedBranch(req);
@@ -202,16 +225,71 @@ router.get('/sales-without-session', requirePermission('cash_sessions.view_all',
     const end = new Date(start);
     end.setDate(end.getDate() + 1);
 
-    const result = branchId
-      ? await cashSalesOutsideSessions(db, {
-        branchId,
-        userId: ownOnly ? req.user.id : null,
-        from: start.toISOString(),
-        to: end.toISOString(),
-      })
-      : { count: 0, cashTotal: 0 };
+    const todayInBranch = {
+      branchId,
+      userId: ownOnly ? req.user.id : null,
+      from: start.toISOString(),
+      to: end.toISOString(),
+    };
+    const none = { count: 0, cashTotal: 0 };
+    const sales = branchId ? await cashSalesOutsideSessions(db, todayInBranch) : none;
+    const refunds = branchId ? await refundsOutsideSessions(db, todayInBranch) : none;
 
-    res.json(successResponse({ date: today(), scope: ownOnly ? 'own' : 'branch', ...result }));
+    res.json(successResponse({ date: today(), scope: ownOnly ? 'own' : 'branch', ...sales, refunds }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// GET /api/v1/cash-sessions/till?sale_id= - The till a refund or sale made
+// now goes into (findTillSession): the user's own open session in the
+// branch, otherwise the branch's most recently opened one, or null. With
+// sale_id: the sale's branch (refunds are booked there) and the cash the sale
+// took, so the refund dialog can tell whether a refund pays out cash.
+// cashRefundNeedsTill: the pharmacy requires an open till (Require cash
+// session, with Cash Reconciliation in the plan), so a refund that pays out
+// cash is refused without one.
+router.get('/till', requirePermission('pos.access', 'sales.process_refund'), async (req, res, next) => {
+  try {
+    let branchId = req.branchId || null;
+    let sale = null;
+    if (req.query.sale_id) {
+      const found = await db('sales as s')
+        .join('branches as b', 's.branch_id', 'b.id')
+        .where('s.id', String(req.query.sale_id))
+        .where('b.organization_id', req.organizationId)
+        .first('s.id', 's.branch_id');
+      if (!found) {
+        throw new ApiError(404, 'NOT_FOUND', 'Sale not found');
+      }
+      branchId = await assertBranchWritable(db, req, found.branch_id, SALE_OF_ANOTHER_BRANCH);
+      const cash = await saleCashForRefund(db, found.id);
+      sale = { id: found.id, totalAmount: cash.totalAmount, cashPaid: cash.cashPaid, refundedSoFar: cash.refundedSoFar };
+    }
+
+    let till = null;
+    const tillId = branchId ? await findTillSession(db, branchId, req.user.id) : null;
+    if (tillId) {
+      const row = await db('cash_sessions as cs')
+        .leftJoin('users as u', 'cs.user_id', 'u.id')
+        .where('cs.id', tillId)
+        .first('cs.id', 'cs.session_number', 'cs.user_id', 'cs.opened_at', 'u.full_name as user_name');
+      till = {
+        id: row.id,
+        sessionNumber: row.session_number,
+        userId: row.user_id,
+        userName: row.user_name || null,
+        openedAt: row.opened_at,
+        own: row.user_id === req.user.id,
+      };
+    }
+
+    res.json(successResponse({
+      branchId,
+      till,
+      cashRefundNeedsTill: await cashSessionRequired(db, req.organizationId),
+      sale,
+    }));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -240,7 +318,9 @@ router.get('/:id', requirePermission('cash_sessions.view_all', 'pos.access'), as
 // POST /api/v1/cash-sessions/open - Open a new cash session
 // The open-session check, the number and the insert run in one transaction,
 // so two clicks (or two requests queued behind a backup) can't open two
-// sessions for one user or give two sessions the same number
+// sessions for one user or give two sessions the same number. The till is
+// always opened in the user's own branch: a different branch_id in the body
+// is ignored (services/branchWrites.js).
 router.post('/open', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const { opening_balance, opening_notes, branch_id } = req.body;
@@ -251,7 +331,7 @@ router.post('/open', requirePermission('pos.access'), async (req, res, next) => 
     }
     const openingBalance = roundMoney(counted);
 
-    const targetBranch = branch_id || req.branchId;
+    const targetBranch = tillBranch(req, branch_id, 'open a till');
 
     const session = await db.transaction(async (trx) => {
       // Check if user already has an open session
@@ -324,10 +404,7 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
     const closingBalance = roundMoney(counted);
 
     const closed = await db.transaction(async (trx) => {
-      const session = await organizationSessions(trx, req)
-        .where('cs.id', id)
-        .select('cs.*', 'u.full_name as user_name')
-        .first();
+      const session = await findOrganizationSession(trx, req, id);
 
       if (!session) {
         throw new ApiError(404, 'NOT_FOUND', 'Cash session not found');
@@ -393,10 +470,7 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
         userAgent: req.headers['user-agent']
       });
 
-      return organizationSessions(trx, req)
-        .where('cs.id', id)
-        .select('cs.*', 'u.full_name as user_name')
-        .first();
+      return findOrganizationSession(trx, req, id);
     });
 
     res.json(successResponse(closed));

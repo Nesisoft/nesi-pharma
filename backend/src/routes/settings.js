@@ -5,55 +5,35 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, errorResponse } from '../utils/helpers.js';
 import { organizationForViewer } from '../utils/licenceKey.js';
+import { readRuntimeSettings } from '../services/runtimeSettings.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/settings/receipt - Get receipt settings
+// GET /api/v1/settings/runtime - The settings the till and receipts need, for
+// every signed-in role: no permission key, since a cashier has no
+// settings.view. Never add admin-only data here (services/runtimeSettings.js).
+router.get('/runtime', async (req, res, next) => {
+  try {
+    res.json(successResponse(await readRuntimeSettings(db, { organizationId: req.organizationId, branchId: req.branchId })));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/settings/receipt - What a receipt prints: the runtime
+// settings' receipt, so the two never disagree
 router.get('/receipt', requirePermission('settings.view'), async (req, res, next) => {
   try {
-    // Get organization details
-    const organization = await db('organizations')
-      .where('id', req.organizationId)
-      .first();
-
+    const organization = await db('organizations').where('id', req.organizationId).first('id');
     if (!organization) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Organization not found'));
     }
 
-    // Get receipt-specific settings from system_settings if they exist
-    const receiptSettings = await db('system_settings')
-      .where('organization_id', req.organizationId)
-      .where('setting_key', 'receipt_settings')
-      .first();
-
-    let customSettings = {};
-    if (receiptSettings && receiptSettings.setting_value) {
-      try {
-        customSettings = JSON.parse(receiptSettings.setting_value);
-      } catch (e) {
-        // Ignore parse errors
-      }
-    }
-
-    // Combine organization details with custom receipt settings
-    const settings = {
-      pharmacyName: customSettings.pharmacyName || organization.name || 'Pharmacy',
-      address: customSettings.address || organization.address || '',
-      phone: customSettings.phone || organization.phone || '',
-      email: customSettings.email || organization.email || '',
-      taxNumber: customSettings.taxNumber || '',
-      currency: customSettings.currency || 'GHS',
-      taxRate: customSettings.taxRate || 0,
-      receiptHeader: customSettings.receiptHeader || '',
-      receiptFooter: customSettings.receiptFooter || 'Thank you for your patronage!',
-      showLogo: customSettings.showLogo || false,
-      logoUrl: customSettings.logoUrl || '',
-    };
-
-    res.json(successResponse(settings));
+    const { receipt } = await readRuntimeSettings(db, { organizationId: req.organizationId, branchId: req.branchId });
+    res.json(successResponse(receipt));
   } catch (error) {
     next(error);
   }

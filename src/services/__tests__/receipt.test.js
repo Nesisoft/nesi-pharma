@@ -4,14 +4,18 @@ vi.mock('../../api/client', () => ({ default: { get: vi.fn() } }));
 vi.mock('jspdf', () => ({ default: vi.fn() }));
 vi.mock('html2canvas', () => ({ default: vi.fn() }));
 
+import api from '../../api/client';
 import {
   escapeHtml,
   buildReceiptHtml,
+  generateTextReceipt,
+  getReceiptSettings,
   printReceipt,
   getReceiptPrinterSettings,
   RECEIPT_PRINTER_KEY,
   RECEIPT_PAPER_WIDTH_KEY,
 } from '../receipt';
+import { clearRuntimeSettingsCache } from '../runtimeSettings';
 
 const receiptData = {
   settings: {
@@ -169,5 +173,70 @@ describe('printReceipt', () => {
     const printed = dialogPrints[0].frame.contentDocument.body.innerHTML;
     expect(printed).toContain('SALE-1');
     expect(printed).not.toContain('<img');
+  });
+});
+
+describe('getReceiptSettings', () => {
+  // What GET /settings/runtime sends any signed-in role, a cashier included
+  const RUNTIME_RECEIPT = {
+    pharmacyName: 'Test Pharmacy',
+    address: '1 High St',
+    phone: '0302 000000',
+    email: 'shop@example.com',
+    taxNumber: 'C0001234567',
+    branchName: '',
+    currency: 'GHS',
+    taxRate: 0,
+    receiptHeader: 'Open 24h - Licence PC/123',
+    receiptFooter: 'Get well soon',
+    showLogo: false,
+    logoUrl: '',
+  };
+
+  beforeEach(() => {
+    clearRuntimeSettingsCache();
+    api.get.mockReset();
+  });
+
+  it("prints the pharmacy's details, TIN, header and footer from the runtime settings", async () => {
+    api.get.mockResolvedValue({ success: true, data: { requireCashSession: false, receipt: RUNTIME_RECEIPT } });
+
+    expect(await getReceiptSettings()).toEqual(RUNTIME_RECEIPT);
+    // Not GET /settings/receipt, which needs settings.view (cashiers got 403 and "PHARMACY")
+    expect(api.get).toHaveBeenCalledWith('/settings/runtime');
+    expect(api.get).not.toHaveBeenCalledWith('/settings/receipt');
+  });
+
+  it('falls back to the defaults only when the settings cannot be loaded', async () => {
+    api.get.mockRejectedValue(Object.assign(new Error('Network error'), { code: 'NETWORK_ERROR' }));
+
+    const settings = await getReceiptSettings();
+    expect(settings.pharmacyName).toBe('Pharmacy');
+    expect(settings.receiptFooter).toBe('Thank you for your patronage!');
+    expect(settings.taxNumber).toBe('');
+  });
+});
+
+describe('the TIN and the branch on a receipt', () => {
+  const withDetails = {
+    ...receiptData,
+    settings: { ...receiptData.settings, pharmacyName: 'Test Pharmacy', taxNumber: 'C0001234567', branchName: 'Kumasi' },
+  };
+
+  it('are printed on the HTML receipt', () => {
+    const html = buildReceiptHtml(withDetails);
+    expect(html).toContain('Tax ID: C0001234567');
+    expect(html).toContain('Kumasi');
+  });
+
+  it('are printed on the text receipt', () => {
+    const text = generateTextReceipt(withDetails);
+    expect(text).toContain('Tax ID: C0001234567');
+    expect(text).toContain('Kumasi');
+  });
+
+  it('are left out when there are none', () => {
+    expect(buildReceiptHtml(receiptData)).not.toContain('Tax ID');
+    expect(generateTextReceipt(receiptData)).not.toContain('Tax ID');
   });
 });

@@ -3,31 +3,36 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort } from '../utils/listQuery.js';
+import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { tillBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/held-carts
+const HELD_CART_SORTS = {
+  created_at: { columns: ['hc.created_at', 'hc.id'], order: 'desc' },
+};
+
+// GET /api/v1/held-carts - carts on hold in the user's branch (another branch
+// of the organization for admins), newest first, 100 per page by default
 router.get('/', requirePermission('pos.hold_cart', 'pos.access'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { branch_id } = req.query;
+    const list = parseListQuery(req.query, { sorts: HELD_CART_SORTS, defaultSort: 'created_at', defaultLimit: 100 });
+    const scope = await reportScope(db, req, 'held sales');
 
-    let query = db('held_carts as hc')
+    const query = db('held_carts as hc');
+    whereInScope(query, scope, 'hc.branch_id');
+
+    const { count } = await query.clone().count('* as count').first();
+    const carts = await applySort(query, HELD_CART_SORTS, list)
       .join('users as u', 'hc.created_by', 'u.id')
-      .select('hc.*', 'u.full_name as created_by_name');
-
-    if (branch_id) {
-      query = query.where('hc.branch_id', branch_id);
-    } else if (req.branchId) {
-      query = query.where('hc.branch_id', req.branchId);
-    }
-
-    const total = await query.clone().count('* as count').first();
-    const carts = await query.orderBy('hc.created_at', 'desc').limit(limit).offset(offset);
+      .select('hc.*', 'u.full_name as created_by_name')
+      .limit(list.limit)
+      .offset(list.offset);
 
     // Parse items JSON
     const cartsWithParsedItems = carts.map(cart => ({
@@ -35,9 +40,9 @@ router.get('/', requirePermission('pos.hold_cart', 'pos.access'), async (req, re
       items: typeof cart.items === 'string' ? JSON.parse(cart.items) : cart.items
     }));
 
-    res.json(paginatedResponse(cartsWithParsedItems, total.count, page, limit));
+    res.json(paginatedResponse(cartsWithParsedItems, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -59,7 +64,8 @@ router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
 
     const cart = {
       id: generateId(),
-      branch_id: branch_id || req.branchId,
+      // A till write: always the user's own branch (services/branchWrites.js)
+      branch_id: tillBranch(req, branch_id, 'hold a cart'),
       created_by: req.user.id,
       label: cartLabel,
       phone: phone || null,
@@ -75,7 +81,7 @@ router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
 
     res.status(201).json(successResponse(cart));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -100,14 +106,18 @@ router.post('/cleanup', requirePermission('pos.access'), async (req, res, next) 
   }
 });
 
-// GET /api/v1/held-carts/:id
+// GET /api/v1/held-carts/:id - a cart of the user's branch (any branch of
+// the organization for admins); 404 otherwise
 router.get('/:id', requirePermission('pos.hold_cart', 'pos.access'), async (req, res, next) => {
   try {
-    const cart = await db('held_carts as hc')
+    const query = db('held_carts as hc')
       .join('users as u', 'hc.created_by', 'u.id')
+      .join('branches as b', 'hc.branch_id', 'b.id')
       .where('hc.id', req.params.id)
-      .select('hc.*', 'u.full_name as created_by_name')
-      .first();
+      .where('b.organization_id', req.organizationId)
+      .select('hc.*', 'u.full_name as created_by_name');
+    if (req.branchId && req.user.role !== 'admin') query.where('hc.branch_id', req.branchId);
+    const cart = await query.first();
 
     if (!cart) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Held cart not found'));

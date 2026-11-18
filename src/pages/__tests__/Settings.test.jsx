@@ -74,6 +74,7 @@ import { clearFeatureCache, SWITCHABLE_FEATURE_KEYS, featureLabel } from '@/conf
 import { builtinComparison, normalizePlans } from '@/services/plans';
 import { builtinPlan } from '@/config/builtinPlans';
 import { clearPlanEntitlement } from '@/services/upgradeHints';
+import { SETTINGS_CHANGED_EVENT } from '@/services/runtimeSettings';
 
 // The local backend's system_settings, as { key: { value, type } }
 let settings;
@@ -150,6 +151,41 @@ describe('Settings', () => {
     );
     expect(savedFeatures().lowStockAlerts).toBe(true);
     expect(settings.feature_config.type).toBe('json');
+  });
+
+  it('tells the till and receipts to read the settings again after the System tab is saved', async () => {
+    useBackend({ receipt_footer: { value: 'Thank you', type: 'string' } });
+    const changed = vi.fn();
+    window.addEventListener(SETTINGS_CHANGED_EVENT, changed);
+    try {
+      renderTab('system');
+      await screen.findByDisplayValue('Thank you');
+      fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+      await waitFor(() => expect(toast.success).toHaveBeenCalled());
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(SETTINGS_CHANGED_EVENT, changed);
+    }
+  });
+
+  it('saves the tax number (TIN) typed in Pharmacy Info, which receipts print', async () => {
+    useBackend({});
+    api.put.mockResolvedValue({ success: true, data: {} });
+    const changed = vi.fn();
+    window.addEventListener(SETTINGS_CHANGED_EVENT, changed);
+    try {
+      renderTab('pharmacy');
+      await screen.findByDisplayValue('Test Pharmacy');
+      const tin = document.querySelector('input[name="tax_number"]');
+      fireEvent.change(tin, { target: { value: 'C0001234567' } });
+      fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+
+      await waitFor(() => expect(toast.success).toHaveBeenCalled());
+      expect(api.put).toHaveBeenCalledWith('/organizations/current', expect.objectContaining({ tax_number: 'C0001234567' }));
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(SETTINGS_CHANGED_EVENT, changed);
+    }
   });
 
   it('saves only the switches changed on the Features tab, over the latest saved features', async () => {

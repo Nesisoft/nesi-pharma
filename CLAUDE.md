@@ -73,8 +73,18 @@ changes to backups/restore (they rely on Windows file locking).
 
 - API responses: `successResponse(data)` -> `{ success: true, data }`;
   `errorResponse(code, message)` -> `{ success: false, error: { code, message } }`
-  (`backend/src/utils/helpers.js`). Lists use `parsePagination` / `paginatedResponse`
-  (default page size 50 - pages must page or search server-side).
+  (`backend/src/utils/helpers.js`).
+- Lists (`backend/src/utils/listQuery.js`): `parseListQuery` (page, limit 1-100, default
+  50; `offset` still read), `whereSearch` (escaped LIKE), whitelisted sorts that end on a
+  unique column (`applySort`, unknown sort = 400; names with `COLLATE NOCASE`),
+  `parseDateWindow` / `whereInWindow` (local days, the reports' half-open windows), then
+  `paginatedResponse` -> `{ success, data, total, page, limit }`. Reads use the reports'
+  branch rule (`reportScope`). A page must page or search on the server
+  (`src/components/common/Pager.jsx`), never load "everything" (it gets 100 rows). Migration
+  028 indexes the lists; `backend/test/listIndexes.test.js` checks their query plans.
+- Sales History (`backend/src/services/salesHistory.js`): every sale (status filter), search
+  by receipt number or customer on the server, cards from `GET /sales/summary` (the reports
+  rules, at most 92 days; users without `sales.view_all` get their own sales and refunds).
 - IDs are UUID strings (`generateId()`); timestamps via `now()`; write audit entries with
   `createAuditLog(db, {...})`.
 - Logging: backend `createLogger(module)` (pino); frontend `src/utils/logger.js`.

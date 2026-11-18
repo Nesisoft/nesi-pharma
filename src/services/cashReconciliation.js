@@ -85,22 +85,44 @@ export const getSessionExpected = async (sessionId) => {
 	}
 };
 
+const NO_REFUNDS = { count: 0, cashTotal: 0 };
+
 /**
- * Cash sales made today while no cash session was open, so no cash-up counts
- * them: { count, cashTotal, scope } (scope 'own' = the user's own sales,
- * 'branch' = the whole branch's)
+ * Cash sales made and cash refunds paid out today while no cash session was
+ * open, so no cash-up counts them: { count, cashTotal, scope, refunds:
+ * { count, cashTotal } } (count and cashTotal are the sales; scope 'own' =
+ * the user's own, 'branch' = the whole branch's)
  */
 export const getSalesWithoutSession = async (branchId) => {
 	try {
 		if (!branchId) {
-			return { count: 0, cashTotal: 0, scope: "own" };
+			return { count: 0, cashTotal: 0, scope: "own", refunds: { ...NO_REFUNDS } };
 		}
 		const response = await api.get("/cash-sessions/sales-without-session", {
 			branch_id: branchId,
 		});
-		return response.data || { count: 0, cashTotal: 0, scope: "own" };
+		const data = response.data || { count: 0, cashTotal: 0, scope: "own" };
+		return { ...data, refunds: data.refunds || { ...NO_REFUNDS } };
 	} catch (error) {
 		log.error("Error getting sales made without a cash session:", error);
+		throw error;
+	}
+};
+
+/**
+ * The till a refund of this sale is paid from, as the server books it (the
+ * user's own open till in the sale's branch, otherwise that branch's most
+ * recently opened one): { till: { id, sessionNumber, userName, own } | null,
+ * cashRefundNeedsTill, sale: { totalAmount, cashPaid, refundedSoFar } }.
+ * cashRefundNeedsTill: the pharmacy refuses a refund that pays out cash while
+ * no till is open ("Require cash session", with Cash Reconciliation).
+ */
+export const getRefundTill = async (saleId) => {
+	try {
+		const response = await api.get("/cash-sessions/till", { sale_id: saleId });
+		return response.data || null;
+	} catch (error) {
+		log.error("Error getting the till for a refund:", error);
 		throw error;
 	}
 };
@@ -225,6 +247,7 @@ export default {
 	getCurrentSession,
 	getSessionExpected,
 	getSalesWithoutSession,
+	getRefundTill,
 	closeCashSession,
 	getVarianceStatus,
 	getSessionHistory,
