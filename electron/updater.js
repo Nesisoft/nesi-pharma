@@ -8,15 +8,52 @@
 import pkg from 'electron-updater';
 const { autoUpdater } = pkg;
 import { dialog, ipcMain } from 'electron';
+import { installUpdateWhenSafe, liveWindow } from './updateInstall.js';
 
-let mainWindow = null;
+// The main window, asked for each time: it is gone once the app has closed
+// it, while a download may still be running
+let getWindow = () => null;
+let hooks = {
+  // The backend's backup or restore job ({ job, phase })
+  getJob: () => ({ job: null, phase: null }),
+  // The app is closing (it may be backing up with its window hidden)
+  isClosing: () => false,
+  // Called just before quitAndInstall()
+  onInstall: () => {},
+};
 let isManualCheck = false;
 
+function currentWindow() {
+  return liveWindow(getWindow);
+}
+
+// A message box over the main window, or on its own if there is none
+function showMessage(options) {
+  const win = currentWindow();
+  return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+}
+
 /**
- * Initialize the auto-updater
+ * Install the downloaded update now, unless a restore is running (see
+ * electron/updateInstall.js)
  */
-export function initUpdater(window) {
-  mainWindow = window;
+function installUpdate() {
+  return installUpdateWhenSafe({
+    getJob: hooks.getJob,
+    postpone: (notice) =>
+      showMessage({ type: 'info', title: notice.title, message: notice.message, detail: notice.detail, buttons: ['OK'] }),
+    markUpdateQuit: hooks.onInstall,
+    quitAndInstall: () => autoUpdater.quitAndInstall(),
+  });
+}
+
+/**
+ * Initialize the auto-updater. windowGetter returns the main window (or
+ * null); options: { getJob, isClosing, onInstall } (see hooks above).
+ */
+export function initUpdater(windowGetter, options = {}) {
+  getWindow = windowGetter;
+  hooks = { ...hooks, ...options };
 
   // Configure updater
   autoUpdater.autoDownload = false;
@@ -37,7 +74,11 @@ export function initUpdater(window) {
       releaseNotes: info.releaseNotes,
     });
 
-    dialog.showMessageBox(mainWindow, {
+    // No questions while the app is closing (it would ask again at next start)
+    if (hooks.isClosing()) {
+      return;
+    }
+    showMessage({
       type: 'info',
       title: 'Update Available',
       message: `A new version (${info.version}) is available.`,
@@ -59,8 +100,8 @@ export function initUpdater(window) {
     });
 
     // Show confirmation dialog only for manual checks
-    if (isManualCheck && mainWindow) {
-      dialog.showMessageBox(mainWindow, {
+    if (isManualCheck && currentWindow()) {
+      showMessage({
         type: 'info',
         title: 'No Updates Available',
         message: 'You are running the latest version.',
@@ -93,16 +134,12 @@ export function initUpdater(window) {
     });
 
     // Update window progress bar
-    if (mainWindow) {
-      mainWindow.setProgressBar(progressObj.percent / 100);
-    }
+    currentWindow()?.setProgressBar(progressObj.percent / 100);
   });
 
   autoUpdater.on('update-downloaded', (info) => {
     // Clear progress bar
-    if (mainWindow) {
-      mainWindow.setProgressBar(-1);
-    }
+    currentWindow()?.setProgressBar(-1);
 
     sendStatusToWindow(`Update v${info.version} ready to install`);
     sendEventToWindow('updater:event', {
@@ -110,7 +147,11 @@ export function initUpdater(window) {
       version: info.version,
     });
 
-    dialog.showMessageBox(mainWindow, {
+    // Closing: autoInstallOnAppQuit installs it as the app quits
+    if (hooks.isClosing()) {
+      return;
+    }
+    showMessage({
       type: 'info',
       title: 'Update Ready',
       message: `Version ${info.version} has been downloaded.`,
@@ -119,7 +160,7 @@ export function initUpdater(window) {
       defaultId: 0,
     }).then(({ response }) => {
       if (response === 0) {
-        autoUpdater.quitAndInstall();
+        installUpdate();
       }
     });
   });
@@ -130,9 +171,9 @@ export function initUpdater(window) {
     return { success: true };
   });
 
-  ipcMain.handle('updater:install', () => {
-    autoUpdater.quitAndInstall();
-    return { success: true };
+  ipcMain.handle('updater:install', async () => {
+    const result = await installUpdate();
+    return result.installed ? { success: true } : { success: false, postponed: true, message: result.message };
   });
 }
 
@@ -141,18 +182,14 @@ export function initUpdater(window) {
  */
 function sendStatusToWindow(message) {
   console.log('Update status:', message);
-  if (mainWindow && mainWindow.webContents) {
-    mainWindow.webContents.send('updater:status', message);
-  }
+  currentWindow()?.webContents.send('updater:status', message);
 }
 
 /**
  * Send structured event to renderer
  */
 function sendEventToWindow(channel, data) {
-  if (mainWindow && mainWindow.webContents) {
-    mainWindow.webContents.send(channel, data);
-  }
+  currentWindow()?.webContents.send(channel, data);
 }
 
 /**
@@ -192,8 +229,8 @@ export function checkForUpdates() {
     isManualCheck = false;
     console.error('Failed to check for updates:', err);
     const friendlyMessage = getUpdateErrorMessage(err);
-    if (mainWindow) {
-      dialog.showMessageBox(mainWindow, {
+    if (currentWindow()) {
+      showMessage({
         type: 'info',
         title: 'Update Check',
         message: 'Could not check for updates.',

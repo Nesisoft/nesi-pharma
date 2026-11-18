@@ -77,7 +77,7 @@ describe('Backups', () => {
 
       assert.equal(status, 200, JSON.stringify(body));
       assert.equal(body.data.licensed, true);
-      assert.deepEqual(body.data.settings, { automatic: true, intervalHours: 2, keepDays: 14, mirrorFolder: null });
+      assert.deepEqual(body.data.settings, { automatic: true, onClose: true, intervalHours: 2, keepDays: 14, mirrorFolder: null });
       assert.equal(body.data.folders.backups, path.join(dataDir, 'backups'));
       assert.ok(body.data.backups.length >= 1);
       assert.equal(body.data.lastSuccess.manual.name, body.data.backups[0].name);
@@ -207,7 +207,7 @@ describe('Backups', () => {
       });
 
       assert.equal(status, 200, JSON.stringify(body));
-      assert.deepEqual(body.data, { automatic: false, intervalHours: 8, keepDays: 30, mirrorFolder: null });
+      assert.deepEqual(body.data, { automatic: false, onClose: true, intervalHours: 8, keepDays: 30, mirrorFolder: null });
       const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'backup-settings.json'), 'utf8'));
       assert.equal(stored.intervalHours, 8);
       assert.match(stored.installId, /^[0-9a-f]{6}$/);

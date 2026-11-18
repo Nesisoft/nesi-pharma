@@ -41,7 +41,8 @@ export const BACKUP_KINDS = ['auto', 'manual', 'pre-update', 'pre-restore'];
 const SAFETY_KINDS = new Set(['pre-update', 'pre-restore']);
 export const INTERVAL_CHOICES = [2, 4, 8, 12, 24];
 export const KEEP_DAYS_RANGE = { min: 3, max: 90 };
-const DEFAULT_SETTINGS = { automatic: true, intervalHours: 2, keepDays: 14, mirrorFolder: null };
+// onClose: also back up when the app closes (only while automatic is on)
+const DEFAULT_SETTINGS = { automatic: true, onClose: true, intervalHours: 2, keepDays: 14, mirrorFolder: null };
 
 // Retention on this PC
 const LOCAL_RETENTION = {
@@ -57,6 +58,14 @@ const MIRROR_RETENTION = { keepAllAutoHours: 0, keepNewestAuto: 3, keepManual: 3
 const MIRROR_KEEP_DAYS = 7;
 const MIRROR_MIN_HOURS_BETWEEN_COPIES = 6;
 const FOLDER_RESPONSE_TIMEOUT_MS = 30 * 1000;
+
+// The backup made when the app closes: the extra folder gets it if its newest
+// copy is over an hour old, and a folder that doesn't answer within 3 s is
+// skipped (an offline network folder must not hold the closing window)
+const CLOSE_MIRROR_MIN_HOURS = 1;
+const CLOSE_FOLDER_TIMEOUT_MS = 3 * 1000;
+// How long the backup at closing waits for another backup that is running
+const CLOSE_WAIT_FOR_JOB_MS = 60 * 1000;
 
 // Free space to leave on the drive besides the copy itself
 const SPACE_MARGIN_BYTES = 512 * 1024 * 1024;
@@ -261,10 +270,22 @@ export function parseBackupName(name) {
   return { kind, installId, createdAt };
 }
 
+// What Windows reports for a network folder or drive that doesn't answer
+// (an offline \\server\share gives "UNKNOWN: unknown error")
+const UNREACHABLE_CODES = new Set(['UNKNOWN', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNREFUSED', 'ECONNRESET', 'EIO']);
+
+function isNetworkPath(folder) {
+  return typeof folder === 'string' && /^(\\\\|\/\/)[^\\/]/.test(folder);
+}
+
 /**
  * Plain-language reason for a file system error
  */
 export function describeFsError(error, folder) {
+  const unreachable = `The folder ${folder} can't be reached. Check that the network folder or drive is connected.`;
+  if (UNREACHABLE_CODES.has(error?.code)) {
+    return unreachable;
+  }
   switch (error?.code) {
     case 'ENOENT':
     case 'ENOTDIR':
@@ -279,7 +300,8 @@ export function describeFsError(error, folder) {
     case 'ETIMEDOUT':
       return `The folder ${folder} didn't respond. Check the network connection or the drive.`;
     default:
-      return error?.message || 'Unknown error';
+      // Any other system error on \\server\share is most likely the network
+      return error?.code && isNetworkPath(folder) ? unreachable : error?.message || 'Unknown error';
   }
 }
 
@@ -320,6 +342,7 @@ function normalizeSettings(stored, fallbackInstallId) {
       ? source.installId
       : fallbackInstallId || crypto.randomBytes(3).toString('hex'),
     automatic: typeof source.automatic === 'boolean' ? source.automatic : DEFAULT_SETTINGS.automatic,
+    onClose: typeof source.onClose === 'boolean' ? source.onClose : DEFAULT_SETTINGS.onClose,
     intervalHours: INTERVAL_CHOICES.includes(source.intervalHours) ? source.intervalHours : DEFAULT_SETTINGS.intervalHours,
     keepDays:
       Number.isInteger(source.keepDays) && source.keepDays >= KEEP_DAYS_RANGE.min && source.keepDays <= KEEP_DAYS_RANGE.max
@@ -350,18 +373,43 @@ export async function loadSettings() {
   return settings;
 }
 
-async function checkFolderWritable(folder) {
-  const stat = await withTimeout(
-    fsp.stat(folder),
-    FOLDER_RESPONSE_TIMEOUT_MS,
-    Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })
-  );
+const folderTimedOut = () => Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+
+async function probeFolder(folder) {
+  const stat = await fsp.stat(folder);
   if (!stat.isDirectory()) {
     throw Object.assign(new Error('not a folder'), { code: 'ENOTDIR' });
   }
   const probe = path.join(folder, `.adurofie-write-test-${crypto.randomBytes(4).toString('hex')}`);
   await fsp.writeFile(probe, 'ok');
   await fsp.rm(probe, { force: true });
+}
+
+// Tests replace the probe to stand in for a network folder that never answers
+let folderProbe = probeFolder;
+export function setFolderProbeForTests(probe) {
+  folderProbe = probe || probeFolder;
+}
+
+/**
+ * Can the app write in folder? A folder that doesn't answer within timeoutMs
+ * (an offline network folder, a sleeping drive) fails with ETIMEDOUT.
+ */
+async function checkFolderWritable(folder, { timeoutMs = FOLDER_RESPONSE_TIMEOUT_MS } = {}) {
+  await withTimeout(folderProbe(folder), timeoutMs, folderTimedOut());
+}
+
+/**
+ * The settings the Settings page shows and edits
+ */
+export function publicSettings(settings) {
+  return {
+    automatic: settings.automatic,
+    onClose: settings.onClose,
+    intervalHours: settings.intervalHours,
+    keepDays: settings.keepDays,
+    mirrorFolder: settings.mirrorFolder,
+  };
 }
 
 /**
@@ -377,6 +425,12 @@ export async function saveSettings(patch = {}) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'automatic must be true or false');
     }
     next.automatic = patch.automatic;
+  }
+  if (patch.onClose !== undefined) {
+    if (typeof patch.onClose !== 'boolean') {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'onClose must be true or false');
+    }
+    next.onClose = patch.onClose;
   }
   if (patch.intervalHours !== undefined) {
     const hours = Number(patch.intervalHours);
@@ -425,8 +479,23 @@ export async function saveSettings(patch = {}) {
   return next;
 }
 
+/**
+ * readStatus() keeps only these keys, so a new one must be added here.
+ * lastClose: the backup when the app last closed, { startedAt, ok: null }
+ * while it runs (still null at the next start: the app was closed before it
+ * finished), then { at, ran, ok, reason, name, durationMs, mirror }.
+ */
 function emptyStatus() {
-  return { lastSuccess: {}, lastAttempt: {}, lastMirror: null, lastMirrorSuccessAt: null, lastRestore: null, preUpdate: null, notices: [] };
+  return {
+    lastSuccess: {},
+    lastAttempt: {},
+    lastMirror: null,
+    lastMirrorSuccessAt: null,
+    lastRestore: null,
+    lastClose: null,
+    preUpdate: null,
+    notices: [],
+  };
 }
 
 async function readStatus() {
@@ -652,10 +721,17 @@ function describeDifference(expected, actual) {
   return null;
 }
 
+// SQLite's total_changes(): rows this connection has inserted, updated or
+// deleted since it opened. O(1), no table is read.
+function totalChanges(connection) {
+  return connection.prepare('SELECT total_changes()').pluck().get();
+}
+
 /**
  * Snapshot the live database into file while holding the app's only pooled
  * connection, so no request can write in between. Returns the row counts and
- * migrations seen at that moment, to check the copy against.
+ * migrations seen at that moment, to check the copy against, and the change
+ * count the copy holds (see changedSinceLastBackup).
  */
 async function snapshotLiveDatabase(file) {
   const connection = await db.client.acquireConnection();
@@ -664,7 +740,11 @@ async function snapshotLiveDatabase(file) {
       // totalPages 0: another program held a lock and nothing was copied
       const result = await connection.backup(file, { progress: () => PAGES_PER_STEP });
       if (result.totalPages > 0) {
-        return { counts: countRows(connection), migrations: listAppliedMigrations(connection) };
+        return {
+          counts: countRows(connection),
+          migrations: listAppliedMigrations(connection),
+          changes: { connection, count: totalChanges(connection) },
+        };
       }
       await fsp.rm(file, { force: true }).catch(() => {});
       await sleep(500 * attempt);
@@ -717,13 +797,60 @@ async function verifyCopy(file, expected) {
 // ---------------------------------------------------------------------------
 // One job at a time (backups, restores, first-run setup)
 
+// The job running now (auto, manual, pre-update, pre-restore, restore,
+// mirror, setup) and, for a restore, its phase: 'checking' (the backup is
+// copied here and checked; nothing has changed yet), 'replacing' (inside
+// maintenance: the safety copy, then the copy into the live file) and
+// 'finishing' (the copy committed; migrations and records). The desktop app
+// follows these (src/index.js forwards them) to decide what closing does.
 let currentJob = null;
+let currentPhase = null;
+let currentJobDone = null;
+const jobListeners = new Set();
 
 export function getCurrentJob() {
   return currentJob;
 }
 
-export async function withJobLock(kind, fn) {
+export function getJobState() {
+  return { job: currentJob, phase: currentPhase };
+}
+
+/**
+ * Call listener({ job, phase }) whenever a job starts, changes phase or ends.
+ * Returns a function that stops listening.
+ */
+export function onJobChange(listener) {
+  jobListeners.add(listener);
+  return () => jobListeners.delete(listener);
+}
+
+function publishJobState() {
+  const state = getJobState();
+  for (const listener of jobListeners) {
+    try {
+      listener(state);
+    } catch (error) {
+      log.warn({ err: error }, 'A job listener failed');
+    }
+  }
+}
+
+function setJobPhase(phase) {
+  if (currentJob && currentPhase !== phase) {
+    currentPhase = phase;
+    publishJobState();
+  }
+}
+
+/**
+ * Resolves when no job is running (at once if none is)
+ */
+export function waitForCurrentJob() {
+  return currentJobDone || Promise.resolve();
+}
+
+export async function withJobLock(kind, fn, { phase = null } = {}) {
   if (currentJob) {
     throw new ApiError(
       409,
@@ -734,10 +861,92 @@ export async function withJobLock(kind, fn) {
     );
   }
   currentJob = kind;
+  currentPhase = phase;
+  let done;
+  currentJobDone = new Promise((resolve) => {
+    done = resolve;
+  });
+  publishJobState();
   try {
     return await fn();
   } finally {
     currentJob = null;
+    currentPhase = null;
+    currentJobDone = null;
+    done();
+    publishJobState();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What changed since the last backup (for the backup when the app closes)
+//
+// The app has one pooled connection, so the same connection with the same
+// total_changes() as when the last backup was taken means nothing was saved
+// since. null: unknown (treated as changed). A new connection counts as
+// changed too.
+let backedUpState = null;
+// The data this start found was saved after the newest backup (the PC was
+// switched off with Adurofie open, "Close now" or the time limit cut the
+// backup at closing short, the app crashed): the first scheduled check backs
+// it up, however recent the last automatic backup is
+let earlierWorkNotBackedUp = false;
+
+async function readChangeState() {
+  const connection = await db.client.acquireConnection();
+  try {
+    return { connection, count: totalChanges(connection) };
+  } finally {
+    await db.client.releaseConnection(connection);
+  }
+}
+
+/**
+ * Has anything been saved since the last automatic or manual backup made by
+ * this run of the app (or since a start whose data was already backed up)?
+ * A sign-in or the licence check count too: when in doubt, back up.
+ */
+export async function changedSinceLastBackup() {
+  if (!backedUpState) {
+    return true;
+  }
+  const { connection, count } = await readChangeState();
+  return connection !== backedUpState.connection || count !== backedUpState.count;
+}
+
+/**
+ * Called by initializeDatabase() once the app has started. Data saved in an
+ * earlier run counts as backed up only if the newest backup on this PC was
+ * started after pharmacy.db was last written (its time, read before this
+ * start wrote to the file). Otherwise - the PC was switched off with
+ * Adurofie open, "Close now" was used, the app crashed - the first scheduled
+ * check backs it up (runScheduledBackupIfDue), and so does closing.
+ */
+export async function recordStartupBaseline({ databaseModifiedMs = null, now = new Date() } = {}) {
+  backedUpState = null;
+  earlierWorkNotBackedUp = false;
+  if (!databaseModifiedMs) {
+    return false;
+  }
+  try {
+    const { backups, settingsFile } = getFolders();
+    const installId = (await readJson(settingsFile))?.installId || null;
+    const newest = newestNotInFuture(
+      await listBackupFiles(backups),
+      (entry) => ['auto', 'manual'].includes(entry.kind) && (!installId || entry.installId === installId),
+      now
+    );
+    // A backup's name records when it started, to the second, rounded down:
+    // anything written before then is in it
+    if (!newest || new Date(newest.createdAt).getTime() <= databaseModifiedMs) {
+      earlierWorkNotBackedUp = true;
+      return false;
+    }
+    backedUpState = await readChangeState();
+    return true;
+  } catch (error) {
+    log.warn({ err: error }, 'Could not tell whether the data was backed up before this start');
+    return false;
   }
 }
 
@@ -777,19 +986,24 @@ async function describeFile(file) {
 /**
  * Copy a finished backup to the extra folder and check the copy byte for byte.
  * Never throws: a missing USB drive must not fail the backup itself.
+ * folderTimeoutMs bounds each look at the folder (not the copy itself).
  */
-async function copyToMirror(file, settings) {
+async function copyToMirror(file, settings, { folderTimeoutMs = FOLDER_RESPONSE_TIMEOUT_MS } = {}) {
   const folder = settings.mirrorFolder;
   const target = path.join(folder, path.basename(file));
   const partial = target + '.partial';
   try {
-    await checkFolderWritable(folder);
+    await checkFolderWritable(folder, { timeoutMs: folderTimeoutMs });
     const size = (await fsp.stat(file)).size;
-    const free = await freeBytes(folder);
+    const free = await withTimeout(freeBytes(folder), folderTimeoutMs, folderTimedOut());
     if (free !== null && free < size + 64 * 1024 * 1024) {
       throw Object.assign(new Error('not enough space'), { code: 'ENOSPC' });
     }
-    await removePartials(folder, { installId: settings.installId, olderThanMs: 60 * 60 * 1000 });
+    await withTimeout(
+      removePartials(folder, { installId: settings.installId, olderThanMs: 60 * 60 * 1000 }),
+      folderTimeoutMs,
+      folderTimedOut()
+    );
     await fsp.copyFile(file, partial);
     await syncFile(partial);
     const [original, copy] = await Promise.all([sha256(file), sha256(partial)]);
@@ -808,20 +1022,24 @@ async function copyToMirror(file, settings) {
 
 /**
  * Does the extra folder need a copy of this backup? Every manual backup is
- * copied; automatic ones at most every few hours (cloud quotas, mobile data).
+ * copied; automatic ones at most every few hours (cloud quotas, mobile data),
+ * or every minHours (the backup when the app closes: 1 hour).
  */
-async function mirrorNeedsCopy(settings, kind, now = new Date()) {
+async function mirrorNeedsCopy(settings, kind, now = new Date(), {
+  minHours = MIRROR_MIN_HOURS_BETWEEN_COPIES,
+  folderTimeoutMs = FOLDER_RESPONSE_TIMEOUT_MS,
+} = {}) {
   if (!settings.mirrorFolder) return false;
   if (kind === 'manual') return true;
   let entries = [];
   try {
-    entries = (await withTimeout(listBackupFiles(settings.mirrorFolder), FOLDER_RESPONSE_TIMEOUT_MS, new Error('timed out')))
+    entries = (await withTimeout(listBackupFiles(settings.mirrorFolder), folderTimeoutMs, folderTimedOut()))
       .filter((e) => e.installId === settings.installId);
   } catch {
     return true; // copyToMirror reports why the folder can't be used
   }
   const newest = newestNotInFuture(entries, () => true, now);
-  return !newest || now.getTime() - new Date(newest.createdAt).getTime() >= MIRROR_MIN_HOURS_BETWEEN_COPIES * 3600 * 1000;
+  return !newest || now.getTime() - new Date(newest.createdAt).getTime() >= minHours * 3600 * 1000;
 }
 
 async function recordMirrorResult(mirror) {
@@ -834,8 +1052,11 @@ async function recordMirrorResult(mirror) {
 /**
  * protect: files rotation must keep whatever their age (the backup about to
  * be restored, which may itself be an old safety copy)
+ * mirror: { minHours, folderTimeoutMs, onStart } for the copy to the extra
+ * folder (the backup when the app closes). onStart(backup) is awaited before
+ * the copy starts, once the backup on this PC is complete.
  */
-async function createBackupUnlocked(kind, { protect = [] } = {}) {
+async function createBackupUnlocked(kind, { protect = [], mirror: mirrorOptions = {} } = {}) {
   if (!BACKUP_KINDS.includes(kind)) {
     throw new Error(`Unknown backup kind: ${kind}`);
   }
@@ -863,8 +1084,18 @@ async function createBackupUnlocked(kind, { protect = [] } = {}) {
     await fsp.rm(partial + '-journal', { force: true }).catch(() => {});
     partial = null;
 
+    // Everything saved up to the snapshot is in a backup now
+    if (kind === 'auto' || kind === 'manual') {
+      backedUpState = expected.changes;
+    }
+
     const backup = await describeFile(file);
-    const mirror = !SAFETY_KINDS.has(kind) && (await mirrorNeedsCopy(settings, kind)) ? await copyToMirror(file, settings) : null;
+    const { minHours, folderTimeoutMs, onStart } = mirrorOptions;
+    let mirror = null;
+    if (!SAFETY_KINDS.has(kind) && (await mirrorNeedsCopy(settings, kind, new Date(), { minHours, folderTimeoutMs }))) {
+      await onStart?.(backup);
+      mirror = await copyToMirror(file, settings, { folderTimeoutMs });
+    }
     await rotateFolder(folder, settings, { protect: [file, ...protect] });
     const durationMs = Date.now() - startedAt;
     await updateStatus((status) => {
@@ -896,6 +1127,156 @@ export function createBackup(kind) {
   return withJobLock(kind, () => createBackupUnlocked(kind));
 }
 
+// ---------------------------------------------------------------------------
+// The backup when the app closes
+
+async function recordClose(lastClose) {
+  await updateStatus((status) => {
+    status.lastClose = lastClose;
+  });
+}
+
+/**
+ * Why no backup is needed at closing, or null if one is
+ */
+async function closeBackupSkipReason() {
+  const users = await db('users').count('id as count').first();
+  if (!Number(users?.count || 0)) {
+    return 'not-set-up';
+  }
+  // The free plan: no backup and nothing said, as for the automatic ones
+  if (!(await isBackupLicensed())) {
+    return 'not-licensed';
+  }
+  const settings = await loadSettings();
+  if (!settings.automatic || !settings.onClose) {
+    return 'disabled';
+  }
+  if (!(await changedSinceLastBackup())) {
+    return 'no-changes';
+  }
+  return null;
+}
+
+async function closeBackupLocked({ onStage, mirrorMinHours, folderTimeoutMs }) {
+  const startedAt = new Date();
+  // Still { ok: null } at the next start if the app was closed before the end
+  await recordClose({ startedAt: startedAt.toISOString(), ok: null });
+  onStage('backup');
+  try {
+    const { backup, mirror } = await createBackupUnlocked('auto', {
+      mirror: {
+        minHours: mirrorMinHours,
+        folderTimeoutMs,
+        // The backup on this PC is complete: record it before the copy to the
+        // extra folder, which "Close now" may cut off
+        onStart: async (made) => {
+          const folder = (await loadSettings()).mirrorFolder;
+          await recordClose({
+            startedAt: startedAt.toISOString(),
+            at: new Date().toISOString(),
+            ran: true,
+            ok: true,
+            name: made.name,
+            durationMs: Date.now() - startedAt.getTime(),
+            mirror: { ok: null, folder },
+          });
+          onStage('mirror', { folder });
+        },
+      },
+    });
+    const durationMs = Date.now() - startedAt.getTime();
+    const mirrorResult = mirror ? { ok: mirror.ok, folder: mirror.folder, error: mirror.error } : null;
+    await recordClose({
+      startedAt: startedAt.toISOString(),
+      at: new Date().toISOString(),
+      ran: true,
+      ok: true,
+      name: backup.name,
+      durationMs,
+      mirror: mirrorResult,
+    });
+    log.info({ file: backup.path, durationMs, mirror: mirror?.ok ?? null }, 'Backup at closing finished');
+    return { ran: true, ok: true, name: backup.name, path: backup.path, durationMs, mirror: mirrorResult };
+  } catch (error) {
+    // createBackupUnlocked has recorded and logged the failure itself
+    const durationMs = Date.now() - startedAt.getTime();
+    await recordClose({
+      startedAt: startedAt.toISOString(),
+      at: new Date().toISOString(),
+      ran: true,
+      ok: false,
+      reason: 'failed',
+      code: error.code || 'BACKUP_FAILED',
+      message: error.message,
+      durationMs,
+    });
+    return { ran: true, ok: false, reason: 'failed', code: error.code || 'BACKUP_FAILED', message: error.message, durationMs };
+  }
+}
+
+/**
+ * The backup made when the app closes (the desktop app asks for it over IPC,
+ * see src/index.js and electron/closeFlow.js). It is an automatic backup -
+ * same file name, rotation and extra copy rules (the extra folder gets it if
+ * its newest copy is over an hour old) - made only if something was saved
+ * since the last backup, on a plan with backups, with automatic backups and
+ * "Also back up when Adurofie closes" on. status.lastClose records it.
+ *
+ * Another backup that is running is waited for (it may already hold
+ * everything); a restore is not: the result says so, and the desktop app
+ * decides. onStage(stage, details) tells the app when there is something to
+ * wait for, so it shows its window only then: 'waiting' (another backup is
+ * running; details.job), 'backup' (a backup starts) and 'mirror' (the backup
+ * on this PC is done and is being copied to details.folder).
+ *
+ * Resolves with { ran, ok, reason, name, path, durationMs, mirror, job, phase }.
+ */
+export async function runCloseBackup({
+  onStage = () => {},
+  waitForJobMs = CLOSE_WAIT_FOR_JOB_MS,
+  mirrorMinHours = CLOSE_MIRROR_MIN_HOURS,
+  folderTimeoutMs = CLOSE_FOLDER_TIMEOUT_MS,
+} = {}) {
+  if (!getDatabaseFile()) {
+    return { ran: false, reason: 'no-database-file' };
+  }
+  const deadline = Date.now() + waitForJobMs;
+  let saidWaiting = false;
+  for (;;) {
+    if (currentJob === 'restore' || isInMaintenance()) {
+      return { ran: false, reason: 'restore-running', job: 'restore', phase: currentPhase };
+    }
+    if (currentJob) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return { ran: false, reason: 'busy', job: currentJob };
+      }
+      if (!saidWaiting) {
+        saidWaiting = true;
+        onStage('waiting', { job: currentJob });
+      }
+      await withTimeout(waitForCurrentJob(), remaining, new Error('timed out')).catch(() => {});
+      continue;
+    }
+
+    const skip = await closeBackupSkipReason();
+    if (skip) {
+      if (skip === 'no-changes') {
+        await recordClose({ at: new Date().toISOString(), ran: false, ok: true, reason: 'no-changes' });
+      }
+      return { ran: false, reason: skip };
+    }
+    try {
+      return await withJobLock('auto', () => closeBackupLocked({ onStage, mirrorMinHours, folderTimeoutMs }));
+    } catch (error) {
+      // closeBackupLocked never throws: another job took the lock after the
+      // checks above (e.g. the scheduler). Wait for it and look again.
+      if (error.code !== 'JOB_IN_PROGRESS') throw error;
+    }
+  }
+}
+
 /**
  * At startup, before migrations change an existing database, keep a copy of
  * it. It must never stop the app from starting:
@@ -922,6 +1303,13 @@ export async function takePreUpdateSafetyCopy() {
   if (status.preUpdate?.startedAt) {
     // Kept until the migrations finish, so a start killed while migrating
     // doesn't spend its time on another copy either
+    const earlierCopy = status.preUpdate.copy?.path;
+    if (earlierCopy && fs.existsSync(earlierCopy)) {
+      // The previous start finished its copy and was closed while migrating:
+      // migrations run in one transaction, so that copy still holds this data
+      log.info({ file: earlierCopy }, 'Previous start did not finish; its safety copy is kept for this update');
+      return { skipped: true, copy: earlierCopy };
+    }
     await updateStatus((s) =>
       addNotice(s, 'PRE_UPDATE_SKIPPED', 'The safety copy before the last update was skipped because the previous start didn\'t finish.')
     );
@@ -929,12 +1317,16 @@ export async function takePreUpdateSafetyCopy() {
     return { skipped: true };
   }
 
+  const startedAt = new Date().toISOString();
   await updateStatus((s) => {
-    s.preUpdate = { startedAt: new Date().toISOString() };
+    s.preUpdate = { startedAt };
   });
   try {
     const result = await createBackup('pre-update');
     log.info({ file: result.backup.path, pending: pending.length }, 'Safety copy taken before updating the database');
+    await updateStatus((s) => {
+      s.preUpdate = { startedAt, copy: { name: result.backup.name, path: result.backup.path } };
+    });
     return result;
   } catch (error) {
     log.error({ err: error }, 'Safety copy before the database update failed; updating anyway');
@@ -1197,9 +1589,74 @@ async function copyIntoLiveDatabase(sourceFile, { onCommitted = () => {} } = {})
   }
 }
 
+// ---------------------------------------------------------------------------
+// The restore marker (restore-pending.json)
+//
+// Written when a restore starts. While the backup is copied here and checked
+// it says only that ({ phase: 'checking' }): nothing has changed yet. Before
+// the live file is touched it is rewritten with what the next start needs if
+// the app is closed (or the PC switched off) part-way: { phase: 'replacing',
+// token, source, safetyCopy, firstRun, actor, ... }.
+//
+// token is a random number written into the staged copy's header (PRAGMA
+// user_version, which the app doesn't otherwise use). The live file holds it
+// exactly when the copy committed - also after SQLite rolled back a copy cut
+// off part-way, or after the safety copy was put back - so the next start
+// can tell "restored" from "nothing changed" without guessing from the data.
+
 async function writePendingRestore(marker) {
   const { pendingRestoreFile } = getFolders();
   await writeJsonAtomic(pendingRestoreFile, marker);
+}
+
+/**
+ * Write a new token into the staged copy. Returns it, or null if the copy
+ * can't be written to (an interrupted restore is then reported in general
+ * terms, as before).
+ */
+async function stampRestoreToken(staged) {
+  const token = crypto.randomInt(1, 2 ** 31 - 1);
+  try {
+    // A copy of a read-only file is read-only too
+    await fsp.chmod(staged, 0o666);
+    const copy = new Database(staged, { fileMustExist: true });
+    try {
+      copy.pragma(`user_version = ${token}`);
+    } finally {
+      copy.close();
+    }
+    return token;
+  } catch (error) {
+    log.warn({ err: error }, 'Could not mark the staged backup for the restore');
+    return null;
+  }
+}
+
+async function readLiveRestoreToken() {
+  const rows = await db.raw('PRAGMA user_version');
+  return Number(rows?.[0]?.user_version);
+}
+
+/**
+ * Remove the token from the live file once the restore is recorded. Never
+ * throws: a token left behind only matters if a later restore drew the same
+ * random number.
+ */
+async function clearRestoreToken() {
+  try {
+    await db.raw('PRAGMA user_version = 0');
+  } catch (error) {
+    log.warn({ err: error }, 'Could not clear the restore mark');
+  }
+}
+
+function restoredFileName(marker) {
+  return marker?.sourceName || marker?.source || 'a backup';
+}
+
+function restoreCancelledMessage(marker) {
+  return `Adurofie was closed before the restore of ${restoredFileName(marker)} replaced your data, so nothing was changed. ` +
+    'Restore the backup again if you still need it.';
 }
 
 /**
@@ -1220,7 +1677,8 @@ async function clearPendingRestore() {
  * The audit row goes into the restored database, under the restoring user if
  * they exist there, else the restored pharmacy's owner
  */
-async function auditRestore({ preview, safetyCopy, actor }) {
+async function auditRestore({ preview, safetyCopy, actor, finishedAtStart = false }) {
+  const when = finishedAtStart ? ' (finished when Adurofie started again)' : '';
   try {
     const organization = await db('organizations').orderBy('created_at').first('id');
     let user = actor?.id ? await db('users').where('id', actor.id).first('id') : null;
@@ -1237,9 +1695,14 @@ async function auditRestore({ preview, safetyCopy, actor }) {
       entityType: 'backup',
       action: 'restore',
       description: actor?.username
-        ? `Data restored from backup ${preview.file.name} by ${actor.username}`
-        : `Data restored from backup ${preview.file.name} during first-run setup`,
-      metadata: { file: preview.file.path, safetyCopy: safetyCopy?.path || null, actor: actor?.username || null },
+        ? `Data restored from backup ${preview.file.name} by ${actor.username}${when}`
+        : `Data restored from backup ${preview.file.name} during first-run setup${when}`,
+      metadata: {
+        file: preview.file.path,
+        safetyCopy: safetyCopy?.path || null,
+        actor: actor?.username || null,
+        ...(finishedAtStart ? { finishedAtStart: true } : {}),
+      },
     });
   } catch (error) {
     log.warn({ err: error }, 'Could not record the restore in the audit trail');
@@ -1264,13 +1727,21 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
     const folders = getFolders();
     const chosen = await precheckBackupFile(filePath);
 
-    // Work from a copy on this PC: the original can't change, disappear (USB
-    // unplugged) or be rotated away while it is being restored
-    const liveSize = (await fsp.stat(folders.databaseFile)).size;
-    await requireFreeSpace(folders.dataDir, chosen.sizeBytes + 2 * liveSize + Math.max(0, chosen.sizeBytes - liveSize), 'a restore');
-    await fsp.mkdir(folders.staging, { recursive: true });
-    const staged = path.join(folders.staging, `${crypto.randomBytes(6).toString('hex')}.db`);
+    // Recorded while the backup is still being checked too, so a restore cut
+    // off now is reported at the next start ("nothing was changed")
+    const startedAt = new Date().toISOString();
+    await writePendingRestore({ phase: 'checking', startedAt, source: chosen.path, sourceName: chosen.name });
+    // Set once the marker describes the replacement: from then on the steps
+    // below remove it, or leave it for the next start to recover
+    let markerHandedOver = false;
+    let staged = null;
     try {
+      // Work from a copy on this PC: the original can't change, disappear (USB
+      // unplugged) or be rotated away while it is being restored
+      const liveSize = (await fsp.stat(folders.databaseFile)).size;
+      await requireFreeSpace(folders.dataDir, chosen.sizeBytes + 2 * liveSize + Math.max(0, chosen.sizeBytes - liveSize), 'a restore');
+      await fsp.mkdir(folders.staging, { recursive: true });
+      staged = path.join(folders.staging, `${crypto.randomBytes(6).toString('hex')}.db`);
       try {
         await fsp.copyFile(chosen.path, staged);
       } catch (error) {
@@ -1281,20 +1752,39 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
       if (setupLogin) {
         await checkBackupLogin(staged, setupLogin);
       }
+      const token = await stampRestoreToken(staged);
 
       return await runInMaintenance(
         async () => {
+          setJobPhase('replacing');
           // A PC with no users is a fresh install (first-run restore): its copy
           // is only needed to roll a failed restore back, not to undo one
           const users = await db('users').count('id as count').first();
           const firstRun = !Number(users?.count || 0);
           const safetyCopy = (await createBackupUnlocked('pre-restore', { protect: [chosen.path] })).backup;
-          await writePendingRestore({ startedAt: new Date().toISOString(), source: chosen.path, safetyCopy: safetyCopy.path });
+          await writePendingRestore({
+            phase: 'replacing',
+            startedAt,
+            source: chosen.path,
+            sourceName: chosen.name,
+            dataAsOf: preview.dataAsOf || chosen.createdAt,
+            safetyCopy: safetyCopy.path,
+            safetyCopyName: safetyCopy.name,
+            token,
+            firstRun,
+            actor: actor ? { id: actor.id, username: actor.username } : null,
+          });
+          markerHandedOver = true;
 
           let step = 'copy';
           let changed = false;
           try {
-            await copyIntoLiveDatabase(staged, { onCommitted: () => { changed = true; } });
+            await copyIntoLiveDatabase(staged, {
+              onCommitted: () => {
+                changed = true;
+                setJobPhase('finishing');
+              },
+            });
             step = 'update';
             await db.migrate.latest();
             step = 'sign-out';
@@ -1358,15 +1848,25 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
             };
           });
           await clearPendingRestore();
+          // Only now: until the restore is recorded, a next start must still
+          // see from the token that the data was replaced
+          await clearRestoreToken();
+          // The restored data counts as backed up: closing now needs no backup
+          backedUpState = await readChangeState().catch(() => null);
           log.info({ file: chosen.path, safetyCopy: keptCopy?.path || null }, 'Backup restored');
           return { restored: preview, safetyCopy: keptCopy };
         },
         { ownRequests }
       );
     } finally {
-      await fsp.rm(staged, { force: true }).catch(() => {});
+      if (!markerHandedOver) {
+        await clearPendingRestore();
+      }
+      if (staged) {
+        await fsp.rm(staged, { force: true }).catch(() => {});
+      }
     }
-  });
+  }, { phase: 'checking' });
 }
 
 /**
@@ -1411,6 +1911,14 @@ export async function readInterruptedRestore() {
       await clearPendingRestore();
       return null;
     }
+    if (marker.phase === 'checking') {
+      // Cut off while the backup was being copied here or checked: the data
+      // was never touched
+      await updateStatus((s) => addNotice(s, 'RESTORE_CANCELLED', restoreCancelledMessage(marker)));
+      await clearPendingRestore();
+      log.warn({ marker }, 'A restore was cut off before it changed anything');
+      return null;
+    }
     return marker;
   } catch {
     return null;
@@ -1433,13 +1941,89 @@ export async function undoInterruptedRestore(marker) {
   return true;
 }
 
-export async function finishInterruptedRestore(marker) {
-  await db('sessions').delete();
-  await updateStatus((status) =>
-    addNotice(status, 'RESTORE_INTERRUPTED', 'A restore was interrupted when Adurofie closed. Everyone was signed out; check that the data is what you expect.')
-  );
+/**
+ * Did the copy of an interrupted restore reach the live file? 'restored',
+ * 'cancelled', or 'unknown' for a marker without a token (1.2.0)
+ */
+async function interruptedRestoreOutcome(marker) {
+  if (!Number.isInteger(marker?.token)) {
+    return 'unknown';
+  }
+  try {
+    return (await readLiveRestoreToken()) === marker.token ? 'restored' : 'cancelled';
+  } catch (error) {
+    log.warn({ err: error }, 'Could not read the restore mark');
+    return 'unknown';
+  }
+}
+
+async function removeCopyOfEmptyDatabase(marker) {
+  // A first-run restore's safety copy is a copy of an empty database:
+  // nothing anyone would restore (as restoreBackup does)
+  if (marker.firstRun && marker.safetyCopy) {
+    await retryFs(() => fsp.rm(marker.safetyCopy, { force: true })).catch(() => {});
+  }
+}
+
+/**
+ * Called by initializeDatabase() once the data left by a restore that was
+ * cut off can be used (migrations ran, or undoInterruptedRestore put the
+ * safety copy back: undone). Says at Settings > Backup & Restore what
+ * happened, and returns it:
+ * - 'restored': the backup's data is in place. Everyone is signed out and the
+ *   restore is recorded as if it had finished (Undo banner, audit row).
+ * - 'cancelled': the copy never reached the live file; nothing changed.
+ * - 'undone': the restored data couldn't be updated; the safety copy is back.
+ * - 'unknown': a marker from 1.2.0 without a token; everyone is signed out.
+ */
+export async function finishInterruptedRestore(marker, { undone = false } = {}) {
+  const outcome = undone ? 'undone' : await interruptedRestoreOutcome(marker);
+  const name = restoredFileName(marker);
+
+  if (outcome === 'cancelled') {
+    await removeCopyOfEmptyDatabase(marker);
+    await updateStatus((status) => addNotice(status, 'RESTORE_CANCELLED', restoreCancelledMessage(marker)));
+  } else {
+    await db('sessions').delete();
+    if (outcome === 'restored') {
+      let keptCopy = marker.safetyCopy && fs.existsSync(marker.safetyCopy)
+        ? { name: marker.safetyCopyName || path.basename(marker.safetyCopy), path: marker.safetyCopy }
+        : null;
+      if (marker.firstRun) {
+        await removeCopyOfEmptyDatabase(marker);
+        keptCopy = null;
+      }
+      const actor = marker.actor?.username ? marker.actor : null;
+      await auditRestore({ preview: { file: { name, path: marker.source || null } }, safetyCopy: keptCopy, actor, finishedAtStart: true });
+      await updateStatus((status) => {
+        status.lastRestore = {
+          at: new Date().toISOString(),
+          from: { name, path: marker.source || null, dataAsOf: marker.dataAsOf || null },
+          safetyCopy: keptCopy,
+          firstRun: Boolean(marker.firstRun),
+          by: actor?.username || null,
+          finishedAtStart: true,
+        };
+        addNotice(
+          status,
+          'RESTORE_FINISHED_AT_START',
+          `Adurofie was closed during the restore of ${name}. The restore had already replaced your data, so it was finished when Adurofie started again. Everyone was signed out.`
+        );
+      });
+    } else if (outcome === 'unknown') {
+      await updateStatus((status) =>
+        addNotice(status, 'RESTORE_INTERRUPTED', 'A restore was interrupted when Adurofie closed. Everyone was signed out; check that the data is what you expect.')
+      );
+    }
+  }
   await clearPendingRestore();
-  log.warn({ marker }, 'Finished an interrupted restore');
+  if (outcome === 'restored') {
+    await clearRestoreToken();
+    // The restore may have been cut off before it set this (a WAL-mode backup)
+    await db.raw(`PRAGMA journal_mode = ${APP_JOURNAL_MODE}`).catch((error) => log.warn({ err: error }, 'Could not set the journal mode'));
+  }
+  log.warn({ marker, outcome }, 'Recovered from an interrupted restore');
+  return outcome;
 }
 
 // ---------------------------------------------------------------------------
@@ -1519,21 +2103,33 @@ export async function runScheduledBackupIfDue(now = new Date()) {
   const status = await readStatus();
   const lastAuto = status.lastAttempt.auto;
   const lastFailureAt = lastAuto && !lastAuto.ok ? lastAuto.at : null;
-  if (isBackupDue({ newestAutoAt: newestAuto?.createdAt, intervalHours: settings.intervalHours, lastFailureAt, now })) {
-    const result = await createBackup('auto');
-    return { ran: true, result };
-  }
-
-  // Catch up the extra folder, e.g. a USB drive that was plugged in again
-  const newestLocal = newestNotInFuture(local, (entry) => ['auto', 'manual'].includes(entry.kind) && entry.installId === settings.installId, now);
-  if (newestLocal && settings.mirrorFolder && (await mirrorNeedsCopy(settings, newestLocal.kind, now))) {
-    try {
-      await fsp.access(path.join(settings.mirrorFolder, newestLocal.name));
-    } catch {
-      const mirror = await withJobLock('mirror', () => copyToMirror(newestLocal.path, settings));
-      await recordMirrorResult(mirror);
-      return { ran: false, reason: 'not-due', mirror };
+  // Work from before this start that is in no backup yet (and none made
+  // since): due now, as if there were no automatic backup
+  const catchUp = earlierWorkNotBackedUp && !backedUpState;
+  try {
+    if (isBackupDue({ newestAutoAt: catchUp ? null : newestAuto?.createdAt, intervalHours: settings.intervalHours, lastFailureAt, now })) {
+      const result = await createBackup('auto');
+      return { ran: true, result };
     }
+
+    // Catch up the extra folder, e.g. a USB drive that was plugged in again
+    const newestLocal = newestNotInFuture(local, (entry) => ['auto', 'manual'].includes(entry.kind) && entry.installId === settings.installId, now);
+    if (newestLocal && settings.mirrorFolder && (await mirrorNeedsCopy(settings, newestLocal.kind, now))) {
+      try {
+        await fsp.access(path.join(settings.mirrorFolder, newestLocal.name));
+      } catch {
+        const mirror = await withJobLock('mirror', () => copyToMirror(newestLocal.path, settings));
+        await recordMirrorResult(mirror);
+        return { ran: false, reason: 'not-due', mirror };
+      }
+    }
+  } catch (error) {
+    // Someone else started a backup (Back up now, closing the app) while the
+    // checks above ran: theirs counts, try again at the next check
+    if (error.code === 'JOB_IN_PROGRESS') {
+      return { ran: false, reason: 'busy' };
+    }
+    throw error;
   }
   return { ran: false, reason: 'not-due' };
 }
@@ -1683,12 +2279,7 @@ export async function getBackupOverview() {
   return {
     licensed,
     health,
-    settings: {
-      automatic: settings.automatic,
-      intervalHours: settings.intervalHours,
-      keepDays: settings.keepDays,
-      mirrorFolder: settings.mirrorFolder,
-    },
+    settings: publicSettings(settings),
     choices: { intervalHours: INTERVAL_CHOICES, keepDays: KEEP_DAYS_RANGE },
     folders: { backups: folders.backups, safetyCopies: folders.safetyCopies },
     storage: {
@@ -1702,6 +2293,7 @@ export async function getBackupOverview() {
     lastMirror: status.lastMirror,
     lastMirrorSuccessAt: status.lastMirrorSuccessAt,
     lastRestore: status.lastRestore,
+    lastClose: status.lastClose,
     notices: status.notices,
     mirror: settings.mirrorFolder
       ? { folder: settings.mirrorFolder, newestCopyAt: mirrorNewest, sameDrive: isOnSameDrive(settings.mirrorFolder, folders.dataDir) }

@@ -3,12 +3,16 @@
  * 1. the backend's native modules (better-sqlite3) load;
  * 2. the backend starts on a fresh database and answers its health check;
  * 3. backups and restore work: a pharmacy is set up, makes a backup (SQLite's
- *    backup API, checked in a worker thread), and a second fresh install
- *    restores that backup in the first-run wizard and signs in to it.
+ *    backup API, checked in a worker thread), backs up what it saved next
+ *    when the app closes (the IPC message electron/closeFlow.js sends), and a
+ *    second fresh install restores the first backup in the first-run wizard
+ *    and signs in to it.
  *
  * Runs as electron-builder's afterPack hook, so a broken package fails the
  * build before an installer is made. To check an existing build:
  *   npm run verify:package [-- <unpacked app dir>]   (default: release/win-unpacked etc.)
+ * The same checks on the source tree (this Node.js and backend/):
+ *   npm run verify:package -- --source
  */
 
 import { execFileSync, spawn } from 'child_process';
@@ -58,9 +62,22 @@ function checkNativeModules(nodeExecutable, backendDir) {
 }
 
 /**
+ * Run a read-only query on a database file with the backend's better-sqlite3
+ * (and the Node.js that runs the backend)
+ */
+function queryFile(nodeExecutable, backendDir, file, sql, params = []) {
+  const betterSqlite3 = path.join(backendDir, 'node_modules', 'better-sqlite3');
+  const script =
+    `const db = require(${JSON.stringify(betterSqlite3)})(${JSON.stringify(file)}, { readonly: true, fileMustExist: true });` +
+    `console.log(JSON.stringify(db.prepare(${JSON.stringify(sql)}).all(...${JSON.stringify(params)})));` +
+    'db.close();';
+  return JSON.parse(execFileSync(nodeExecutable, ['-e', script], { encoding: 'utf8' }));
+}
+
+/**
  * Start the backend the way electron/main.js does (IPC "ready" message, any
  * free loopback port, a client token), with its data in dataDir. Resolves
- * once /api/v1/health answers, with { port, request(), stop() }.
+ * once /api/v1/health answers, with { port, request(), ask(), stop() }.
  */
 function startBackend(nodeExecutable, backendDir, dataDir) {
   const clientToken = crypto.randomBytes(32).toString('hex');
@@ -68,6 +85,9 @@ function startBackend(nodeExecutable, backendDir, dataDir) {
   let exited = false;
   let exitInfo = null;
   let onExit = null;
+  // ask(): questions over IPC awaiting their {type: '<x>-result', id} answer
+  const pendingAnswers = new Map();
+  let nextAnswerId = 0;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -114,7 +134,18 @@ function startBackend(nodeExecutable, backendDir, dataDir) {
       exited = true;
       exitInfo = { code, signal };
       onExit?.();
+      for (const pending of pendingAnswers.values()) {
+        pending.reject(withOutput(new Error(`The backend exited (code: ${code}, signal: ${signal}) before answering.`)));
+      }
+      pendingAnswers.clear();
       fail(new Error(`The backend exited (code: ${code}, signal: ${signal}) before it was ready.`));
+    });
+    child.on('message', (message) => {
+      const pending = message?.id !== undefined ? pendingAnswers.get(message.id) : null;
+      if (pending && String(message.type).endsWith('-result')) {
+        pendingAnswers.delete(message.id);
+        pending.resolve(message);
+      }
     });
 
     child.on('message', async (message) => {
@@ -165,6 +196,32 @@ function startBackend(nodeExecutable, backendDir, dataDir) {
         return json.data;
       }
 
+      /**
+       * Send a message over IPC as the desktop app does and resolve with the
+       * backend's answer to it
+       */
+      function ask(question) {
+        nextAnswerId += 1;
+        const id = `verify-${nextAnswerId}`;
+        return new Promise((resolveAnswer, rejectAnswer) => {
+          const timer = setTimeout(() => {
+            pendingAnswers.delete(id);
+            rejectAnswer(withOutput(new Error(`No answer to ${question.type} within ${REQUEST_TIMEOUT_MS / 1000} seconds.`)));
+          }, REQUEST_TIMEOUT_MS);
+          pendingAnswers.set(id, {
+            resolve: (answer) => {
+              clearTimeout(timer);
+              resolveAnswer(answer);
+            },
+            reject: (error) => {
+              clearTimeout(timer);
+              rejectAnswer(error);
+            },
+          });
+          child.send({ ...question, id });
+        });
+      }
+
       function stop() {
         return new Promise((resolveStop) => {
           if (exited) {
@@ -193,7 +250,7 @@ function startBackend(nodeExecutable, backendDir, dataDir) {
       }
       settled = true;
       clearTimeout(timer);
-      resolve({ port: message.port, request, stop });
+      resolve({ port: message.port, request, ask, stop });
     });
   });
 }
@@ -234,6 +291,23 @@ async function checkBackupAndRestore(nodeExecutable, backendDir) {
         throw new Error(`The backup was reported as made, but ${backupFile} doesn't exist.`);
       }
       console.log(`Backup OK (${backup.name}, ${backup.sizeBytes} bytes, checked in a worker thread)`);
+
+      // Closing the app (electron/closeFlow.js asks over IPC): what was saved
+      // since that backup is backed up, and a second close has nothing to do
+      const product = await pharmacy.request('POST', '/products', { token, body: { name: 'Saved before closing' } });
+      const closing = await pharmacy.ask({ type: 'close-backup' });
+      if (!closing.ran || !closing.ok || !closing.path) {
+        throw new Error(`Closing made no backup: ${JSON.stringify(closing)}`);
+      }
+      const saved = queryFile(nodeExecutable, backendDir, closing.path, 'SELECT count(*) AS n FROM products WHERE id = ?', [product.id]);
+      if (saved[0]?.n !== 1) {
+        throw new Error(`The backup made when closing (${closing.path}) doesn't hold the product saved just before.`);
+      }
+      const again = await pharmacy.ask({ type: 'close-backup' });
+      if (again.ran || again.reason !== 'no-changes') {
+        throw new Error(`Closing again with nothing new should make no backup, but answered ${JSON.stringify(again)}`);
+      }
+      console.log(`Backup at closing OK (${closing.name}; nothing to back up the second time)`);
     } finally {
       await pharmacy.stop();
     }
@@ -274,6 +348,10 @@ async function verifyPackage(resourcesDir) {
   }
 
   console.log(`Verifying packaged backend in ${resourcesDir}`);
+  await verifyBackend(nodeExecutable, backendDir);
+}
+
+async function verifyBackend(nodeExecutable, backendDir) {
   checkNativeModules(nodeExecutable, backendDir);
   await checkBackupAndRestore(nodeExecutable, backendDir);
 }
@@ -293,13 +371,22 @@ export default async function afterPack(context) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const appOutDir = process.argv[2]
+  const fromSource = process.argv[2] === '--source';
+  const appOutDir = process.argv[2] && !fromSource
     ? path.resolve(process.argv[2])
     : path.join(__dirname, '..', 'release', DEFAULT_APP_OUT_DIRS[process.platform] ?? '');
 
   try {
-    await verifyPackage(getResourcesDir(appOutDir, process.platform));
-    console.log('Package verified');
+    if (fromSource) {
+      // backend/ with this Node.js (no package needed)
+      const backendDir = path.join(__dirname, '..', 'backend');
+      console.log(`Verifying the backend in ${backendDir} with Node.js ${process.version}`);
+      await verifyBackend(process.execPath, backendDir);
+      console.log('Backend verified');
+    } else {
+      await verifyPackage(getResourcesDir(appOutDir, process.platform));
+      console.log('Package verified');
+    }
   } catch (error) {
     console.error(`Package verification failed: ${error.message}`);
     process.exit(1);

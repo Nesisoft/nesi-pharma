@@ -29,6 +29,7 @@ import {
   openFolder,
   canPickFiles,
   describeBackupError,
+  describeLastClose,
   formatBytes,
   BACKUP_KIND_LABELS,
   SAFETY_COPY_DESCRIPTIONS,
@@ -36,6 +37,12 @@ import {
 } from '@/services/backup';
 
 const KIND_BADGES = { auto: 'primary', manual: 'success', 'pre-update': 'gray', 'pre-restore': 'warning' };
+const CLOSE_LINE_COLOURS = {
+  success: 'text-green-700 dark:text-green-300',
+  info: 'text-slate-600 dark:text-slate-300',
+  warning: 'text-amber-700 dark:text-amber-300',
+  error: 'text-red-700 dark:text-red-300',
+};
 const KEEP_DAY_CHOICES = [7, 14, 30, 60, 90];
 const LIST_LIMIT = 8;
 const UNDO_DAYS = 7;
@@ -204,6 +211,9 @@ export function BackupSettings({ onShowPlans }) {
       ? lastRestore
       : null;
   const undoAvailable = recentRestore && safetyCopies.some((c) => c.path === recentRestore.safetyCopy.path);
+  // "Also back up when Adurofie closes" works only with automatic backups on
+  const backsUpOnClose = settings.automatic && settings.onClose !== false;
+  const lastCloseLine = backsUpOnClose ? describeLastClose(status.lastClose, when) : null;
 
   const restoreDialog = (
     <RestoreBackupDialog
@@ -326,14 +336,16 @@ export function BackupSettings({ onShowPlans }) {
       </Card>
 
       {/* Schedule */}
-      <Card title="Automatic backups" subtitle="Made in the background while Adurofie PMS is open">
+      <Card
+        title="Automatic backups"
+        subtitle={backsUpOnClose ? 'Made in the background while Adurofie PMS is open, and when it closes' : 'Made in the background while Adurofie PMS is open'}
+      >
         <div className="space-y-4">
           <label className="flex items-center justify-between gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg cursor-pointer">
             <div>
               <p className="font-medium text-slate-900 dark:text-white">Back up automatically</p>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                If the PC was switched off, a backup is made a few minutes after the app opens. Use &quot;Back up now&quot; before
-                closing for the day to include the evening&apos;s sales.
+                If the PC was switched off, a backup is made a few minutes after the app opens.
               </p>
             </div>
             <input
@@ -342,6 +354,31 @@ export function BackupSettings({ onShowPlans }) {
               checked={settings.automatic}
               disabled={saving}
               onChange={(e) => save({ automatic: e.target.checked }, e.target.checked ? 'Automatic backups turned on' : 'Automatic backups turned off')}
+            />
+          </label>
+          <label
+            className={`flex items-center justify-between gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg ${settings.automatic ? 'cursor-pointer' : 'opacity-60'}`}
+          >
+            <div>
+              <p className="font-medium text-slate-900 dark:text-white">Also back up when Adurofie closes</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {settings.automatic
+                  ? 'Skipped if nothing was saved since the last backup. Close Adurofie before you switch off the PC, so the day\'s last sales are backed up.'
+                  : 'Turn on automatic backups to use this.'}
+              </p>
+              {lastCloseLine && (
+                <p className={`text-sm mt-1 ${CLOSE_LINE_COLOURS[lastCloseLine.tone]}`}>{lastCloseLine.text}</p>
+              )}
+            </div>
+            <input
+              type="checkbox"
+              className="w-5 h-5 text-blue-600 rounded"
+              aria-label="Also back up when Adurofie closes"
+              checked={backsUpOnClose}
+              disabled={saving || !settings.automatic}
+              onChange={(e) =>
+                save({ onClose: e.target.checked }, e.target.checked ? 'Adurofie will back up when it closes' : 'Adurofie won\'t back up when it closes')
+              }
             />
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -385,8 +422,9 @@ export function BackupSettings({ onShowPlans }) {
                   <p className="text-slate-600 dark:text-slate-300">The next backup will be copied here.</p>
                 )}
                 <p className="text-slate-500 dark:text-slate-400">
-                  Every &quot;Back up now&quot; is copied here, and an automatic backup at most every 6 hours. The newest backups
-                  and one a day for a week are kept. A USB drive is brought up to date within 10 minutes of plugging it in.
+                  Every &quot;Back up now&quot; is copied here, an automatic backup at most every 6 hours, and the backup when
+                  Adurofie closes if the newest copy here is over an hour old. The newest backups and one a day for a week are
+                  kept. A USB drive is brought up to date within 10 minutes of plugging it in.
                 </p>
                 {mirror?.sameDrive && (
                   <p className="text-amber-700 dark:text-amber-300">

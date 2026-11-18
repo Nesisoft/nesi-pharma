@@ -5,7 +5,18 @@
  * It creates the browser window and manages the application lifecycle.
  */
 
-import { app, BrowserWindow, shell, ipcMain, dialog, Tray, nativeImage, Notification, screen } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  shell,
+  ipcMain,
+  dialog,
+  Tray,
+  nativeImage,
+  Notification,
+  screen,
+  autoUpdater as nativeAutoUpdater,
+} from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import net from 'net';
@@ -16,6 +27,7 @@ import { createMenu } from './menu.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 import { loadWindowState, trackWindowState } from './windowState.js';
 import { licenceServerUrl } from './licenceServer.js';
+import { createCloseFlow, closingWindowText } from './closeFlow.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +35,9 @@ const __dirname = path.dirname(__filename);
 // Keep a global reference of the window object
 let mainWindow = null;
 let splashWindow = null;
+// The small window shown while closing waits for a backup or a restore
+let closingWindow = null;
+let closingView = null;
 let backendProcess = null;
 let tray = null;
 
@@ -85,8 +100,13 @@ const EXTERNAL_BACKEND_URL = isDev ? process.env.BACKEND_URL : undefined;
 const BACKEND_INSTANCE_ID = crypto.randomUUID();
 const BACKEND_CLIENT_TOKEN = crypto.randomBytes(32).toString('hex');
 const BACKEND_READY_TIMEOUT_MS = 60000;
-// Short, so the backend is gone before the NSIS updater force-closes the app
+// Short, so the backend is gone before the NSIS updater force-closes the app.
+// This kill is what bounds a stop: the backend's own 1.5 s exit timer can't
+// fire while a big backup step runs on its main thread.
 const BACKEND_STOP_TIMEOUT_MS = 2000;
+// A quit within this time of "Restart Now" is the update's (no backup at
+// closing: the installer stops the app about a second later anyway)
+const UPDATE_QUIT_WINDOW_MS = 10 * 1000;
 // Give up (and ask the user) after this many restarts without the backend
 // staying up for BACKEND_STABLE_AFTER_MS
 const MAX_CONSECUTIVE_BACKEND_RESTARTS = 3;
@@ -100,10 +120,18 @@ let backendPort = null;
 let backendBaseUrl = null;
 let backendStopping = false;
 let backendReadyAt = 0;
+// The running backend process has said it is ready (false while it starts)
+let backendReady = false;
+// The backend's backup or restore job, from its {type: 'job'} messages
+let backendJob = { job: null, phase: null };
+// Questions to the backend over IPC awaiting an answer, by id
+const pendingBackendRequests = new Map();
+let nextBackendRequestId = 0;
 let backendRestartCount = 0;
 let backendLogStream = null;
 let backendLogFailed = false;
 let isQuitting = false;
+let updateQuitRequestedAt = 0;
 
 function parsePort(value, fallback) {
   const port = Number.parseInt(value, 10);
@@ -304,6 +332,7 @@ function spawnBackend(nodeExecutable, port) {
     }
 
     backendProcess = child;
+    backendReady = false;
     let settled = false;
     let ready = false;
     let recentStderr = '';
@@ -317,6 +346,9 @@ function spawnBackend(nodeExecutable, port) {
       if (settled) return;
       settled = true;
       ready = true;
+      if (backendProcess === child) {
+        backendReady = true;
+      }
       clearTimeout(timer);
       resolve(actualPort);
     }
@@ -336,7 +368,15 @@ function spawnBackend(nodeExecutable, port) {
     });
 
     child.on('message', async (message) => {
-      if (message?.type === 'ready') {
+      if (message?.type === 'job') {
+        // A backup or restore started, changed phase or ended (also while
+        // the backend starts: the safety copy before an update)
+        if (backendProcess === child) {
+          setBackendJob(message);
+        }
+      } else if (message?.type === 'close-backup-stage' || message?.type === 'close-backup-result') {
+        handleBackendAnswer(child, message);
+      } else if (message?.type === 'ready') {
         if (await isBackendHealthy(`http://${BACKEND_HOST}:${message.port}`, BACKEND_INSTANCE_ID)) {
           succeed(message.port);
         } else {
@@ -358,8 +398,11 @@ function spawnBackend(nodeExecutable, port) {
 
     child.on('exit', (code, signal) => {
       writeBackendLog(`[${new Date().toISOString()}] Backend exited (code: ${code}, signal: ${signal})\n`);
+      settleBackendRequests(child);
       if (backendProcess === child) {
         backendProcess = null;
+        backendReady = false;
+        setBackendJob({ job: null, phase: null });
       }
       if (ready) {
         handleUnexpectedBackendExit(nodeExecutable, code);
@@ -411,7 +454,9 @@ async function startBackend() {
  * Restart the backend if it dies while the app is running
  */
 async function handleUnexpectedBackendExit(nodeExecutable, code) {
-  if (isQuitting || backendStopping) {
+  // Closing (also while it waits for a backup or a restore): the app is
+  // about to quit, so don't restart the backend or reload the window
+  if (isQuitting || backendStopping || closeFlow.isClosing()) {
     return;
   }
 
@@ -439,7 +484,7 @@ async function handleUnexpectedBackendExit(nodeExecutable, code) {
     // Back off 1s, 2s, 4s... so a crash loop doesn't spin the CPU
     backendRestartCount += 1;
     await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (backendRestartCount - 1)));
-    if (isQuitting) {
+    if (isQuitting || closeFlow.isClosing()) {
       return;
     }
 
@@ -511,6 +556,63 @@ function stopBackend() {
 }
 
 /**
+ * The backend's job ({type: 'job', job, phase}): a backup, a restore
+ * ('checking', 'replacing', 'finishing'), the safety copy before an update...
+ * Closing and installing an update depend on it.
+ */
+function setBackendJob({ job = null, phase = null } = {}) {
+  backendJob = { job, phase };
+  closeFlow.jobChanged(backendJob);
+}
+
+/**
+ * Ask the running backend something over IPC ({...message, id}) and resolve
+ * with its {type: '<x>-result', id} answer. Never rejects: resolves with
+ * { reason: 'backend-exited' } if the backend exits first. onStage gets its
+ * {type: '<x>-stage', id} messages meanwhile.
+ */
+function askBackend(message, { onStage } = {}) {
+  const child = backendProcess;
+  if (!child || !child.connected) {
+    return Promise.resolve({ ran: false, reason: 'backend-exited' });
+  }
+  nextBackendRequestId += 1;
+  const id = `request-${nextBackendRequestId}`;
+  return new Promise((resolve) => {
+    pendingBackendRequests.set(id, { child, resolve, onStage });
+    try {
+      child.send({ ...message, id });
+    } catch {
+      pendingBackendRequests.delete(id);
+      resolve({ ran: false, reason: 'backend-exited' });
+    }
+  });
+}
+
+function handleBackendAnswer(child, message) {
+  const pending = pendingBackendRequests.get(message.id);
+  if (!pending || pending.child !== child) {
+    return;
+  }
+  if (message.type.endsWith('-stage')) {
+    const { type: _type, id: _id, stage, ...details } = message;
+    pending.onStage?.(stage, details);
+    return;
+  }
+  pendingBackendRequests.delete(message.id);
+  pending.resolve(message);
+}
+
+function settleBackendRequests(child) {
+  for (const [id, pending] of pendingBackendRequests) {
+    if (pending.child === child) {
+      pendingBackendRequests.delete(id);
+      pending.resolve({ ran: false, reason: 'backend-exited' });
+    }
+  }
+}
+
+/**
  * Explain a backend failure and let the user retry, open the logs or quit.
  * Resolves with 'retry' or 'quit'.
  */
@@ -552,6 +654,10 @@ async function startBackendWithRetry() {
       await startBackend();
       return true;
     } catch (error) {
+      if (closeFlow.isClosing()) {
+        // The splash screen was closed: the backend was stopped on purpose
+        return false;
+      }
       console.error('Failed to start backend:', error);
       writeBackendLog(`Backend failed to start: ${error.message}\n`);
       sendSplashStatus('Backend startup failed');
@@ -622,6 +728,136 @@ function sendSplashStatus(message) {
     splashWindow.webContents.send('splash:status', message);
   }
 }
+
+/**
+ * The closing window (electron/closing.html): what closing is waiting for,
+ * with "Close now" / "Close anyway". Created the first time it is needed, so
+ * a close with nothing to wait for shows no window at all.
+ */
+function showClosingWindow(view) {
+  closingView = { ...view, ...closingWindowText(view) };
+  if (closingWindow && !closingWindow.isDestroyed()) {
+    sendClosingView();
+    if (!closingWindow.isVisible()) {
+      closingWindow.show();
+    }
+    return;
+  }
+
+  closingWindow = new BrowserWindow({
+    width: 460,
+    height: 270,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    center: true,
+    // In the taskbar, titled with what it waits for
+    skipTaskbar: false,
+    alwaysOnTop: true,
+    show: false,
+    title: closingView.windowTitle,
+    backgroundColor: '#1e40af',
+    webPreferences: {
+      preload: path.join(__dirname, 'closingPreload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+    icon: path.join(__dirname, '..', 'public', 'icon.png'),
+  });
+  const win = closingWindow;
+  win.loadFile(path.join(__dirname, 'closing.html'));
+  win.webContents.on('did-finish-load', sendClosingView);
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.show();
+      win.focus();
+    }
+  });
+  // Alt+F4 on this window: the same as its button (a restore isn't left
+  // before "Close anyway" is offered)
+  win.on('close', (event) => {
+    if (!closeFlow.isApproved()) {
+      event.preventDefault();
+      closeFlow.closeNow();
+    }
+  });
+  win.on('query-session-end', () => closeFlow.sessionEnding());
+  win.on('session-end', () => closeFlow.sessionEnding({ final: true }));
+  win.on('closed', () => {
+    if (closingWindow === win) {
+      closingWindow = null;
+    }
+  });
+}
+
+function sendClosingView() {
+  if (closingWindow && !closingWindow.isDestroyed() && closingView) {
+    closingWindow.setTitle(closingView.windowTitle);
+    closingWindow.webContents.send('closing:view', closingView);
+  }
+}
+
+function hideClosingWindow() {
+  if (closingWindow && !closingWindow.isDestroyed()) {
+    closingWindow.hide();
+  }
+}
+
+function focusClosingWindow() {
+  if (closingWindow && !closingWindow.isDestroyed() && closingWindow.isVisible()) {
+    closingWindow.focus();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Closing while a restore is still checking its backup: nothing has been
+ * changed yet, so closing would cancel it
+ */
+async function askAboutRestoreCheck() {
+  const options = {
+    type: 'question',
+    title: 'Adurofie PMS',
+    message: 'A backup is being checked before it is restored.',
+    detail: 'Nothing has been changed yet. If you close Adurofie now, the restore is cancelled and your data stays as it is.',
+    buttons: ['Keep Adurofie open', 'Cancel the restore and close'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+  const parent = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : null;
+  const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  return response === 1 ? 'cancel-and-close' : 'keep-open';
+}
+
+/**
+ * Every way of closing the app goes through this (electron/closeFlow.js):
+ * the backup at closing, waiting for a restore, and never holding up an
+ * update or Windows shutting down
+ */
+const closeFlow = createCloseFlow({
+  getBackend: () => ({ running: Boolean(backendProcess), ready: Boolean(backendProcess) && backendReady }),
+  getJob: () => backendJob,
+  requestCloseBackup: ({ onStage }) => askBackend({ type: 'close-backup' }, { onStage }),
+  showClosingWindow,
+  hideClosingWindow,
+  focusClosingWindow,
+  hideMainWindow: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  },
+  showMainWindow: focusMainWindow,
+  askAboutRestoreCheck,
+  stopBackend,
+  onApprove: () => {
+    isQuitting = true;
+  },
+  quit: () => app.quit(),
+  log: (message) => writeBackendLog(`[${new Date().toISOString()}] ${message}\n`),
+});
 
 /**
  * Close splash screen and show main window
@@ -719,6 +955,28 @@ function createWindow() {
     }
     event.preventDefault();
     openExternalSafely(url);
+  });
+
+  // The X, Alt+F4 and Ctrl+W: the close flow decides (a backup first, a
+  // restore to wait for) and closes the app itself when it is done
+  mainWindow.on('close', (event) => {
+    if (!closeFlow.request('window')) {
+      event.preventDefault();
+    }
+  });
+
+  // Windows is shutting down, restarting or logging off. Never hold it up:
+  // no backup at closing (a PC switched off with Adurofie open is backed up
+  // a few minutes after Adurofie next opens), and the backend is asked to
+  // stop at once (SQLite's journal keeps the data whole if Windows is faster)
+  mainWindow.on('query-session-end', () => closeFlow.sessionEnding());
+  mainWindow.on('session-end', () => {
+    closeFlow.sessionEnding({ final: true });
+    try {
+      if (backendProcess?.connected) backendProcess.send({ type: 'shutdown' });
+    } catch {
+      // Windows ends the process anyway
+    }
   });
 
   // Handle window close
@@ -977,6 +1235,13 @@ function setupIpcHandlers() {
   ipcMain.handle('notification:isSupported', () => {
     return Notification.isSupported();
   });
+
+  // "Close now" / "Close anyway" in the closing window
+  ipcMain.on('closing:close-now', (event) => {
+    if (closingWindow && !closingWindow.isDestroyed() && event.sender === closingWindow.webContents) {
+      closeFlow.closeNow();
+    }
+  });
 }
 
 /**
@@ -1002,6 +1267,10 @@ function createTray() {
   tray.setToolTip('Adurofie PMS');
 
   tray.on('click', () => {
+    // Closing: the main window is hidden on purpose
+    if (closeFlow.focus()) {
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isVisible()) {
         mainWindow.focus();
@@ -1036,8 +1305,12 @@ async function bootstrap() {
   createSplashWindow();
 
   // Start the backend server (asks the user to retry or quit on failure)
-  const backendReady = await startBackendWithRetry();
-  if (!backendReady) {
+  const started = await startBackendWithRetry();
+  if (closeFlow.isClosing()) {
+    // The splash screen was closed while the backend started
+    return;
+  }
+  if (!started) {
     app.quit();
     return;
   }
@@ -1052,7 +1325,24 @@ async function bootstrap() {
 
   // Initialize auto-updater (installed copies only, see updatesEnabled)
   if (updatesEnabled) {
-    initUpdater(mainWindow);
+    initUpdater(() => mainWindow, {
+      getJob: () => backendJob,
+      isClosing: () => closeFlow.isClosing(),
+      // "Restart Now": the quit that follows installs the update
+      onInstall: () => {
+        updateQuitRequestedAt = Date.now();
+      },
+    });
+    try {
+      // electron-updater emits this on Electron's own autoUpdater just
+      // before it quits to install (kept in case "Restart Now" ever
+      // reaches quitAndInstall another way)
+      nativeAutoUpdater.on('before-quit-for-update', () => {
+        updateQuitRequestedAt = Date.now();
+      });
+    } catch (error) {
+      console.warn('Could not watch for update installs:', error);
+    }
     // Check for updates silently on startup (after 10 seconds)
     setTimeout(() => {
       checkForUpdatesSilent();
@@ -1075,7 +1365,11 @@ async function bootstrap() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', focusMainWindow);
+  // While closing, the main window may be hidden on purpose: show the
+  // closing window instead
+  app.on('second-instance', () => {
+    if (!closeFlow.focus()) focusMainWindow();
+  });
   app.whenReady().then(bootstrap);
 }
 
@@ -1086,14 +1380,15 @@ app.on('window-all-closed', () => {
   }
 });
 
-// Stop the backend before quitting so the database is closed cleanly and
-// node.exe is not left running (an orphaned backend would also block
-// installing updates). Quitting resumes once it has exited.
+// File > Exit, the last window closing, "Restart Now" for an update. The close
+// flow backs up first if needed (not for an update), then stops the backend so
+// the database is closed cleanly and node.exe is not left running (an
+// orphaned backend would also block installing updates), and quits again.
+// Not emitted when Windows shuts down or logs off (see 'session-end').
 app.on('before-quit', (event) => {
-  isQuitting = true;
-  if (backendProcess) {
+  const source = Date.now() - updateQuitRequestedAt < UPDATE_QUIT_WINDOW_MS ? 'update' : 'quit';
+  if (!closeFlow.request(source)) {
     event.preventDefault();
-    stopBackend().finally(() => app.quit());
   }
 });
 

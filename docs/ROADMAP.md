@@ -32,11 +32,8 @@ These produce wrong numbers or lost data today. Do them before new features.
    - "Restore from a backup" in Electron's startup error dialog, for a database that can't
      open or comes from a newer version (today: copy a safety copy over pharmacy.db by
      hand while the app is closed).
-   - A backup when the app closes: the evening's sales are only in the next morning's
-     backup (or a manual "Back up now"). Needs an Electron close handler that waits for
-     POST /backups (skip it for updates and Windows shutdown).
-   - Electron's before-quit should wait for (or warn about) a running restore; today a quit
-     mid-restore is recovered at the next start through restore-pending.json.
+   - A backup after a quiet spell (no sale for a while), for PCs that are switched off
+     without closing Adurofie: today the next start backs them up.
    - Encrypt backups: they hold password hashes and customer/prescription data.
    - Drop the unused `backup_history` / `backup_schedules` tables.
 3. **Reports and cash-up (follow-ups)**: report totals, low stock per product and the

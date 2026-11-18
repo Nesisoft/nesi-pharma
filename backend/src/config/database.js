@@ -64,7 +64,16 @@ export async function initializeDatabase() {
 
   let backups = null;
   let interruptedRestore = null;
+  let undone = false;
+  // When the data was last saved, before this start writes to the file (the
+  // migrations do, at every start): is it in a backup already?
+  let databaseModifiedMs = null;
   if (databaseFile) {
+    try {
+      databaseModifiedMs = fs.statSync(databaseFile).mtimeMs;
+    } catch {
+      // A new install
+    }
     // Imported here because the backup service itself imports this module
     backups = await import('../services/backups.js');
     await backups.cleanupPartialFiles();
@@ -87,16 +96,22 @@ export async function initializeDatabase() {
       // A restore was cut off and the data it left can't be updated: put the
       // copy taken just before the restore back, so the app can start
       if (interruptedRestore && (await backups.undoInterruptedRestore(interruptedRestore))) {
+        undone = true;
         await db.migrate.latest();
       } else {
         throw error;
       }
     }
     if (interruptedRestore) {
-      await backups.finishInterruptedRestore(interruptedRestore);
+      // Restored or not (restore-pending.json's token says), and recorded so
+      await backups.finishInterruptedRestore(interruptedRestore, { undone });
     }
     if (backups) {
       await backups.clearPreUpdateMarker();
+      // For the backup when the app closes: after a restore cut off, back up
+      if (!interruptedRestore) {
+        await backups.recordStartupBaseline({ databaseModifiedMs });
+      }
     }
     log.info('Migrations completed successfully');
     // An index migration 023 couldn't create (it logged why): try again, and
