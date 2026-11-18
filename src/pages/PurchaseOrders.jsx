@@ -14,10 +14,11 @@ import {
   Package,
   Trash2
 } from 'lucide-react';
-import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
+import { SearchSelect } from '@/components/common/SearchSelect';
+import { ACTIVE_BY_NAME, productLabel } from '@/components/common/pickers';
 import {
   createPurchaseOrder,
   getPurchaseOrder,
@@ -34,8 +35,6 @@ import toast from 'react-hot-toast';
 
 export const PurchaseOrders = () => {
   const { userId, branchId, organizationId, user } = useAuth();
-  const [suppliers, setSuppliers] = useState([]);
-  const [products, setProducts] = useState([]);
   const [statusFilter, setStatusFilter] = useState('all');
   const [statistics, setStatistics] = useState(null);
   // One page of the branch's purchase orders from the server, newest first;
@@ -74,11 +73,7 @@ export const PurchaseOrders = () => {
 
   const loadData = async () => {
     try {
-      await Promise.all([
-        loadSuppliers(),
-        loadProducts(),
-        loadStatistics(),
-      ]);
+      await loadStatistics();
     } catch (error) {
       console.error('Error loading data:', error);
       toast.error('Failed to load data');
@@ -91,28 +86,6 @@ export const PurchaseOrders = () => {
 
   // After creating, editing, approving, sending or cancelling a PO
   const reloadAfterChange = () => Promise.all([poList.reload(), loadStatistics()]);
-
-  const loadSuppliers = async () => {
-    try {
-      const response = await api.get('/suppliers', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setSuppliers(response.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading suppliers:', error);
-    }
-  };
-
-  const loadProducts = async () => {
-    try {
-      const response = await api.get('/products', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setProducts(response.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading products:', error);
-    }
-  };
 
   const loadStatistics = async () => {
     try {
@@ -523,14 +496,13 @@ export const PurchaseOrders = () => {
       >
         <form onSubmit={handleSubmit} className="space-y-5">
           <div className="grid grid-cols-2 gap-4">
-            <Select
+            <SearchSelect
               label="Supplier"
+              path="/suppliers"
+              params={ACTIVE_BY_NAME}
+              placeholder="Search suppliers..."
               value={formData.supplierId}
               onChange={(e) => setFormData({ ...formData, supplierId: e.target.value })}
-              options={[
-                { value: '', label: 'Select supplier' },
-                ...suppliers.map(s => ({ value: s.id, label: s.name })),
-              ]}
               required
             />
             <Input
@@ -550,16 +522,13 @@ export const PurchaseOrders = () => {
               {poItems.map((item, index) => (
                 <div key={index} className="flex gap-3 items-start">
                   <div className="flex-1">
-                    <Select
+                    <SearchSelect
+                      path="/products"
+                      params={ACTIVE_BY_NAME}
+                      getOptionLabel={productLabel}
+                      placeholder="Search products..."
                       value={item.product_id}
                       onChange={(e) => updateItemRow(index, 'product_id', e.target.value)}
-                      options={[
-                        { value: '', label: 'Select product' },
-                        ...products.map(p => ({
-                          value: p.id,
-                          label: `${p.name} ${p.generic_name ? `(${p.generic_name})` : ''}`,
-                        })),
-                      ]}
                       required
                     />
                   </div>

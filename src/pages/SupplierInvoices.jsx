@@ -19,6 +19,8 @@ import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
+import { SearchSelect } from '@/components/common/SearchSelect';
+import { ACTIVE_BY_NAME } from '@/components/common/pickers';
 import {
   createSupplierInvoice,
   createInvoiceFromGRN,
@@ -39,9 +41,6 @@ import toast from 'react-hot-toast';
 
 export const SupplierInvoices = () => {
   const { userId, branchId, organizationId } = useAuth();
-  const [suppliers, setSuppliers] = useState([]);
-  const [products, setProducts] = useState([]);
-  const [postedGRNs, setPostedGRNs] = useState([]);
   const [pendingGRNCount, setPendingGRNCount] = useState(0);
   const [statusFilter, setStatusFilter] = useState('all');
   const [overdueFilter, setOverdueFilter] = useState(false);
@@ -109,8 +108,6 @@ export const SupplierInvoices = () => {
   const loadData = async () => {
     try {
       await Promise.all([
-        loadSuppliers(),
-        loadProducts(),
         loadPostedGRNs(),
         loadStatistics(),
       ]);
@@ -128,37 +125,13 @@ export const SupplierInvoices = () => {
   // GRNs still to invoice and the statistics change
   const reloadAfterChange = () => Promise.all([invoiceList.reload(), loadPostedGRNs(), loadStatistics()]);
 
-  const loadSuppliers = async () => {
-    try {
-      const response = await api.get('/suppliers', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setSuppliers(response.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading suppliers:', error);
-    }
-  };
-
-  const loadProducts = async () => {
-    try {
-      const response = await api.get('/products', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setProducts(response.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading products:', error);
-    }
-  };
-
   const loadPostedGRNs = async () => {
     try {
-      // Posted GRNs without an invoice yet (newest first); total counts them all
-      const response = await api.get('/goods-receipts', { status: GRN_STATUS.POSTED, uninvoiced: 1, limit: 100 });
-      setPostedGRNs(response.data || []);
+      // How many posted GRNs have no invoice yet (the picker searches them)
+      const response = await api.get('/goods-receipts', { status: GRN_STATUS.POSTED, uninvoiced: 1, limit: 1 });
       setPendingGRNCount(Number(response.total ?? response.data?.length) || 0);
     } catch (error) {
       console.error('Error loading posted GRNs:', error);
-      setPostedGRNs([]);
       setPendingGRNCount(0);
     }
   };
@@ -696,7 +669,7 @@ export const SupplierInvoices = () => {
             </label>
           </div>
           <div className="flex gap-2">
-            {postedGRNs.length > 0 && (
+            {pendingGRNCount > 0 && (
               <Button
                 variant="secondary"
                 icon={FileText}
@@ -737,7 +710,7 @@ export const SupplierInvoices = () => {
                   ? 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800'
               }`}
-              disabled={postedGRNs.length === 0}
+              disabled={pendingGRNCount === 0}
             >
               From GRN
             </button>
@@ -759,32 +732,28 @@ export const SupplierInvoices = () => {
 
           {/* GRN Selection (if from_grn mode) */}
           {createMode === 'from_grn' && (
-            <Select
+            <SearchSelect
               label="Select Goods Receipt"
+              path="/goods-receipts"
+              params={{ status: GRN_STATUS.POSTED, uninvoiced: 1 }}
+              placeholder="Search by GRN, invoice or PO number, or supplier..."
+              getOptionLabel={(grn) => `${grn.grn_number} - ${grn.supplier_name || 'No supplier'} (GHS ${(grn.total_received_cost || 0).toFixed(2)})`}
               value={formData.grnId}
               onChange={(e) => handleGRNSelection(e.target.value)}
-              options={[
-                { value: '', label: 'Select a GRN' },
-                ...postedGRNs.map(grn => ({
-                  value: grn.id,
-                  label: `${grn.grn_number} - ${grn.supplier_name} (GHS ${(grn.total_received_cost || 0).toFixed(2)})`,
-                })),
-              ]}
             />
           )}
 
           {/* Supplier & Dates */}
           <div className="grid grid-cols-2 gap-4">
-            <Select
+            <SearchSelect
               label="Supplier"
+              path="/suppliers"
+              params={ACTIVE_BY_NAME}
+              placeholder="Search suppliers..."
               value={formData.supplierId}
               onChange={(e) => setFormData({ ...formData, supplierId: e.target.value })}
-              options={[
-                { value: '', label: 'Select supplier' },
-                ...suppliers.map(s => ({ value: s.id, label: s.name })),
-              ]}
               required
-              disabled={createMode === 'from_grn' && selectedGRN}
+              disabled={Boolean(createMode === 'from_grn' && selectedGRN)}
             />
             <Input
               label="Supplier Invoice Number"
@@ -820,20 +789,19 @@ export const SupplierInvoices = () => {
                 <div key={index} className="grid grid-cols-12 gap-2 items-start p-3 bg-slate-50 dark:bg-slate-800 rounded-lg">
                   <div className="col-span-4">
                     <label className="text-xs text-slate-500">Product</label>
-                    <Select
+                    <SearchSelect
+                      path="/products"
+                      params={ACTIVE_BY_NAME}
+                      placeholder="Search..."
                       value={item.product_id}
                       onChange={(e) => {
                         updateInvoiceItemRow(index, 'product_id', e.target.value);
-                        const product = products.find(p => p.id === e.target.value);
-                        if (product) {
-                          updateInvoiceItemRow(index, 'description', product.name);
+                        if (e.target.item) {
+                          updateInvoiceItemRow(index, 'description', e.target.item.name);
                         }
                       }}
-                      options={[
-                        { value: '', label: 'Select' },
-                        ...products.map(p => ({ value: p.id, label: p.name })),
-                      ]}
                       disabled={createMode === 'from_grn'}
+                      clearable={false}
                     />
                   </div>
                   <div className="col-span-3">

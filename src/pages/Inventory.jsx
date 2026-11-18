@@ -13,6 +13,8 @@ import { getFEFORecommendations } from '@/services/reports';
 import { STOCK_STATUS, STOCK_STATUS_LABELS, stockStatus } from '@/services/lowStockAlerts';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
+import { SearchSelect } from '@/components/common/SearchSelect';
+import { ACTIVE_BY_NAME, productLabel, findProductByBarcode } from '@/components/common/pickers';
 
 // "Expiring soon" on this page: batches with stock expiring within 90 days
 const EXPIRING_WITHIN_DAYS = 90;
@@ -29,8 +31,6 @@ export const Inventory = () => {
   // The server sends batch cost prices only to users who may see stock at cost
   const canSeeCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
   const { hasFefoRecommendations } = useFeatures();
-  const [products, setProducts] = useState([]);
-  const [suppliers, setSuppliers] = useState([]);
   const [showModal, setShowModal] = useState(false);
   const [filter, setFilter] = useState('all'); // all, low-stock, expiring
   // One page of the branch's stock batches from the server; the search
@@ -117,8 +117,6 @@ export const Inventory = () => {
   useEffect(() => {
     if (branchId && organizationId) {
       loadCounts();
-      loadProducts();
-      loadSuppliers();
       if (hasFefoRecommendations) {
         loadFEFORecommendations();
       }
@@ -160,72 +158,22 @@ export const Inventory = () => {
   // After adding or adjusting stock
   const loadInventory = () => Promise.all([inventoryList.reload(), loadCounts()]);
 
-  const loadProducts = async () => {
-    if (!organizationId) return;
-
-    try {
-      const response = await api.get('/products', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setProducts(response.data || []);
-      } else {
-        setProducts([]);
-      }
-    } catch (error) {
-      console.error('Error loading products:', error);
-      setProducts([]);
-    }
-  };
-
-  const loadSuppliers = async () => {
-    if (!organizationId) return;
-
-    try {
-      const response = await api.get('/suppliers', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setSuppliers(response.data || []);
-      } else {
-        setSuppliers([]);
-      }
-    } catch (error) {
-      console.error('Error loading suppliers:', error);
-      setSuppliers([]);
-    }
-  };
-
   // Barcode scanner handler
   const handleBarcodeScanned = useCallback(async (barcode) => {
-    // Find product by barcode in local products list first
-    const product = products.find(p =>
-      p.barcode === barcode ||
-      p.barcode?.toLowerCase() === barcode.toLowerCase()
-    );
-
-    if (product) {
-      inventoryValidation.setFieldValue('product_id', product.id);
-      setBarcodeInput(barcode);
-      toast.success(`Product found: ${product.name}`, {
-        icon: '✓',
-        duration: 2000,
-      });
-    } else {
-      // Try to find via API by barcode
-      try {
-        const response = await api.get('/products', { barcode });
-        if (response.success && response.data?.length > 0) {
-          const prod = response.data[0];
-          inventoryValidation.setFieldValue('product_id', prod.id);
-          setBarcodeInput(barcode);
-          toast.success(`Product found: ${prod.name}`);
-        } else {
-          toast.error(`No product found for barcode: ${barcode}`);
-          setBarcodeInput(barcode);
-        }
-      } catch (error) {
+    // The server knows every product and its extra barcodes
+    setBarcodeInput(barcode);
+    try {
+      const product = await findProductByBarcode(barcode);
+      if (product) {
+        inventoryValidation.setFieldValue('product_id', product.id);
+        toast.success(`Product found: ${product.name}`, { icon: '✓', duration: 2000 });
+      } else {
         toast.error(`No product found for barcode: ${barcode}`);
-        setBarcodeInput(barcode);
       }
+    } catch {
+      toast.error(`No product found for barcode: ${barcode}`);
     }
-  }, [products, inventoryValidation]);
+  }, [inventoryValidation]);
 
   // Initialize barcode scanner (only active when modal is open)
   const {
@@ -693,20 +641,16 @@ export const Inventory = () => {
             </p>
           </div>
 
-          <Select
+          <SearchSelect
             label="Product"
             name="product_id"
+            path="/products"
+            params={ACTIVE_BY_NAME}
+            getOptionLabel={productLabel}
+            placeholder="Search products or scan a barcode..."
             value={inventoryValidation.values.product_id}
             onChange={inventoryValidation.handleChange}
-            onBlur={inventoryValidation.handleBlur}
             error={inventoryValidation.touched.product_id ? inventoryValidation.errors.product_id : undefined}
-            options={[
-              { value: '', label: 'Select product' },
-              ...products.map(p => ({
-                value: p.id,
-                label: `${p.name} ${p.generic_name ? `(${p.generic_name})` : ''}`,
-              })),
-            ]}
             required
           />
 
@@ -762,18 +706,14 @@ export const Inventory = () => {
           </div>
 
           <div className="grid grid-cols-2 gap-4">
-            <Select
+            <SearchSelect
               label="Supplier"
               name="supplier_id"
+              path="/suppliers"
+              params={ACTIVE_BY_NAME}
+              placeholder="Search suppliers (optional)..."
               value={inventoryValidation.values.supplier_id}
               onChange={inventoryValidation.handleChange}
-              options={[
-                { value: '', label: 'Select supplier (optional)' },
-                ...suppliers.map(s => ({
-                  value: s.id,
-                  label: s.name,
-                })),
-              ]}
             />
             <Input
               label="Invoice Number"

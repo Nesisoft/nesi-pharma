@@ -14,11 +14,12 @@ import {
   Trash2,
   ClipboardList
 } from 'lucide-react';
-import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
+import { SearchSelect } from '@/components/common/SearchSelect';
+import { ACTIVE_BY_NAME, findProductByBarcode } from '@/components/common/pickers';
 import {
   createGoodsReceiptDraft,
   postGoodsReceipt,
@@ -39,8 +40,6 @@ import toast from 'react-hot-toast';
 
 export const GoodsReceiving = () => {
   const { userId, branchId, organizationId, user } = useAuth();
-  const [suppliers, setSuppliers] = useState([]);
-  const [products, setProducts] = useState([]);
   const [pendingPOs, setPendingPOs] = useState([]);
   const [statusFilter, setStatusFilter] = useState('all');
   // One page of the branch's goods receipts from the server, newest first;
@@ -97,8 +96,6 @@ export const GoodsReceiving = () => {
   const loadData = async () => {
     try {
       await Promise.all([
-        loadSuppliers(),
-        loadProducts(),
         loadPendingPOs(),
         loadStatistics(),
       ]);
@@ -115,28 +112,6 @@ export const GoodsReceiving = () => {
   // After receiving, posting or cancelling a GRN: the list, the POs still
   // to receive and the statistics change
   const reloadAfterChange = () => Promise.all([grnList.reload(), loadPendingPOs(), loadStatistics()]);
-
-  const loadSuppliers = async () => {
-    try {
-      const response = await api.get('/suppliers', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setSuppliers(response.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading suppliers:', error);
-    }
-  };
-
-  const loadProducts = async () => {
-    try {
-      const response = await api.get('/products', { is_active: 1, limit: 1000 });
-      if (response.success) {
-        setProducts(response.data || []);
-      }
-    } catch (error) {
-      console.error('Error loading products:', error);
-    }
-  };
 
   const loadPendingPOs = async () => {
     try {
@@ -157,61 +132,37 @@ export const GoodsReceiving = () => {
   };
 
   // Barcode scanner handler
-  const handleBarcodeScanned = useCallback((barcode) => {
-    const product = products.find(p =>
-      p.barcode === barcode ||
-      p.barcode?.toLowerCase() === barcode.toLowerCase()
-    );
-
-    if (product) {
-      // Find first empty row or add new row
-      const emptyIndex = grnItems.findIndex(item => !item.product_id);
-      if (emptyIndex >= 0) {
-        updateGRNItemRow(emptyIndex, 'product_id', product.id);
-      } else {
-        setGRNItems([...grnItems, {
-          product_id: product.id,
-          batch_number: '',
-          expiry_date: '',
-          quantity: '',
-          unit_cost: '',
-          selling_price: '',
-        }]);
-      }
-      setBarcodeInput('');
-      toast.success(`Product found: ${product.name}`, { duration: 2000 });
-    } else {
-      // Try alternative barcodes
-      db.product_barcodes
-        .where('barcode')
-        .equals(barcode)
-        .first()
-        .then(async (barcodeRecord) => {
-          if (barcodeRecord) {
-            const prod = await db.products.get(barcodeRecord.product_id);
-            if (prod) {
-              const emptyIndex = grnItems.findIndex(item => !item.product_id);
-              if (emptyIndex >= 0) {
-                updateGRNItemRow(emptyIndex, 'product_id', prod.id);
-              } else {
-                setGRNItems([...grnItems, {
-                  product_id: prod.id,
-                  batch_number: '',
-                  expiry_date: '',
-                  quantity: '',
-                  unit_cost: '',
-                  selling_price: '',
-                }]);
-              }
-              setBarcodeInput('');
-              toast.success(`Product found: ${prod.name}`);
-            }
-          } else {
-            toast.error(`No product found for barcode: ${barcode}`);
-          }
-        });
+  const handleBarcodeScanned = useCallback(async (barcode) => {
+    // The server knows every product and its extra barcodes
+    let product = null;
+    try {
+      product = await findProductByBarcode(barcode);
+    } catch (error) {
+      toast.error(error.message || 'Could not look the barcode up');
+      return;
     }
-  }, [products, grnItems]);
+    if (!product) {
+      toast.error(`No product found for barcode: ${barcode}`);
+      return;
+    }
+
+    // Find first empty row or add new row
+    const emptyIndex = grnItems.findIndex(item => !item.product_id);
+    if (emptyIndex >= 0) {
+      updateGRNItemRow(emptyIndex, 'product_id', product.id);
+    } else {
+      setGRNItems([...grnItems, {
+        product_id: product.id,
+        batch_number: '',
+        expiry_date: '',
+        quantity: '',
+        unit_cost: '',
+        selling_price: '',
+      }]);
+    }
+    setBarcodeInput('');
+    toast.success(`Product found: ${product.name}`, { duration: 2000 });
+  }, [grnItems]);
 
   // Initialize barcode scanner
   const { scannerEnabled } = useBarcodeScanner({
@@ -786,16 +737,15 @@ export const GoodsReceiving = () => {
 
           {/* Supplier & Date (for direct mode or after PO selection) */}
           <div className="grid grid-cols-2 gap-4">
-            <Select
+            <SearchSelect
               label="Supplier"
+              path="/suppliers"
+              params={ACTIVE_BY_NAME}
+              placeholder="Search suppliers..."
               value={formData.supplierId}
               onChange={(e) => setFormData({ ...formData, supplierId: e.target.value })}
-              options={[
-                { value: '', label: 'Select supplier' },
-                ...suppliers.map(s => ({ value: s.id, label: s.name })),
-              ]}
               required
-              disabled={receiveMode === 'from_po' && selectedPO}
+              disabled={Boolean(receiveMode === 'from_po' && selectedPO)}
             />
             <Input
               label="Received Date"
@@ -822,22 +772,18 @@ export const GoodsReceiving = () => {
             </label>
             <div className="space-y-3 max-h-80 overflow-y-auto">
               {grnItems.map((item, index) => {
-                const product = products.find(p => p.id === item.product_id);
                 return (
                   <div key={index} className="grid grid-cols-12 gap-2 items-start p-3 bg-slate-50 dark:bg-slate-800 rounded-lg">
                     <div className="col-span-3">
                       <label className="text-xs text-slate-500">Product</label>
-                      <Select
+                      <SearchSelect
+                        path="/products"
+                        params={ACTIVE_BY_NAME}
+                        placeholder="Search..."
                         value={item.product_id}
                         onChange={(e) => updateGRNItemRow(index, 'product_id', e.target.value)}
-                        options={[
-                          { value: '', label: 'Select' },
-                          ...products.map(p => ({
-                            value: p.id,
-                            label: p.name,
-                          })),
-                        ]}
-                        disabled={receiveMode === 'from_po' && item.po_item_id}
+                        disabled={Boolean(receiveMode === 'from_po' && item.po_item_id)}
+                        clearable={false}
                       />
                     </div>
                     <div className="col-span-2">

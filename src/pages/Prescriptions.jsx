@@ -15,10 +15,11 @@ import {
   Trash2,
   Package,
 } from 'lucide-react';
-import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
+import { SearchSelect } from '@/components/common/SearchSelect';
+import { ACTIVE_BY_NAME, productLabel } from '@/components/common/pickers';
 import {
   getPrescription,
   createPrescription,
@@ -50,7 +51,8 @@ export const Prescriptions = () => {
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerResults, setCustomerResults] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
-  const [products, setProducts] = useState([]);
+  // The product chosen in the "add item" picker (any active product can be prescribed)
+  const [newItemProduct, setNewItemProduct] = useState(null);
   const [formData, setFormData] = useState({
     patient_name: '',
     patient_phone: '',
@@ -79,7 +81,6 @@ export const Prescriptions = () => {
 
   useEffect(() => {
     if (organizationId) {
-      loadProducts();
       loadStats();
     }
   }, [organizationId, branchId]);
@@ -90,29 +91,6 @@ export const Prescriptions = () => {
 
   // After creating, dispensing or cancelling a prescription
   const loadPrescriptions = () => Promise.all([prescriptionList.reload(), loadStats()]);
-
-  const loadProducts = async () => {
-    try {
-      // Get all products with stock via POS products endpoint
-      const response = await api.get('/sales/pos-products');
-      if (response.success && response.data) {
-        // Show all products - any medication can be prescribed
-        // Sort prescription-required products first for convenience
-        const sortedProducts = response.data.sort((a, b) => {
-          const aReq = a.requires_prescription ? 1 : 0;
-          const bReq = b.requires_prescription ? 1 : 0;
-          if (bReq !== aReq) return bReq - aReq; // Prescription-required first
-          return a.name.localeCompare(b.name); // Then alphabetically
-        });
-        setProducts(sortedProducts);
-      } else {
-        setProducts([]);
-      }
-    } catch (error) {
-      console.error('Error loading products:', error);
-      setProducts([]);
-    }
-  };
 
   const loadStats = async () => {
     try {
@@ -168,15 +146,15 @@ export const Prescriptions = () => {
       return;
     }
 
-    const product = products.find(p => p.id === newItem.product_id);
-    if (!product) return;
+    const product = newItemProduct;
+    if (!product || product.id !== newItem.product_id) return;
 
     setPrescriptionItems([...prescriptionItems, {
       ...newItem,
       product_name: product.name,
       generic_name: product.generic_name,
-      stock: product.stock,
     }]);
+    setNewItemProduct(null);
 
     setNewItem({
       product_id: '',
@@ -279,7 +257,6 @@ export const Prescriptions = () => {
       setDispenseItems([]);
       loadPrescriptions();
       loadStats();
-      loadProducts();
     } catch (error) {
       console.error('Error dispensing prescription:', error);
       toast.error('Failed to dispense prescription');
@@ -674,17 +651,17 @@ export const Prescriptions = () => {
             <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg space-y-4">
               <div className="grid grid-cols-6 gap-2">
                 <div className="col-span-2">
-                  <Select
+                  <SearchSelect
                     label="Product"
+                    path="/products"
+                    params={ACTIVE_BY_NAME}
+                    placeholder="Search products..."
+                    getOptionLabel={(p) => `${p.requires_prescription ? '[Rx] ' : ''}${productLabel(p)}`}
                     value={newItem.product_id}
-                    onChange={(e) => setNewItem({ ...newItem, product_id: e.target.value })}
-                    options={[
-                      { value: '', label: 'Select Product' },
-                      ...products.map(p => ({
-                        value: p.id,
-                        label: `${p.requires_prescription ? '[Rx] ' : ''}${p.name} (${p.stock} in stock)`,
-                      })),
-                    ]}
+                    onChange={(e) => {
+                      setNewItem({ ...newItem, product_id: e.target.value });
+                      setNewItemProduct(e.target.item);
+                    }}
                   />
                 </div>
                 <Input

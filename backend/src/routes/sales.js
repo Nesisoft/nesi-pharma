@@ -23,9 +23,11 @@ import {
 	parseStatusList,
 	parseDateWindow,
 	whereInWindow,
+	whereSearch,
 	queryText,
 } from "../utils/listQuery.js";
 import { findTillSession } from "../services/cashSessions.js";
+import { whereCounted } from "../services/salesMetrics.js";
 import { reportScope, canSeeStockCost } from "../services/reportAccess.js";
 import { windowDates, PERIOD_LABELS } from "../services/reportPeriods.js";
 import {
@@ -167,10 +169,21 @@ router.get("/summary", requirePermission("sales.view", "sales.view_all"), async 
 	}
 });
 
-// GET /api/v1/sales/pos-products - Products with sellable stock in the
-// user's own branch, for the till and the prescription form, with their
-// batches soonest expiry first (FEFO). Batch cost prices only for users who
-// may see stock at cost.
+// GET /api/v1/sales/pos-products - the till's products: products with
+// sellable stock in the user's own branch (active, unexpired batches with
+// stock), each with its batches soonest expiry first (FEFO). Kept small, as
+// the catalogue can hold tens of thousands of products:
+// - ?search= (name, generic name, brand, barcode): up to ?limit= (default 30,
+//   at most 100) matches, by name;
+// - ?barcode= (exact, also the product's extra barcodes): that product;
+// - ?ids= (comma list, at most 100): those products (to refresh a cart);
+// - none of these: the POS_TOP_SELLERS most sold in the branch in the last
+//   POS_TOP_SELLER_DAYS days, topped up by name.
+// Batch cost prices only for users who may see stock at cost.
+const POS_TOP_SELLERS = 20;
+const POS_TOP_SELLER_DAYS = 30;
+const POS_MAX_RESULTS = 100;
+
 router.get("/pos-products", requirePermission("pos.access", "prescriptions.view", "prescriptions.create"), async (req, res, next) => {
 	try {
 		const asked = queryText(req.query.branch_id);
@@ -186,23 +199,86 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 				.json(errorResponse("VALIDATION_ERROR", "Branch ID is required"));
 		}
 
-		// Get all products with their inventory data for this branch.
-		// Expired batches can't be sold, so they never reach the POS.
-		const inventoryRecords = await db("products as p")
-			.join("inventory as i", "p.id", "i.product_id")
-			.leftJoin("product_categories as pc", "p.category_id", "pc.id")
-			.where("p.organization_id", req.organizationId)
-			.where("p.is_active", 1)
-			.where("i.branch_id", targetBranch)
-			.where("i.is_active", 1)
-			.where("i.quantity_in_stock", ">", 0)
-			.where((query) =>
-				query
-					.whereNull("i.expiry_date")
-					.orWhere("i.expiry_date", "")
-					.orWhere("i.expiry_date", ">=", today())
-			)
-			.whereNull("p.deleted_at")
+		const onDate = today();
+		const sellableBatch = (query, alias) =>
+			query
+				.where(`${alias}.branch_id`, targetBranch)
+				.where(`${alias}.is_active`, 1)
+				.where(`${alias}.quantity_in_stock`, ">", 0)
+				.where((q) => q.whereNull(`${alias}.expiry_date`).orWhere(`${alias}.expiry_date`, "").orWhere(`${alias}.expiry_date`, ">=", onDate));
+		// Products of the organization with sellable stock in this branch
+		const sellableProducts = () =>
+			db("products as p")
+				.where("p.organization_id", req.organizationId)
+				.where("p.is_active", 1)
+				.whereNull("p.deleted_at")
+				.whereExists(function sellable() {
+					sellableBatch(this.select(db.raw("1")).from("inventory as x").whereRaw("x.product_id = p.id"), "x");
+				});
+
+		const search = queryText(req.query.search).slice(0, 100);
+		const barcode = queryText(req.query.barcode);
+		const idsParam = queryText(req.query.ids);
+		const limit = Math.min(Math.max(parseInt(queryText(req.query.limit), 10) || 30, 1), POS_MAX_RESULTS);
+		const byName = "p.name COLLATE NOCASE, p.id";
+
+		// Which products, in the order they are shown
+		let productIds;
+		if (idsParam) {
+			const ids = [...new Set(idsParam.split(",").map((id) => id.trim()).filter(Boolean))].slice(0, POS_MAX_RESULTS);
+			productIds = (await sellableProducts().whereIn("p.id", ids).orderByRaw(byName).select("p.id")).map((row) => row.id);
+		} else if (barcode) {
+			productIds = (
+				await sellableProducts()
+					.where((q) => q.where("p.barcode", barcode).orWhereIn("p.id", db("product_barcodes").select("product_id").where("barcode", barcode)))
+					.orderByRaw(byName)
+					.limit(1)
+					.select("p.id")
+			).map((row) => row.id);
+		} else if (search) {
+			const query = sellableProducts();
+			whereSearch(query, ["p.name", "p.generic_name", "p.brand", "p.barcode"], search);
+			productIds = (await query.orderByRaw(byName).limit(limit).select("p.id")).map((row) => row.id);
+		} else {
+			// The branch's best sellers of the last 30 days, then by name
+			const since = new Date(Date.now() - POS_TOP_SELLER_DAYS * 24 * 60 * 60 * 1000).toISOString();
+			const sold = db("sale_items as si")
+				.join("sales as s", "si.sale_id", "s.id")
+				.where("s.branch_id", targetBranch)
+				.where("s.sale_date", ">=", since)
+				.groupBy("si.product_id")
+				.select("si.product_id", db.raw("SUM(si.quantity) AS sold"));
+			whereCounted(sold);
+			const best = await sellableProducts()
+				.join(sold.as("top"), "top.product_id", "p.id")
+				.orderBy("top.sold", "desc")
+				.orderByRaw(byName)
+				.limit(POS_TOP_SELLERS)
+				.select("p.id");
+			productIds = best.map((row) => row.id);
+			if (productIds.length < POS_TOP_SELLERS) {
+				const more = await sellableProducts()
+					.whereNotIn("p.id", productIds)
+					.orderByRaw(byName)
+					.limit(POS_TOP_SELLERS - productIds.length)
+					.select("p.id");
+				productIds = [...productIds, ...more.map((row) => row.id)];
+			}
+		}
+
+		if (productIds.length === 0) {
+			return res.json(successResponse([]));
+		}
+
+		// Their sellable batches. Expired batches can't be sold, so they never
+		// reach the POS.
+		const inventoryRecords = await sellableBatch(
+			db("products as p")
+				.join("inventory as i", "p.id", "i.product_id")
+				.leftJoin("product_categories as pc", "p.category_id", "pc.id")
+				.whereIn("p.id", productIds),
+			"i"
+		)
 			.select(
 				"p.id",
 				"p.name",
@@ -221,7 +297,6 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 				"i.batch_number",
 				"i.expiry_date"
 			)
-			.orderBy("p.name")
 			.orderBy("i.expiry_date", "asc"); // FEFO: earliest expiry first
 
 		// One entry per product with its batches (FEFO order)
@@ -269,10 +344,8 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 			}
 		}
 
-		// Convert map to array
-		const productsWithInventory = Array.from(productMap.values());
-
-		res.json(successResponse(productsWithInventory));
+		// In the order chosen above
+		res.json(successResponse(productIds.map((id) => productMap.get(id)).filter(Boolean)));
 	} catch (error) {
 		handleRouteError(error, res, next);
 	}

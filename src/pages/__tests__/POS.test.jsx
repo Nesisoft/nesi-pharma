@@ -84,11 +84,14 @@ const PRODUCTS = [
 ];
 
 // A keyboard-wedge scanner: characters in quick succession, then Enter
-const scan = (code) => {
-  act(() => {
+// A USB scanner types the code and Enter; the till then asks the server for
+// the product with that barcode, so wait for the answer
+const scan = async (code) => {
+  await act(async () => {
     for (const key of [...code, 'Enter']) {
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
     }
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 };
 
@@ -112,9 +115,20 @@ const openPayment = (tendered) => {
 const soldItems = () =>
   createSale.mock.calls[0][0].items.map((item) => [item.inventory_id, item.quantity]);
 
+// GET /sales/pos-products as the server answers it: the product with a
+// ?barcode=, the matches for a ?search=, else the best sellers (here: all)
+const posProducts = (params = {}) => {
+  if (params.barcode) return PRODUCTS.filter((product) => product.barcode === params.barcode);
+  if (params.search) {
+    const term = params.search.toLowerCase();
+    return PRODUCTS.filter((product) => product.name.toLowerCase().includes(term) || product.barcode?.includes(term));
+  }
+  return PRODUCTS;
+};
+
 const productsOnly = () => {
-  api.get.mockImplementation((url) => {
-    if (url === '/sales/pos-products') return Promise.resolve({ success: true, data: PRODUCTS });
+  api.get.mockImplementation((url, params) => {
+    if (url === '/sales/pos-products') return Promise.resolve({ success: true, data: posProducts(params) });
     return Promise.resolve({ success: false, data: [] });
   });
 };
@@ -127,13 +141,34 @@ describe('POS selling loop', () => {
     createSale.mockResolvedValue({ id: 'sale-1' });
   });
 
+  it('opens on the best sellers and searches the whole catalogue on the server', async () => {
+    await renderPOS();
+    expect(api.get).toHaveBeenCalledWith('/sales/pos-products', {});
+
+    fireEvent.change(screen.getByPlaceholderText('Search by name, barcode...'), { target: { value: 'amox' } });
+
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/sales/pos-products', { search: 'amox', limit: 30 }));
+    await waitFor(() => expect(screen.queryByText('Paracetamol')).not.toBeInTheDocument());
+    expect(screen.getByText('Amoxicillin')).toBeInTheDocument();
+  });
+
+  it('says so when a scanned barcode is not sellable here', async () => {
+    await renderPOS();
+
+    await scan('99999');
+
+    expect(api.get).toHaveBeenCalledWith('/sales/pos-products', { barcode: '99999' });
+    expect(toast.error).toHaveBeenCalledWith('Product not found for barcode: 99999', expect.anything());
+    expect(screen.queryByText('Proceed to Payment')).not.toBeInTheDocument();
+  });
+
   it('keeps every scanned item and counts repeat scans, then takes exact cash for 1.10 x 3', async () => {
     await renderPOS();
 
-    scan('60011');
-    scan('60022');
-    scan('60011');
-    scan('60011');
+    await scan('60011');
+    await scan('60022');
+    await scan('60011');
+    await scan('60011');
 
     // 1.10 x 3 + 2.00 = 5.30, which is 5.300000000000001 in raw float arithmetic
     openPayment('5.30');
@@ -172,7 +207,7 @@ describe('POS selling loop', () => {
     createSale.mockImplementation(() => new Promise((resolve) => { finishSale = resolve; }));
     await renderPOS();
 
-    scan('60022');
+    await scan('60022');
     openPayment('2');
     const button = screen.getByText('Complete Sale').closest('button');
     fireEvent.click(button);
@@ -190,9 +225,9 @@ describe('POS selling loop', () => {
   it('rejects a cash tender below the total', async () => {
     await renderPOS();
 
-    scan('60011');
-    scan('60011');
-    scan('60011');
+    await scan('60011');
+    await scan('60011');
+    await scan('60011');
     openPayment('3.29');
 
     expect(screen.getByText('Complete Sale').closest('button')).toBeDisabled();
@@ -203,7 +238,7 @@ describe('POS selling loop', () => {
     auth.permissions = ['pos.access', 'pos.process_sale'];
     await renderPOS();
 
-    scan('60022');
+    await scan('60022');
     openPayment('2');
     expect(screen.queryByText('Cart Discount (Optional)')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('Complete Sale'));
@@ -221,7 +256,7 @@ describe('POS selling loop', () => {
     await renderPOS();
     const productLoads = api.get.mock.calls.filter(([url]) => url === '/sales/pos-products').length;
 
-    scan('60022');
+    await scan('60022');
     openPayment('2');
     fireEvent.click(screen.getByText('Complete Sale'));
 
@@ -239,7 +274,7 @@ describe('POS selling loop', () => {
     createSale.mockRejectedValue(new TypeError('Failed to fetch'));
     await renderPOS();
 
-    scan('60022');
+    await scan('60022');
     openPayment('2');
     fireEvent.click(screen.getByText('Complete Sale'));
 
@@ -313,7 +348,7 @@ describe('POS: "Require cash session"', () => {
     );
     await renderPOS();
 
-    scan('60022');
+    await scan('60022');
     openPayment('2');
     fireEvent.click(screen.getByText('Complete Sale'));
 
