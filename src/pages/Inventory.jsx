@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { FeatureLockedHint } from '@/components/common/FeatureLockedHint';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
 import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock } from 'lucide-react';
 import api from '@/api/client';
@@ -442,15 +442,14 @@ export const Inventory = () => {
             <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">
               FEFO Recommendations
             </h3>
-            <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300 mb-2">
               First Expiry First Out recommendations help minimize waste by prioritizing products nearing expiry.
             </p>
-            <Link
-              to="/settings"
-              className="inline-flex items-center px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-700 transition-colors"
-            >
-              Upgrade to Standard or Higher
-            </Link>
+            <FeatureLockedHint
+              feature="fefoRecommendations"
+              messageClassName="text-sm text-slate-500 dark:text-slate-400 mb-4"
+              linkClassName="inline-flex items-center px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-700 transition-colors"
+            />
           </div>
         </Card>
       )}

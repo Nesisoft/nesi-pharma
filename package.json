@@ -28,6 +28,8 @@
         "electron:rebuild": "npx @electron/rebuild -f -w better-sqlite3",
         "download:node": "node scripts/download-node.js",
         "verify:package": "node scripts/verify-package.js",
+        "plans:check": "node scripts/refresh-plans-snapshot.js --check",
+        "plans:snapshot": "node scripts/refresh-plans-snapshot.js --write",
         "electron:prepare": "npm run download:node && cd backend && npm ci",
         "electron:dist": "npm run electron:prepare && npm run electron:build",
         "electron:dist:win": "npm run electron:prepare && npm run electron:build:win",

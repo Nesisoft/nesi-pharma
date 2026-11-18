@@ -13,13 +13,11 @@
  * PC without a licence uses: getFreePlan().
  */
 import { getLicensePlans } from "./licenseApi";
-import { APP_FEATURE_KEYS, toAppFeatures } from "@/config/features";
-import {
-	BUILTIN_FEATURE_GROUPS,
-	TIER_DESCRIPTIONS,
-	TIER_DISPLAY_NAMES,
-	TIER_LIMITS,
-} from "@/config/builtinPlans";
+// Straight from the shared catalogue, not "@/config/features": that file
+// uses this one for the free plan, so this one must not import it back
+import { APP_FEATURE_KEYS, toAppFeatures } from "../../backend/src/constants/features.js";
+import { BUILTIN_PLANS_RESPONSE, BUILTIN_RECORDED_AT, builtinPlan } from "@/config/builtinPlans";
+import { FREE_PLAN_CODE } from "@/config/planSnapshotTools";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("plans");
@@ -27,7 +25,7 @@ const log = createLogger("plans");
 const CACHE_KEY = "pms_plan_comparison";
 
 // The admin platform's plan that a PC without a licence uses
-export const FREE_PLAN_CODE = "BASIC";
+export { FREE_PLAN_CODE };
 
 // Admin platform feature categories, in display order
 const CATEGORIES = [
@@ -51,6 +49,13 @@ function toLimit(value) {
 	return value !== null && value !== undefined && Number.isFinite(number) ? number : null;
 }
 
+// The server sends prices as text ("500"); null when there is none
+function toPrice(value) {
+	if (value === null || value === undefined || value === "") return null;
+	const number = Number(value);
+	return Number.isFinite(number) ? number : null;
+}
+
 /**
  * Turn the server's { plans, features } into what the page shows (pure).
  * Only features this app implements are listed: the admin platform's
@@ -62,11 +67,15 @@ export function normalizePlans(response) {
 	const catalogue = Array.isArray(response?.features) ? response.features : [];
 	const plans = serverPlans
 		.filter((plan) => plan && typeof plan.code === "string" && plan.code)
-		.map((plan) => ({
+		.map((plan, index) => ({
 			id: plan.code.toLowerCase(),
 			code: plan.code,
 			name: plan.name || titleCase(plan.code.toLowerCase()),
 			description: plan.description || "",
+			price: toPrice(plan.price),
+			currency: typeof plan.currency === "string" ? plan.currency : "",
+			// The admin platform's display order
+			order: index,
 			limits: {
 				users: toLimit(plan.limits?.maxUsers),
 				branches: toLimit(plan.limits?.maxBranches),
@@ -104,28 +113,12 @@ export function normalizePlans(response) {
 }
 
 /**
- * The built-in table, for a PC that has never reached the licence server
+ * The built-in plans, for a PC that has never reached the licence server: the
+ * licence server's answer recorded in src/config/plansSnapshot.json, shown
+ * the same way. fetchedAt is when it was recorded.
  */
 export function builtinComparison() {
-	const plans = Object.keys(TIER_DISPLAY_NAMES).map((id) => ({
-		id,
-		code: id.toUpperCase(),
-		name: TIER_DISPLAY_NAMES[id],
-		description: TIER_DESCRIPTIONS[id],
-		limits: { ...TIER_LIMITS[id] },
-	}));
-	const groups = BUILTIN_FEATURE_GROUPS.map((group) => ({
-		id: group.id,
-		name: group.name,
-		description: group.description,
-		features: group.features.map((feature) => ({
-			name: feature.name,
-			description: feature.description,
-			note: feature.note,
-			byPlan: Object.fromEntries(plans.map((plan) => [plan.id, feature[plan.id] === true])),
-		})),
-	}));
-	return { plans, groups, source: "builtin", fetchedAt: null };
+	return { ...normalizePlans(BUILTIN_PLANS_RESPONSE), source: "builtin", fetchedAt: BUILTIN_RECORDED_AT };
 }
 
 function readCache() {
@@ -147,7 +140,8 @@ function writeCache(response) {
 
 /**
  * What to show straight away, without waiting for the server: the last
- * answer from the server, else the built-in table
+ * answer from the server, else the built-in plans. The PC's own answer always
+ * wins, however old: the free plan (getFreePlan) comes from it too.
  */
 export function getPlanComparisonSync() {
 	const cached = readCache();
@@ -199,27 +193,115 @@ export function getCachedPlan(code) {
 export function planDisplayName(code) {
 	if (!code) return "";
 	const id = String(code).toLowerCase();
-	return getCachedPlan(id)?.name || TIER_DISPLAY_NAMES[id] || titleCase(id);
+	return getCachedPlan(id)?.name || builtinPlan(id)?.name || titleCase(id);
 }
 
 /**
  * The free plan, which a PC without a licence uses: the admin platform's
  * BASIC plan as of the licence server's last answer, with this app's
  * features. null if this PC never reached the server (or BASIC isn't on
- * offer), in which case the built-in Basic plan applies.
+ * offer), in which case the built-in one applies (currentFreePlan).
  */
 export function getFreePlan() {
 	const plan = getCachedPlan(FREE_PLAN_CODE);
 	if (!plan) return null;
+	const builtinLimits = builtinPlan(FREE_PLAN_CODE)?.limits || {};
 	return {
 		id: plan.id,
 		code: plan.code,
 		name: plan.name,
 		features: toAppFeatures(plan.features),
 		limits: {
-			users: plan.limits.users ?? TIER_LIMITS.basic.users,
-			branches: plan.limits.branches ?? TIER_LIMITS.basic.branches,
-			products: plan.limits.products ?? TIER_LIMITS.basic.products,
+			users: plan.limits.users ?? builtinLimits.users ?? null,
+			branches: plan.limits.branches ?? builtinLimits.branches ?? null,
+			products: plan.limits.products ?? builtinLimits.products ?? null,
 		},
 	};
+}
+
+/**
+ * The free plan to show, and the features of a pharmacy that has none saved
+ * yet: the licence server's last answer (getFreePlan), else the built-in
+ * BASIC plan. Never apply it to the pharmacy: applying the free plan needs a
+ * real answer from the server (applyFreePlanIfUnlicensed in license.js).
+ */
+export function currentFreePlan() {
+	return getFreePlan() || builtinPlan(FREE_PLAN_CODE);
+}
+
+const priceOrLast = (plan) => (typeof plan.price === "number" ? plan.price : Infinity);
+
+/**
+ * Which plan to name for a feature the pharmacy's plan doesn't include
+ * (pure): the cheapest other plan that includes it, preferring one that costs
+ * at least the current plan, so a paying pharmacy is pointed to an upgrade
+ * rather than to a cheaper plan that happens to have the feature. Equal
+ * prices go by the admin platform's order; plans without a price come last.
+ * Plans are data (Tier Configs), not nested tiers, so never say "or higher".
+ *
+ * comparison: { plans } as normalizePlans gives them (getPlanComparisonSync)
+ * currentPlanCode: the pharmacy's plan (getCurrentLicense().planCode)
+ * Returns the plan, or null if no other plan includes the feature.
+ */
+export function planForFeature(featureKey, comparison, { currentPlanCode } = {}) {
+	const plans = Array.isArray(comparison?.plans) ? comparison.plans : [];
+	const currentId = currentPlanCode ? String(currentPlanCode).toLowerCase() : null;
+	const candidates = plans
+		.filter((plan) => plan?.id !== currentId && plan?.features?.[featureKey] === true)
+		.sort((a, b) => priceOrLast(a) - priceOrLast(b) || (a.order ?? 0) - (b.order ?? 0));
+	if (!candidates.length) return null;
+	const current = plans.find((plan) => plan?.id === currentId);
+	if (typeof current?.price === "number") {
+		const upgrade = candidates.find((plan) => typeof plan.price === "number" && plan.price >= current.price);
+		if (upgrade) return upgrade;
+	}
+	return candidates[0];
+}
+
+/**
+ * Why a feature the pharmacy can't use is off (pure):
+ * - "switched_off": its plan includes it, but it is switched off in
+ *   Settings > Features (feature_config)
+ * - "not_in_plan": its plan doesn't include it
+ * - "unknown": the plan's features aren't known (still loading, the licence
+ *   can't be read, or a custom plan this PC has never seen)
+ * entitlement: { features, known } - what the plan includes
+ * (getCurrentLicense().features / featuresKnown), never feature_config
+ */
+export function featureLockReason(featureKey, entitlement) {
+	const features = entitlement?.features;
+	if (entitlement?.known !== true || !features || typeof features !== "object") return "unknown";
+	return features[featureKey] === true ? "switched_off" : "not_in_plan";
+}
+
+// How old this PC's copy of the plans may get before an upgrade message
+// asks the licence server again
+export const STALE_PLANS_MS = 7 * 24 * 60 * 60 * 1000;
+
+let staleRefresh = null;
+
+/**
+ * When an upgrade message is shown and this PC's copy of the plans is missing
+ * or older than 7 days (or dated in the future), ask the licence server for
+ * them again, in the background and at most once per session. The public
+ * plans list needs no sign-in, so any role can. Resolves to the new
+ * comparison, or null if nothing new was fetched.
+ */
+export function refreshStalePlans(now = Date.now()) {
+	if (staleRefresh) return staleRefresh;
+	const cached = readCache();
+	const fetchedAt = cached?.fetchedAt ? new Date(cached.fetchedAt).getTime() : NaN;
+	const age = now - fetchedAt;
+	if (cached?.response && Number.isFinite(age) && age >= 0 && age < STALE_PLANS_MS) {
+		return Promise.resolve(null);
+	}
+	staleRefresh = getPlanComparison()
+		.then((comparison) => (comparison.source === "server" ? comparison : null))
+		.catch(() => null);
+	return staleRefresh;
+}
+
+// Tests only: allow another background refresh
+export function resetStalePlansRefresh() {
+	staleRefresh = null;
 }

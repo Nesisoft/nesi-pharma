@@ -189,7 +189,7 @@ export const LowStockAlerts = () => {
 
   // Show upgrade page if feature is not enabled
   if (!lowStockAlertsEnabled) {
-    return <FeatureUpgradePage featureName="Low Stock Alerts" icon={TrendingDown} />;
+    return <FeatureUpgradePage feature="lowStockAlerts" featureName="Low Stock Alerts" icon={TrendingDown} />;
   }
 
   return (

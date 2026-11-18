@@ -340,7 +340,7 @@ export const CashReconciliation = () => {
 
   // Show upgrade page if feature is not enabled
   if (!cashReconciliationEnabled) {
-    return <FeatureUpgradePage featureName="Cash Reconciliation" icon={Wallet} />;
+    return <FeatureUpgradePage feature="cashReconciliation" featureName="Cash Reconciliation" icon={Wallet} />;
   }
 
   const ownStats = stats?.scope === 'own';

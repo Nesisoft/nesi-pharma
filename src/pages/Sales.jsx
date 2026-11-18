@@ -6,6 +6,7 @@ import { Search, Printer, Eye, Calendar, Filter, Download, RotateCcw, AlertTrian
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
+import { useUpgradeHint } from '@/hooks/useUpgradeHint';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
 import { getSaleForRefund, processRefund, refundCashPaidOut, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
 import { getRefundTill } from '@/services/cashReconciliation';
@@ -75,6 +76,8 @@ const RefundTillNotice = ({ info, method, refundTotal }) => {
 export const Sales = () => {
     const { userId, branchId, organizationId, user } = useAuth();
     const { hasSalesRefund } = useFeatures();
+    // Refunds locked: which plan includes them, or that they are switched off
+    const refundHint = useUpgradeHint('salesRefund', { active: !hasSalesRefund });
     const [sales, setSales] = useState([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -470,8 +473,8 @@ export const Sales = () => {
                             size="sm"
                             variant="ghost"
                             icon={Lock}
-                            onClick={() => toast.error('Refunds require Standard tier or higher')}
-                            title="Upgrade to access refunds"
+                            onClick={() => toast.error(refundHint.text)}
+                            title={refundHint.text}
                             className="text-slate-400 cursor-not-allowed"
                         />
                     )}

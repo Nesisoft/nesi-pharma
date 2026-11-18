@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
+  FeatureLockedHint,
   StatCard,
   Card,
   Alert,
@@ -393,15 +393,11 @@ export const Dashboard = () => {
               <p className="text-slate-600 dark:text-slate-300 mb-2">
                 Sales Trend, Profit Analysis, Revenue vs Profit, and Sales by Category
               </p>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-                Unlock powerful analytics and reporting features to gain deeper insights into your pharmacy's performance.
-              </p>
-              <Link
-                to="/settings"
-                className="inline-flex items-center px-6 py-3 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors"
-              >
-                Upgrade to Standard or Higher
-              </Link>
+              <FeatureLockedHint
+                feature="dashboardAnalytics"
+                messageClassName="text-sm text-slate-500 dark:text-slate-400 mb-6"
+                linkClassName="inline-flex items-center px-6 py-3 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors"
+              />
             </div>
           </Card>
         </div>

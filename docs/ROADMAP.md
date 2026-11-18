@@ -44,10 +44,6 @@ These produce wrong numbers or lost data today. Do them before new features.
    - The Inventory page counts low stock on its first 100 rows only; inventory-value counts
      stock of deactivated products; the Settings low-stock and notification thresholds are
      unused.
-   - The Reports page still says advanced reports come "with Standard plan or higher":
-     plans are data in the admin platform, so word it from the plan list. Offline, the
-     built-in plan rows (`src/config/builtinPlans.js`) are out of date (Basic: 50 products
-     there, 500 on the server).
    - Cash-up: refunds paid while no till is open are in no cash-up and the page doesn't
      say so; the refund dialog should say how much of an original-method refund of a split
      sale to pay in cash; `alerts.js` /cash-session reads the stored `cash_sales` of open

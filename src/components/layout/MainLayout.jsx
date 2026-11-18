@@ -46,7 +46,7 @@ export const MainLayout = ({ children }) => {
       <Sidebar isOpen={sidebarOpen} />
 
       <div className={`flex-1 transition-all duration-300 ${sidebarOpen ? 'ml-64' : 'ml-20'}`}>
-        {/* Notification Permission Banner - Only for Standard+ tier */}
+        {/* Notification Permission Banner - only with the Notifications feature */}
         {hasNotifications && <NotificationBanner />}
 
         {/* Backups have stopped working (only for people who manage backups) */}

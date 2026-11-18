@@ -1,13 +1,20 @@
 import {
-	TIER_FEATURES,
+	LEGACY_BUILTIN_FREE_FEATURES,
 	featureLabel,
 	isCompletePlan,
 	planLimits,
 	refreshFeatureConfig,
 	toAppFeatures,
 } from "@/config/features";
-import { TIER_DESCRIPTIONS, TIER_DISPLAY_NAMES, TIER_LIMITS, TIER_PRICES } from "@/config/builtinPlans";
-import { FREE_PLAN_CODE, getCachedPlan, getFreePlan, getPlanComparison, planDisplayName } from "./plans";
+import { builtinPlan } from "@/config/builtinPlans";
+import {
+	FREE_PLAN_CODE,
+	currentFreePlan,
+	getCachedPlan,
+	getFreePlan,
+	getPlanComparison,
+	planDisplayName,
+} from "./plans";
 import * as licenseApi from "./licenseApi";
 import api from "../api/client";
 import { createLogger } from "../utils/logger";
@@ -75,19 +82,9 @@ const hasAllLimits = (limits) =>
 	typeof limits === "object" &&
 	["users", "branches", "products"].every((key) => typeof limits[key] === "number" && Number.isFinite(limits[key]));
 
-/**
- * The free plan, which a PC without a licence uses: the admin platform's
- * BASIC plan once this PC has reached the licence server, else the built-in
- * Basic plan
- */
-const currentFreePlan = () =>
-	getFreePlan() || {
-		code: "BASIC",
-		name: TIER_DISPLAY_NAMES.basic,
-		features: { ...TIER_FEATURES.basic },
-		limits: { ...TIER_LIMITS.basic },
-	};
-
+// A PC without a licence uses the free plan: the admin platform's BASIC plan
+// once this PC has reached the licence server, else the built-in one
+// (currentFreePlan in ./plans)
 const unlicensedInfo = () => {
 	const free = currentFreePlan();
 	return {
@@ -97,8 +94,24 @@ const unlicensedInfo = () => {
 		planCode: free.code.toLowerCase(),
 		tierName: `${free.name} (Free)`,
 		features: free.features,
+		// features are the plan's (see getCurrentLicense)
+		featuresKnown: true,
 		limits: free.limits,
 	};
+};
+
+const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * A plan's features and limits by its code, for a licence row stored without
+ * them (or with damaged ones): the licence server's last answer for that
+ * plan, else the built-in plans (src/config/plansSnapshot.json); null when
+ * neither has it (e.g. a custom plan this PC has never seen)
+ */
+const knownPlan = (code) => {
+	const cached = getCachedPlan(code);
+	if (cached) return { features: toAppFeatures(cached.features), limits: cached.limits };
+	return builtinPlan(code);
 };
 
 // The free plan's features last applied on this PC by an earlier version:
@@ -169,20 +182,33 @@ export const getCurrentLicense = async () => {
 		const planCode = String(license.plan_code || license.tier || "basic").toLowerCase();
 		const isExpired = Boolean(license.expires_at) && new Date(license.expires_at) < new Date();
 
-		// Use stored features if available (from server during activation)
-		let features = TIER_FEATURES[license.tier] || TIER_FEATURES.basic;
+		// The plan's features as stored at activation or by the last licence
+		// check. A licence stored without them uses its plan's from the plans
+		// list (knownPlan), else, only to show something, the built-in plan of
+		// its legacy tier: featuresKnown is false then, since a custom plan
+		// (GOLD_TIER has the tier basic) may include more.
+		const plan = knownPlan(planCode);
+		const tierPlan = builtinPlan(license.tier) || builtinPlan(FREE_PLAN_CODE);
 		const storedFeatures = parseStored(license.features);
-		if (storedFeatures && typeof storedFeatures === "object") {
+		let features;
+		let featuresKnown = true;
+		if (isPlainObject(storedFeatures) && Object.keys(storedFeatures).length > 0) {
 			features = storedFeatures;
-		} else if (license.features) {
-			log.warn("Could not parse stored features, using tier defaults");
+		} else {
+			if (license.features && !isPlainObject(storedFeatures)) {
+				log.warn("Could not parse stored features, using the plan's");
+			}
+			features = plan?.features || tierPlan?.features || {};
+			featuresKnown = Boolean(plan);
 		}
 
 		// Use stored limits if they are complete (the License tab shows all three)
-		let limits = TIER_LIMITS[license.tier] || TIER_LIMITS.basic;
 		const storedLimits = parseStored(license.limits);
+		let limits = tierPlan?.limits || {};
 		if (hasAllLimits(storedLimits)) {
 			limits = storedLimits;
+		} else if (hasAllLimits(plan?.limits)) {
+			limits = plan.limits;
 		}
 
 		return {
@@ -201,6 +227,7 @@ export const getCurrentLicense = async () => {
 			duration: license.duration,
 			isExpired,
 			features,
+			featuresKnown,
 			limits,
 			activationId: license.activation_id,
 			// What the last check with the licence server found
@@ -211,7 +238,8 @@ export const getCurrentLicense = async () => {
 		};
 	} catch (error) {
 		log.error("Error getting current license:", error);
-		return unlicensedInfo();
+		// Not known whether this PC has a licence: its plan isn't known either
+		return { ...unlicensedInfo(), featuresKnown: false };
 	}
 };
 
@@ -345,7 +373,7 @@ const validateLicenseOffline = (licenseKey) => {
 	return {
 		valid: true,
 		tier,
-		tierName: TIER_DISPLAY_NAMES[tier],
+		tierName: planDisplayName(tier),
 		offlineValidation: true,
 		message: "License validated offline. Online verification recommended.",
 	};
@@ -549,59 +577,6 @@ export const deactivateLicense = async () => {
 		success: true,
 		message: "License deactivated successfully",
 	};
-};
-
-/**
- * Get tier information
- */
-export const getTierInfo = (tier) => {
-	return {
-		name: TIER_DISPLAY_NAMES[tier] || tier,
-		description: TIER_DESCRIPTIONS[tier] || "",
-		price: TIER_PRICES[tier] ?? 0,
-		features: TIER_FEATURES[tier] || {},
-		limits: TIER_LIMITS[tier] || {},
-	};
-};
-
-/**
- * Get all available tiers (from API or local fallback)
- */
-export const getAllTiers = async () => {
-	try {
-		const apiResponse = await licenseApi.getLicenseTiers();
-		if (apiResponse.tiers && Array.isArray(apiResponse.tiers)) {
-			return apiResponse.tiers.map((tier) => ({
-				id: tier.id || tier.name?.toLowerCase(),
-				name: tier.name || TIER_DISPLAY_NAMES[tier.id],
-				description: tier.description || TIER_DESCRIPTIONS[tier.id],
-				price: tier.price ?? TIER_PRICES[tier.id],
-				features: tier.features || TIER_FEATURES[tier.id],
-				limits: tier.limits || TIER_LIMITS[tier.id],
-			}));
-		}
-	} catch (error) {
-		log.warn(
-			"Could not fetch tiers from API, using local defaults:",
-			error.message
-		);
-	}
-
-	// Fall back to local tier definitions
-	return Object.keys(TIER_DISPLAY_NAMES).map((tier) => ({
-		id: tier,
-		...getTierInfo(tier),
-	}));
-};
-
-/**
- * Get all available tiers (sync version for backward compatibility)
- */
-export const getAllTiersSync = () => {
-	return Object.keys(TIER_DISPLAY_NAMES).map((tier) => ({
-		id: tier,
-		...getTierInfo(tier),
-	}));
 };
 
 /**
@@ -848,10 +823,12 @@ export const applyFreePlanIfUnlicensed = async ({ refresh = true } = {}) => {
 
 	// The first time only (the backend keeps the record afterwards): the free
 	// plan an earlier version applied, so the pharmacy's own switches stay.
-	// None: the built-in Basic plan; a damaged record: the plan itself (then
-	// only features outside it change).
+	// None: the built-in Basic plan of 1.2.0 and earlier (frozen, never the
+	// plans snapshot); a damaged record: the plan itself (then only features
+	// outside it change).
 	const applied = readAppliedFreePlan();
-	const previous = applied === undefined ? TIER_FEATURES.basic : applied === null ? free.features : applied;
+	const previous =
+		applied === undefined ? { ...LEGACY_BUILTIN_FREE_FEATURES } : applied === null ? free.features : applied;
 
 	let result;
 	try {
@@ -880,9 +857,6 @@ export default {
 	finishPendingActivation,
 	deactivateLicense,
 	clearStoredLicenseKey,
-	getTierInfo,
-	getAllTiers,
-	getAllTiersSync,
 	checkLimit,
 	getLicenseHistory,
 	checkServerConnection,
