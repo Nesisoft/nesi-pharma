@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   REFUND_REASONS,
   REFUND_REASON_LABELS,
+  refundCashPaidOut,
   getSaleForRefund,
   processRefund,
   getReturns,
@@ -46,6 +47,38 @@ describe('Returns Service', () => {
       expect(REFUND_REASON_LABELS[REFUND_REASONS.DAMAGED_PRODUCT]).toBe('Damaged Product');
       expect(REFUND_REASON_LABELS[REFUND_REASONS.WRONG_PRODUCT]).toBe('Wrong Product Dispensed');
       expect(REFUND_REASON_LABELS[REFUND_REASONS.CUSTOMER_REQUEST]).toBe('Customer Request');
+    });
+  });
+
+  describe('refundCashPaidOut (the rule cash-up uses)', () => {
+    const cashSale = { totalAmount: 30, cashPaid: 30, refundedSoFar: 0 };
+    const cardSale = { totalAmount: 30, cashPaid: 0, refundedSoFar: 0 };
+    // 1.00 in cash, 2.00 by card
+    const splitSale = { totalAmount: 3, cashPaid: 1, refundedSoFar: 0 };
+
+    it('pays all of a cash refund in cash, whatever the sale was paid with', () => {
+      expect(refundCashPaidOut({ method: 'cash', amount: 30, sale: cardSale })).toBe(30);
+      expect(refundCashPaidOut({ method: 'cash', amount: 12.5 })).toBe(12.5);
+    });
+
+    it('pays nothing in cash for store credit', () => {
+      expect(refundCashPaidOut({ method: 'store_credit', amount: 30, sale: cashSale })).toBe(0);
+    });
+
+    it("pays the sale's cash share for the original method", () => {
+      expect(refundCashPaidOut({ method: 'original_method', amount: 30, sale: cashSale })).toBe(30);
+      expect(refundCashPaidOut({ method: 'original_method', amount: 30, sale: cardSale })).toBe(0);
+    });
+
+    it('adds up to the cash of a split sale refunded in three goes, not 0.99', () => {
+      const shares = [0, 1, 2].map((refunds) =>
+        refundCashPaidOut({ method: 'original_method', amount: 1, sale: { ...splitSale, refundedSoFar: refunds } })
+      );
+      expect(shares).toEqual([0.33, 0.34, 0.33]);
+    });
+
+    it("counts nothing for the original method while the sale's cash is unknown", () => {
+      expect(refundCashPaidOut({ method: 'original_method', amount: 30 })).toBe(0);
     });
   });
 
@@ -125,6 +158,20 @@ describe('Returns Service', () => {
       });
       expect(result.totalRefundAmount).toBe(50);
       expect(result.isFullRefund).toBe(false);
+      // No till was open: the refund is in no cash-up
+      expect(result.cashSessionId).toBeNull();
+    });
+
+    it('passes on the till the refund was paid from', async () => {
+      api.returns.create.mockResolvedValue({ data: { id: 2, total_refund_amount: 5, cash_session_id: 'till-1', items: [] } });
+
+      const result = await processRefund({
+        saleId: 1,
+        items: [{ saleItemId: 1, quantityToReturn: 1 }],
+        reason: 'customer_request',
+      });
+
+      expect(result.cashSessionId).toBe('till-1');
     });
 
     it('throws error when sale ID missing', async () => {

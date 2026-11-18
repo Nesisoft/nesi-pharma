@@ -12,6 +12,7 @@ import {
   refreshFeatureConfig,
   updateFeatureConfig,
 } from '../features';
+import { builtinPlan } from '../builtinPlans';
 
 const PAID = { barcodeScanning: true, cartHolding: true, customers: true };
 const featuresAnswer = (features) => ({ success: true, data: { features } });
@@ -103,6 +104,34 @@ describe('Features in this session', () => {
       expect(events).toEqual([]);
       expect(await getFeatureConfig()).toEqual(PAID);
       expect(api.get).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a pharmacy whose features were never saved (a new PC)', () => {
+    beforeEach(() => {
+      clearFeatureCache();
+      api.get.mockResolvedValue(featuresAnswer(null));
+    });
+
+    it('uses the built-in free plan (the plans snapshot) until the PC reaches the licence server', async () => {
+      const features = await getFeatureConfig();
+
+      expect(features).toEqual(builtinPlan('BASIC').features);
+      // The free plan includes expiry and low-stock alerts: their pages must not be locked
+      expect(features).toMatchObject({ expiryAlerts: true, lowStockAlerts: true, stockAdjustments: true, backupRestore: false });
+    });
+
+    it('uses the licence server\'s last answer for the free plan once the PC has one', async () => {
+      const cached = {
+        fetchedAt: '2026-11-01T00:00:00.000Z',
+        response: {
+          plans: [{ code: 'BASIC', name: 'Starter', limits: { maxUsers: 1, maxBranches: 1, maxProducts: 100 }, features: { stockAdjustments: true } }],
+          features: [],
+        },
+      };
+      localStorage.getItem.mockImplementation((key) => (key === 'pms_plan_comparison' ? JSON.stringify(cached) : null));
+
+      expect(await getFeatureConfig()).toMatchObject({ stockAdjustments: true, expiryAlerts: false, lowStockAlerts: false });
     });
   });
 });

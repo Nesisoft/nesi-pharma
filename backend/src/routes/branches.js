@@ -2,31 +2,37 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/branches
+const BRANCH_SORTS = {
+  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
+  created_at: { columns: ['created_at', 'id'], order: 'asc' },
+};
+
+// GET /api/v1/branches - the organization's branches, 100 per page by
+// default. ?search= (name, address, phone), ?status=active|inactive|all or
+// ?is_active=1|0
 router.get('/', async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { is_active } = req.query;
+    const list = parseListQuery(req.query, { sorts: BRANCH_SORTS, defaultSort: 'name', defaultLimit: 100 });
 
-    let query = db('branches').where('organization_id', req.organizationId);
+    const query = db('branches').where('organization_id', req.organizationId);
+    const active = parseActiveFilter(req.query);
+    if (active !== null) query.where('is_active', active);
+    whereSearch(query, ['name', 'address', 'phone'], list.search);
 
-    if (is_active !== undefined) {
-      query = query.where('is_active', parseInt(is_active));
-    }
+    const { count } = await query.clone().count('* as count').first();
+    const branches = await applySort(query, BRANCH_SORTS, list).limit(list.limit).offset(list.offset);
 
-    const total = await query.clone().count('* as count').first();
-    const branches = await query.orderBy('name').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(branches, total.count, page, limit));
+    res.json(paginatedResponse(branches, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

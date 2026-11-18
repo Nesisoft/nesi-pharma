@@ -3,34 +3,62 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
+import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { writeBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/supplier-invoices
+// Overdue: posted or part-paid, something still to pay, and due before
+// today (this PC's local day). One rule for the list and the statistics.
+const OVERDUE = (alias) =>
+  `${alias}.status IN ('posted', 'partial') AND COALESCE(${alias}.balance_due, 0) > 0
+    AND ${alias}.due_date IS NOT NULL AND ${alias}.due_date != '' AND substr(${alias}.due_date, 1, 10) < ?`;
+
+const INVOICE_STATUSES = ['draft', 'posted', 'partial', 'paid', 'cancelled', 'voided'];
+const INVOICE_SORTS = {
+  created_at: { columns: ['si.created_at', 'si.id'], order: 'desc' },
+  invoice_date: { columns: ['si.invoice_date', 'si.id'], order: 'desc' },
+  due_date: { columns: ["COALESCE(NULLIF(si.due_date, ''), '9999-12-31')", 'si.id'], order: 'asc' },
+  balance_due: { columns: ['si.balance_due', 'si.id'], order: 'desc' },
+};
+
+// GET /api/v1/supplier-invoices - invoices of the user's branch (another
+// branch of the organization for admins, as in reports), newest first, each
+// with is_overdue. ?search= (our and the supplier's invoice number, supplier
+// name), ?status=, ?supplier_id=, ?overdue_only=1, ?period= or
+// ?date_from=&date_to= (invoice date)
 router.get('/', requirePermission('supplier_invoices.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { status, supplier_id, branch_id } = req.query;
+    const list = parseListQuery(req.query, { sorts: INVOICE_SORTS, defaultSort: 'created_at' });
+    const scope = await reportScope(db, req, 'supplier invoices');
+    const onDate = today();
 
-    let query = db('supplier_invoices as si')
+    const query = db('supplier_invoices as si')
       .join('suppliers as s', 'si.supplier_id', 's.id')
-      .where('si.organization_id', req.organizationId)
-      .select('si.*', 's.name as supplier_name');
+      .where('si.organization_id', req.organizationId);
+    whereInScope(query, scope, 'si.branch_id');
+    const statuses = parseStatusList(req.query.status, INVOICE_STATUSES);
+    if (statuses) query.whereIn('si.status', statuses);
+    const supplierId = queryText(req.query.supplier_id);
+    if (supplierId) query.where('si.supplier_id', supplierId);
+    if (['1', 'true'].includes(queryText(req.query.overdue_only))) query.whereRaw(OVERDUE('si'), [onDate]);
+    whereInWindow(query, 'si.invoice_date', parseDateWindow(req.query), { dateOnly: true });
+    whereSearch(query, ['si.invoice_number', 'si.supplier_invoice_number', 's.name'], list.search);
 
-    if (status) query = query.where('si.status', status);
-    if (supplier_id) query = query.where('si.supplier_id', supplier_id);
-    if (branch_id) query = query.where('si.branch_id', branch_id);
+    const { count } = await query.clone().count('* as count').first();
+    const invoices = await applySort(query, INVOICE_SORTS, list)
+      .select('si.*', 's.name as supplier_name', db.raw(`CASE WHEN ${OVERDUE('si')} THEN 1 ELSE 0 END AS is_overdue`, [onDate]))
+      .limit(list.limit)
+      .offset(list.offset);
 
-    const total = await query.clone().count('* as count').first();
-    const invoices = await query.orderBy('si.created_at', 'desc').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(invoices, total.count, page, limit));
+    res.json(paginatedResponse(invoices, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -80,12 +108,10 @@ router.get('/statistics', requirePermission('supplier_invoices.view'), async (re
       )
       .first();
 
-    // Get overdue invoices
-    const today = new Date().toISOString().split('T')[0];
-    const overdueStats = await db('supplier_invoices')
-      .where('organization_id', req.organizationId)
-      .where('due_date', '<', today)
-      .whereIn('status', ['posted', 'partial'])
+    // Get overdue invoices (the list's rule)
+    const overdueStats = await db('supplier_invoices as si')
+      .where('si.organization_id', req.organizationId)
+      .whereRaw(OVERDUE('si'), [today()])
       .select(
         db.raw('COUNT(*) as overdue_count'),
         db.raw('COALESCE(SUM(balance_due), 0) as overdue_amount')
@@ -174,6 +200,9 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'The discount is more than the invoice total'));
     }
 
+    // The user's own branch; another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
+
     const invoice = await db.transaction(async trx => {
       const supplier = await trx('suppliers')
         .where('id', supplier_id)
@@ -188,7 +217,7 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
       const invoice = {
         id: generateId(),
         organization_id: req.organizationId,
-        branch_id: branch_id || req.branchId,
+        branch_id: targetBranch,
         invoice_number: invoiceNumber,
         supplier_invoice_number: supplier_invoice_number || null,
         supplier_id,

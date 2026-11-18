@@ -259,6 +259,18 @@ describe('Cash Reconciliation page', () => {
       expect(screen.getByText('Please Open a Cash Session to Start Selling')).toBeInTheDocument();
       expect(getSessionExpected).not.toHaveBeenCalled();
     });
+
+    it('says how much cash was refunded today with no session open, even with no such sales', async () => {
+      getCurrentSession.mockResolvedValue(null);
+      history();
+      getSalesWithoutSession.mockResolvedValue({ count: 0, cashTotal: 0, scope: 'own', refunds: { count: 1, cashTotal: 30 } });
+      await renderPage();
+
+      expect(
+        await screen.findByText(/You paid out 1 cash refund today \(GHS 30\.00\) while no cash session was open\. It is not taken off any cash-up\./)
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/cash sales? today/)).not.toBeInTheDocument();
+    });
   });
 
   describe('for an accountant (sees every till, sells at none)', () => {
@@ -347,10 +359,23 @@ describe('Cash Reconciliation page', () => {
       expect(
         screen.getByText(/1 cash sale in this branch today \(GHS 7\.00\) was made while no cash session was open\. It is not counted in any cash-up\./)
       ).toBeInTheDocument();
+      expect(screen.queryByText(/cash refunds? in this branch/)).not.toBeInTheDocument();
 
       fireEvent.click(closeButtons[0]);
       expect(await screen.findByText(`Close ${USERS.cashier.full_name}'s Cash Session`)).toBeInTheDocument();
       expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 110.00');
+    });
+
+    it("lists the branch's cash sales and cash refunds made today with no session open", async () => {
+      getSalesWithoutSession.mockResolvedValue({ count: 1, cashTotal: 12, scope: 'branch', refunds: { count: 2, cashTotal: 42 } });
+      await renderPage();
+
+      expect(
+        await screen.findByText(/1 cash sale in this branch today \(GHS 12\.00\) was made while no cash session was open\. It is not counted in any cash-up\./)
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/2 cash refunds in this branch today \(GHS 42\.00\) were paid out while no cash session was open\. They are not taken off any cash-up\./)
+      ).toBeInTheDocument();
     });
   });
 });

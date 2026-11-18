@@ -1,5 +1,4 @@
 import { useState, useEffect, createContext, useContext } from 'react';
-import { Link } from 'react-router-dom';
 import { useAuth } from './useAuth';
 import {
   getFeatureConfig,
@@ -163,29 +162,7 @@ export function FeatureGate({ feature, children, fallback = null }) {
   return fallback;
 }
 
-// Upgrade prompt component for restricted features
-export function UpgradePrompt({ feature, title, className = '' }) {
-  return (
-    <div className={`bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-slate-800 dark:to-slate-700 border border-blue-200 dark:border-slate-600 rounded-lg p-6 text-center ${className}`}>
-      <div className="w-12 h-12 bg-blue-100 dark:bg-blue-900 rounded-full flex items-center justify-center mx-auto mb-4">
-        <svg className="w-6 h-6 text-blue-600 dark:text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-        </svg>
-      </div>
-      <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">
-        {title || 'Premium Feature'}
-      </h3>
-      <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
-        This feature is available in Standard, Professional, and Enterprise plans.
-      </p>
-      <Link
-        to="/settings"
-        className="inline-flex items-center px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors"
-      >
-        Upgrade Plan
-      </Link>
-    </div>
-  );
-}
+// A locked feature's message (which plan includes it) is FeatureLockedHint /
+// FeatureUpgradePage (src/components/common) with useUpgradeHint
 
 export default useFeatures;

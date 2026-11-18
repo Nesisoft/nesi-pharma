@@ -7,10 +7,12 @@ import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { useFeature } from '@/hooks/useFeature';
+import { useUpgradeHint } from '@/hooks/useUpgradeHint';
 import { FEATURES } from '@/config/features';
 import { generateReceiptData, printReceipt, downloadReceiptPDF } from '@/services/receipt';
 import { holdCart, getHeldCartsCount, cleanupExpiredCarts } from '@/services/heldCarts';
 import { getCurrentSession } from '@/services/cashReconciliation';
+import { getRuntimeSettings, clearRuntimeSettingsCache } from '@/services/runtimeSettings';
 import { createSale } from '@/services/sales';
 import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals } from '@/utils/cart';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
@@ -28,6 +30,7 @@ export const POS = () => {
     const canApplyDiscount = hasPermission('pos.apply_discount');
     const navigate = useNavigate();
     const { isEnabled: barcodeScanningEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.BARCODE_SCANNING);
+    const barcodeHint = useUpgradeHint(FEATURES.MODULES.BARCODE_SCANNING, { active: !featureLoading && !barcodeScanningEnabled });
     const { isEnabled: cartHoldingEnabled } = useFeature(FEATURES.MODULES.CART_HOLDING);
     const [searchTerm, setSearchTerm] = useState('');
     const [products, setProducts] = useState([]);
@@ -174,12 +177,10 @@ export const POS = () => {
         }
     };
 
-    // Handle upgrade message for restricted features
-    const handleUpgradePrompt = (featureName) => {
-        toast.error(
-            `${featureName} is available in Standard, Professional, and Enterprise plans. Please upgrade to access this feature.`,
-            { duration: 5000 }
-        );
+    // Barcode scanning is locked: which plan includes it, or that it is
+    // switched off (from the plans list, never a typed-in plan name)
+    const handleUpgradePrompt = () => {
+        toast.error(barcodeHint.text, { duration: 5000 });
     };
 
     useEffect(() => {
@@ -191,7 +192,10 @@ export const POS = () => {
         }
     }, [branchId]);
 
-    // Check cash session requirement
+    // Check cash session requirement. The runtime settings are readable by
+    // every role (a cashier can't read Settings), and requireCashSession is
+    // on only while the plan has Cash Reconciliation, so a till that is
+    // required can also be closed. The server enforces the same rule.
     useEffect(() => {
         const checkCashSession = async () => {
             if (!branchId || !organizationId || !user?.id) {
@@ -199,37 +203,33 @@ export const POS = () => {
                 return;
             }
 
+            let isRequired = false;
             try {
-                // Check if cash session requirement is enabled via API
-                let isRequired = false;
+                const runtime = await getRuntimeSettings();
+                isRequired = runtime.requireCashSession === true;
+            } catch (error) {
+                // Selling stays possible; a sale refused for want of a till
+                // still opens the till dialog (processPayment)
+                console.error('Error checking whether a till must be open:', error);
+                toast.error('Could not check whether your till must be open. If your pharmacy requires it, open your till on the Cash Reconciliation page.', { duration: 8000 });
+            }
+            setRequireCashSession(isRequired);
+
+            // If required, check for current session
+            if (isRequired) {
                 try {
-                    const response = await api.get('/system-settings/require_cash_session');
-                    if (response.success && response.data) {
-                        isRequired = response.data.setting_value === 'true' || response.data.setting_value === true;
-                    }
-                } catch (e) {
-                    // Setting not found, default to not required
-                    isRequired = false;
-                }
-
-                setRequireCashSession(isRequired);
-
-                // If required, check for current session
-                if (isRequired) {
                     const session = await getCurrentSession(branchId, user.id);
                     setCurrentSession(session);
-
                     if (!session) {
                         // No session found - show modal
                         setShowSessionModal(true);
                     }
+                } catch (error) {
+                    console.error('Error checking cash session:', error);
                 }
-
-                setSessionCheckComplete(true);
-            } catch (error) {
-                console.error('Error checking cash session:', error);
-                setSessionCheckComplete(true);
             }
+
+            setSessionCheckComplete(true);
         };
 
         checkCashSession();
@@ -537,6 +537,16 @@ export const POS = () => {
             if (STALE_PRODUCT_ERRORS.has(error.code)) {
                 loadProducts();
             }
+            // The pharmacy requires an open till (perhaps switched on since this
+            // page loaded): ask for it, unless the user's till is open elsewhere
+            if (error.code === 'CASH_SESSION_REQUIRED') {
+                clearRuntimeSettingsCache();
+                setRequireCashSession(true);
+                setShowPaymentModal(false);
+                const session = await getCurrentSession(branchId, user?.id).catch(() => null);
+                setCurrentSession(session);
+                if (!session) setShowSessionModal(true);
+            }
         } finally {
             submittingRef.current = false;
             setIsSubmitting(false);
@@ -672,15 +682,18 @@ export const POS = () => {
                         icon={ScanLine}
                         onClick={() => {
                             if (!barcodeScanningEnabled) {
-                                handleUpgradePrompt('Barcode Scanning');
+                                handleUpgradePrompt();
                             } else {
                                 toggleScanner();
                             }
                         }}
-                        disabled={!barcodeScanningEnabled}
+                        // Locked: still clickable, so a click shows which plan has it
+                        // (the common Button doesn't show a title, and a touch screen has no hover)
+                        disabled={featureLoading}
+                        className={!barcodeScanningEnabled ? 'opacity-50' : ''}
                         title={
                             !barcodeScanningEnabled
-                                ? 'Barcode scanning requires Standard plan or higher'
+                                ? barcodeHint.text
                                 : scannerEnabled
                                     ? 'Disable scanner'
                                     : 'Enable scanner'
@@ -693,15 +706,16 @@ export const POS = () => {
                         icon={Scan}
                         onClick={() => {
                             if (!barcodeScanningEnabled) {
-                                handleUpgradePrompt('Barcode Scanning');
+                                handleUpgradePrompt();
                             } else {
                                 setShowManualBarcodeModal(true);
                             }
                         }}
-                        disabled={!barcodeScanningEnabled}
+                        disabled={featureLoading}
+                        className={!barcodeScanningEnabled ? 'opacity-50' : ''}
                         title={
                             !barcodeScanningEnabled
-                                ? 'Barcode scanning requires Standard plan or higher'
+                                ? barcodeHint.text
                                 : 'Enter barcode manually'
                         }
                     >

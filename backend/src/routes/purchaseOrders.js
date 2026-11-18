@@ -3,48 +3,57 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
+import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { writeBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/purchase-orders
+const PO_STATUSES = ['draft', 'approved', 'sent', 'partial', 'received', 'closed', 'cancelled'];
+const PO_SORTS = {
+  created_at: { columns: ['po.created_at', 'po.id'], order: 'desc' },
+  po_number: { columns: ['po.po_number', 'po.id'], order: 'desc' },
+  expected_date: { columns: ["COALESCE(po.expected_date, '')", 'po.id'], order: 'asc' },
+};
+
+// GET /api/v1/purchase-orders - purchase orders of the user's branch
+// (another branch of the organization for admins, as in reports), newest
+// first. ?search= (PO number, supplier name), ?status= (one or a comma
+// list), ?supplier_id=, ?period= or ?date_from=&date_to= (date created)
 router.get('/', requirePermission('purchasing.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { status, supplier_id, branch_id } = req.query;
+    const list = parseListQuery(req.query, { sorts: PO_SORTS, defaultSort: 'created_at' });
+    const scope = await reportScope(db, req, 'purchase orders');
 
-    let query = db('purchase_orders as po')
+    const query = db('purchase_orders as po')
       .join('suppliers as s', 'po.supplier_id', 's.id')
-      .leftJoin(
-        db('purchase_order_items')
-          .select('po_id')
-          .count('* as items_count')
-          .sum('expected_quantity as total_items_quantity')
-          .groupBy('po_id')
-          .as('poi_agg'),
-        'po.id', 'poi_agg.po_id'
-      )
-      .where('po.organization_id', req.organizationId)
+      .where('po.organization_id', req.organizationId);
+    whereInScope(query, scope, 'po.branch_id');
+    const statuses = parseStatusList(req.query.status, PO_STATUSES);
+    if (statuses) query.whereIn('po.status', statuses);
+    const supplierId = queryText(req.query.supplier_id);
+    if (supplierId) query.where('po.supplier_id', supplierId);
+    whereInWindow(query, 'po.created_at', parseDateWindow(req.query));
+    whereSearch(query, ['po.po_number', 's.name'], list.search);
+
+    const { count } = await query.clone().count('po.id as count').first();
+    const orders = await applySort(query, PO_SORTS, list)
       .select(
         'po.*',
         's.name as supplier_name',
-        db.raw('COALESCE(poi_agg.items_count, 0) as items_count'),
-        db.raw('COALESCE(poi_agg.total_items_quantity, 0) as total_items_quantity')
-      );
+        db.raw('(SELECT COUNT(*) FROM purchase_order_items poi WHERE poi.po_id = po.id) AS items_count'),
+        db.raw('(SELECT COALESCE(SUM(poi.expected_quantity), 0) FROM purchase_order_items poi WHERE poi.po_id = po.id) AS total_items_quantity')
+      )
+      .limit(list.limit)
+      .offset(list.offset);
 
-    if (status) query = query.where('po.status', status);
-    if (supplier_id) query = query.where('po.supplier_id', supplier_id);
-    if (branch_id) query = query.where('po.branch_id', branch_id);
-
-    const total = await query.clone().clearSelect().count('po.id as count').first();
-    const orders = await query.orderBy('po.created_at', 'desc').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(orders, total.count, page, limit));
+    res.json(paginatedResponse(orders, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -219,6 +228,9 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
       totalCost += item.expected_quantity * item.unit_cost;
     });
 
+    // The user's own branch; another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
+
     // The order, its items and the audit entry are saved together, with a
     // number from the counter
     const order = await db.transaction(async (trx) => {
@@ -227,7 +239,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
       const order = {
         id: generateId(),
         organization_id: req.organizationId,
-        branch_id: branch_id || req.branchId,
+        branch_id: targetBranch,
         po_number: poNumber,
         supplier_id,
         status: 'draft',

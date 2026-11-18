@@ -66,8 +66,17 @@ describe('PlanComparison', () => {
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
     expect(onRefresh).toHaveBeenCalled();
 
-    rerender(<PlanComparison comparison={{ ...comparison, source: 'builtin' }} />);
-    expect(screen.getByText(/The plans on offer may differ/)).toBeInTheDocument();
+    // The built-in plans say when they were recorded (the plans snapshot)
+    const recordedAt = '2026-11-17T07:59:48.393Z';
+    rerender(<PlanComparison comparison={{ ...comparison, source: 'builtin', fetchedAt: recordedAt }} />);
+    expect(
+      screen.getByText(
+        `The licence server couldn't be reached, so these are the plans built into the app as of ${new Date(recordedAt).toLocaleDateString()}. The plans on offer may have changed since.`
+      )
+    ).toBeInTheDocument();
+    // ...and still read well without a date
+    rerender(<PlanComparison comparison={{ ...comparison, source: 'builtin', fetchedAt: null }} />);
+    expect(screen.getByText(/these are the plans built into the app\. The plans on offer may have changed since\./)).toBeInTheDocument();
 
     rerender(<PlanComparison comparison={comparison} />);
     expect(screen.queryByText(/couldn't be reached/)).not.toBeInTheDocument();

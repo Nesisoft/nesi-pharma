@@ -340,7 +340,7 @@ export const CashReconciliation = () => {
 
   // Show upgrade page if feature is not enabled
   if (!cashReconciliationEnabled) {
-    return <FeatureUpgradePage featureName="Cash Reconciliation" icon={Wallet} />;
+    return <FeatureUpgradePage feature="cashReconciliation" featureName="Cash Reconciliation" icon={Wallet} />;
   }
 
   const ownStats = stats?.scope === 'own';
@@ -372,7 +372,7 @@ export const CashReconciliation = () => {
             <div className="flex-1">
               <h3 className="text-xl font-bold mb-1">Please Open a Cash Session to Start Selling</h3>
               <p className="text-blue-100">
-                Count your cash drawer and record the opening balance. Cash sales made while no session is open are not counted in any cash-up.
+                Count your cash drawer and record the opening balance. Cash sales and cash refunds made while no session is open are not counted in any cash-up.
               </p>
             </div>
             <Button
@@ -386,16 +386,28 @@ export const CashReconciliation = () => {
         </div>
       )}
 
-      {/* Cash sales today that no session counts */}
-      {outsideSessions?.count > 0 && (
+      {/* Cash sales and cash refunds today that no session counts */}
+      {(outsideSessions?.count > 0 || outsideSessions?.refunds?.count > 0) && (
         <div className="mb-6 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100">
           <AlertTriangle className="w-5 h-5 mt-0.5 flex-shrink-0" />
-          <p className="text-sm">
-            {outsideSessions.scope === 'own'
-              ? `You made ${outsideSessions.count} cash ${plural(outsideSessions.count, 'sale', 'sales')} today (${formatCurrency(outsideSessions.cashTotal)}) while no cash session was open.`
-              : `${outsideSessions.count} cash ${plural(outsideSessions.count, 'sale', 'sales')} in this branch today (${formatCurrency(outsideSessions.cashTotal)}) ${plural(outsideSessions.count, 'was', 'were')} made while no cash session was open.`}
-            {' '}{plural(outsideSessions.count, 'It is', 'They are')} not counted in any cash-up.
-          </p>
+          <div className="space-y-1 text-sm">
+            {outsideSessions.count > 0 && (
+              <p>
+                {outsideSessions.scope === 'own'
+                  ? `You made ${outsideSessions.count} cash ${plural(outsideSessions.count, 'sale', 'sales')} today (${formatCurrency(outsideSessions.cashTotal)}) while no cash session was open.`
+                  : `${outsideSessions.count} cash ${plural(outsideSessions.count, 'sale', 'sales')} in this branch today (${formatCurrency(outsideSessions.cashTotal)}) ${plural(outsideSessions.count, 'was', 'were')} made while no cash session was open.`}
+                {' '}{plural(outsideSessions.count, 'It is', 'They are')} not counted in any cash-up.
+              </p>
+            )}
+            {outsideSessions.refunds?.count > 0 && (
+              <p>
+                {outsideSessions.scope === 'own'
+                  ? `You paid out ${outsideSessions.refunds.count} cash ${plural(outsideSessions.refunds.count, 'refund', 'refunds')} today (${formatCurrency(outsideSessions.refunds.cashTotal)}) while no cash session was open.`
+                  : `${outsideSessions.refunds.count} cash ${plural(outsideSessions.refunds.count, 'refund', 'refunds')} in this branch today (${formatCurrency(outsideSessions.refunds.cashTotal)}) ${plural(outsideSessions.refunds.count, 'was', 'were')} paid out while no cash session was open.`}
+                {' '}{plural(outsideSessions.refunds.count, 'It is', 'They are')} not taken off any cash-up.
+              </p>
+            )}
+          </div>
         </div>
       )}
 

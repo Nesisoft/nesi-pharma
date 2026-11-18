@@ -1,0 +1,424 @@
+{
+  "data": {
+    "features": [
+      {
+        "category": "enterprise",
+        "description": "External API integration",
+        "key": "apiAccess",
+        "name": "API Access"
+      },
+      {
+        "category": "enterprise",
+        "description": "Transfer stock between branches",
+        "key": "branchTransfers",
+        "name": "Branch Transfers"
+      },
+      {
+        "category": "enterprise",
+        "description": "Support for multiple locations",
+        "key": "multiBranch",
+        "name": "Multi-Branch"
+      },
+      {
+        "category": "inventory",
+        "description": "Notifications for expiring products",
+        "key": "expiryAlerts",
+        "name": "Expiry Alerts"
+      },
+      {
+        "category": "inventory",
+        "description": "Track product expiration dates",
+        "key": "expiryTracking",
+        "name": "Expiry Tracking"
+      },
+      {
+        "category": "inventory",
+        "description": "First-Expired-First-Out product suggestions",
+        "key": "fefoRecommendations",
+        "name": "FEFO Recommendations"
+      },
+      {
+        "category": "inventory",
+        "description": "Receive and verify goods from suppliers",
+        "key": "goodsReceiving",
+        "name": "Goods Receiving"
+      },
+      {
+        "category": "inventory",
+        "description": "Notifications for low inventory",
+        "key": "lowStockAlerts",
+        "name": "Low Stock Alerts"
+      },
+      {
+        "category": "inventory",
+        "description": "Create and manage purchase orders",
+        "key": "purchaseOrders",
+        "name": "Purchase Orders"
+      },
+      {
+        "category": "inventory",
+        "description": "Adjust inventory stock levels",
+        "key": "stockAdjustments",
+        "name": "Stock Adjustments"
+      },
+      {
+        "category": "inventory",
+        "description": "Manage and track supplier invoices",
+        "key": "supplierInvoicing",
+        "name": "Supplier Invoicing"
+      },
+      {
+        "category": "inventory",
+        "description": "Manage supplier relationships",
+        "key": "suppliers",
+        "name": "Supplier Management"
+      },
+      {
+        "category": "pharmacy",
+        "description": "Handle and track prescriptions",
+        "key": "prescriptions",
+        "name": "Prescription Management"
+      },
+      {
+        "category": "reporting",
+        "description": "Detailed analytics and reports",
+        "key": "advancedReporting",
+        "name": "Advanced Reporting"
+      },
+      {
+        "category": "reporting",
+        "description": "Create custom report templates",
+        "key": "customReports",
+        "name": "Custom Reports"
+      },
+      {
+        "category": "reporting",
+        "description": "Dashboard statistics and charts",
+        "key": "dashboardAnalytics",
+        "name": "Dashboard Analytics"
+      },
+      {
+        "category": "reporting",
+        "description": "Export data to various formats",
+        "key": "dataExport",
+        "name": "Data Export"
+      },
+      {
+        "category": "reporting",
+        "description": "Detailed inventory-specific reports",
+        "key": "inventoryReports",
+        "name": "Inventory Reports"
+      },
+      {
+        "category": "reporting",
+        "description": "Compare sales and metrics across periods",
+        "key": "periodComparison",
+        "name": "Period Comparison"
+      },
+      {
+        "category": "reporting",
+        "description": "Detailed sales analytics and insights",
+        "key": "salesAnalytics",
+        "name": "Sales Analytics"
+      },
+      {
+        "category": "sales",
+        "description": "Scan barcodes for products",
+        "key": "barcodeScanning",
+        "name": "Barcode Scanning"
+      },
+      {
+        "category": "sales",
+        "description": "Hold/park cart during sales for later",
+        "key": "cartHolding",
+        "name": "Cart Holding"
+      },
+      {
+        "category": "sales",
+        "description": "End-of-day cash drawer reconciliation",
+        "key": "cashReconciliation",
+        "name": "Cash Reconciliation"
+      },
+      {
+        "category": "sales",
+        "description": "Allow sales on credit",
+        "key": "creditSales",
+        "name": "Credit Sales"
+      },
+      {
+        "category": "sales",
+        "description": "Manage customer records and history",
+        "key": "customers",
+        "name": "Customer Management"
+      },
+      {
+        "category": "sales",
+        "description": "Apply discounts to sales",
+        "key": "discounts",
+        "name": "Discounts"
+      },
+      {
+        "category": "sales",
+        "description": "Accept multiple payment methods",
+        "key": "multiPayment",
+        "name": "Multi-Payment"
+      },
+      {
+        "category": "sales",
+        "description": "Process customer refunds",
+        "key": "salesRefund",
+        "name": "Sales Refund"
+      },
+      {
+        "category": "sales",
+        "description": "Process customer returns",
+        "key": "salesReturns",
+        "name": "Sales Returns"
+      },
+      {
+        "category": "support",
+        "description": "24/7 priority customer support",
+        "key": "prioritySupport",
+        "name": "Priority Support"
+      },
+      {
+        "category": "system",
+        "description": "Track all system changes",
+        "key": "auditLog",
+        "name": "Audit Log"
+      },
+      {
+        "category": "system",
+        "description": "Database backup and restore",
+        "key": "backupRestore",
+        "name": "Backup & Restore"
+      },
+      {
+        "category": "system",
+        "description": "Support for multiple user accounts",
+        "key": "multiUser",
+        "name": "Multi-User Support"
+      },
+      {
+        "category": "system",
+        "description": "Push and email notifications",
+        "key": "notifications",
+        "name": "Notifications"
+      },
+      {
+        "category": "system",
+        "description": "Custom user roles and permissions",
+        "key": "roleManagement",
+        "name": "Role Management"
+      }
+    ],
+    "plans": [
+      {
+        "code": "BASIC",
+        "color": "#6B7280",
+        "currency": "GHS",
+        "description": "Free tier with essential features for small pharmacies",
+        "durationDays": 0,
+        "features": {
+          "advancedReporting": false,
+          "apiAccess": false,
+          "auditLog": false,
+          "backupRestore": false,
+          "barcodeScanning": false,
+          "branchTransfers": false,
+          "cartHolding": false,
+          "cashReconciliation": false,
+          "creditSales": false,
+          "customReports": false,
+          "customers": false,
+          "dashboardAnalytics": false,
+          "dataExport": false,
+          "discounts": false,
+          "expiryAlerts": true,
+          "expiryTracking": true,
+          "fefoRecommendations": false,
+          "goodsReceiving": false,
+          "inventoryReports": false,
+          "lowStockAlerts": true,
+          "multiBranch": false,
+          "multiPayment": false,
+          "multiUser": false,
+          "notifications": false,
+          "periodComparison": false,
+          "prescriptions": false,
+          "prioritySupport": false,
+          "purchaseOrders": false,
+          "roleManagement": false,
+          "salesAnalytics": false,
+          "salesRefund": false,
+          "salesReturns": false,
+          "stockAdjustments": true,
+          "supplierInvoicing": false,
+          "suppliers": false
+        },
+        "limits": {
+          "maxBranches": 1,
+          "maxProducts": 500,
+          "maxUsers": 1
+        },
+        "name": "Basic",
+        "price": "0"
+      },
+      {
+        "code": "STANDARD",
+        "color": "#3B82F6",
+        "currency": "GHS",
+        "description": "Enhanced features for growing pharmacies - 1 branch, up to 3 users",
+        "durationDays": 365,
+        "features": {
+          "advancedReporting": false,
+          "apiAccess": false,
+          "auditLog": false,
+          "backupRestore": true,
+          "barcodeScanning": true,
+          "branchTransfers": false,
+          "cartHolding": true,
+          "cashReconciliation": true,
+          "creditSales": true,
+          "customReports": false,
+          "customers": true,
+          "dashboardAnalytics": true,
+          "dataExport": false,
+          "discounts": true,
+          "expiryAlerts": true,
+          "expiryTracking": true,
+          "fefoRecommendations": false,
+          "goodsReceiving": false,
+          "inventoryReports": false,
+          "lowStockAlerts": true,
+          "multiBranch": false,
+          "multiPayment": true,
+          "multiUser": true,
+          "notifications": false,
+          "periodComparison": false,
+          "prescriptions": true,
+          "prioritySupport": false,
+          "purchaseOrders": true,
+          "roleManagement": false,
+          "salesAnalytics": false,
+          "salesRefund": true,
+          "salesReturns": true,
+          "stockAdjustments": true,
+          "supplierInvoicing": false,
+          "suppliers": true
+        },
+        "limits": {
+          "maxBranches": 1,
+          "maxProducts": 5000,
+          "maxUsers": 3
+        },
+        "name": "Standard",
+        "price": "500"
+      },
+      {
+        "code": "PROFESSIONAL",
+        "color": "#10B981",
+        "currency": "GHS",
+        "description": "Advanced features for established pharmacies - 3 branches, up to 10 users",
+        "durationDays": 365,
+        "features": {
+          "advancedReporting": true,
+          "apiAccess": false,
+          "auditLog": true,
+          "backupRestore": true,
+          "barcodeScanning": true,
+          "branchTransfers": false,
+          "cartHolding": true,
+          "cashReconciliation": true,
+          "creditSales": true,
+          "customReports": true,
+          "customers": true,
+          "dashboardAnalytics": true,
+          "dataExport": true,
+          "discounts": true,
+          "expiryAlerts": true,
+          "expiryTracking": true,
+          "fefoRecommendations": true,
+          "goodsReceiving": true,
+          "inventoryReports": true,
+          "lowStockAlerts": true,
+          "multiBranch": true,
+          "multiPayment": true,
+          "multiUser": true,
+          "notifications": true,
+          "periodComparison": true,
+          "prescriptions": true,
+          "prioritySupport": false,
+          "purchaseOrders": true,
+          "roleManagement": true,
+          "salesAnalytics": true,
+          "salesRefund": true,
+          "salesReturns": true,
+          "stockAdjustments": true,
+          "supplierInvoicing": true,
+          "suppliers": true
+        },
+        "limits": {
+          "maxBranches": 3,
+          "maxProducts": -1,
+          "maxUsers": 10
+        },
+        "name": "Professional",
+        "price": "1200"
+      },
+      {
+        "code": "ENTERPRISE",
+        "color": "#8B5CF6",
+        "currency": "GHS",
+        "description": "Full-featured solution for pharmacy chains - unlimited branches and users",
+        "durationDays": 365,
+        "features": {
+          "advancedReporting": true,
+          "apiAccess": true,
+          "auditLog": true,
+          "backupRestore": true,
+          "barcodeScanning": true,
+          "branchTransfers": true,
+          "cartHolding": true,
+          "cashReconciliation": true,
+          "creditSales": true,
+          "customReports": true,
+          "customers": true,
+          "dashboardAnalytics": true,
+          "dataExport": true,
+          "discounts": true,
+          "expiryAlerts": true,
+          "expiryTracking": true,
+          "fefoRecommendations": true,
+          "goodsReceiving": true,
+          "inventoryReports": true,
+          "lowStockAlerts": true,
+          "multiBranch": true,
+          "multiPayment": true,
+          "multiUser": true,
+          "notifications": true,
+          "periodComparison": true,
+          "prescriptions": true,
+          "prioritySupport": true,
+          "purchaseOrders": true,
+          "roleManagement": true,
+          "salesAnalytics": true,
+          "salesRefund": true,
+          "salesReturns": true,
+          "stockAdjustments": true,
+          "supplierInvoicing": true,
+          "suppliers": true
+        },
+        "limits": {
+          "maxBranches": -1,
+          "maxProducts": -1,
+          "maxUsers": -1
+        },
+        "name": "Enterprise",
+        "price": "3000"
+      }
+    ]
+  },
+  "recordedAt": "2026-11-17T07:59:48.393Z",
+  "source": "https://pharma.nesisoft.com/api/public/license/plans"
+}

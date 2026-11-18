@@ -3,53 +3,64 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { findTillSession, normalizeRefundMethod } from '../services/cashSessions.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
+import { findTillSession, normalizeRefundMethod, saleCashForRefund, refundCashPaidOut } from '../services/cashSessions.js';
+import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
+import { cashSessionRequired } from '../services/runtimeSettings.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/returns
+const RETURN_SORTS = {
+  return_date: { columns: ['r.return_date', 'r.rowid'], order: 'desc' },
+  total_refund_amount: { columns: ['r.total_refund_amount', 'r.rowid'], order: 'desc' },
+};
+
+// GET /api/v1/returns - refunds of the user's branch (another branch of the
+// organization for admins, as in reports), newest first. ?sale_id=,
+// ?search= (return or receipt number), ?period= or ?date_from=&date_to=.
 router.get('/', requirePermission('sales.process_refund', 'sales.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { branch_id, sale_id, date_from, date_to } = req.query;
+    const list = parseListQuery(req.query, { sorts: RETURN_SORTS, defaultSort: 'return_date' });
+    const scope = await reportScope(db, req, 'refunds');
 
-    let query = db('returns as r')
-      .join('sales as s', 'r.sale_id', 's.id')
+    const query = db('returns as r').join('sales as s', 'r.sale_id', 's.id');
+    whereInScope(query, scope, 'r.branch_id');
+    const saleId = queryText(req.query.sale_id);
+    if (saleId) query.where('r.sale_id', saleId);
+    whereInWindow(query, 'r.return_date', parseDateWindow(req.query));
+    whereSearch(query, ['r.return_number', 's.sale_number'], list.search);
+
+    const { count } = await query.clone().count('* as count').first();
+    const returns = await applySort(query, RETURN_SORTS, list)
       .leftJoin('users as u', 'r.processed_by', 'u.id')
-      .select('r.*', 's.sale_number', 'u.full_name as processed_by_name');
+      .select('r.*', 's.sale_number', 'u.full_name as processed_by_name')
+      .limit(list.limit)
+      .offset(list.offset);
 
-    if (branch_id) {
-      query = query.where('r.branch_id', branch_id);
-    } else if (req.branchId && req.user.role !== 'admin') {
-      query = query.where('r.branch_id', req.branchId);
-    }
-
-    if (sale_id) query = query.where('r.sale_id', sale_id);
-    if (date_from) query = query.where('r.return_date', '>=', date_from);
-    if (date_to) query = query.where('r.return_date', '<=', date_to);
-
-    const total = await query.clone().count('* as count').first();
-    const returns = await query.orderBy('r.return_date', 'desc').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(returns, total.count, page, limit));
+    res.json(paginatedResponse(returns, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
-// GET /api/v1/returns/:id
+// GET /api/v1/returns/:id - a refund of the user's branch (any branch of the
+// organization for admins); 404 otherwise
 router.get('/:id', requirePermission('sales.process_refund', 'sales.view'), async (req, res, next) => {
   try {
-    const returnRecord = await db('returns as r')
+    const query = db('returns as r')
       .join('sales as s', 'r.sale_id', 's.id')
+      .join('branches as b', 'r.branch_id', 'b.id')
       .leftJoin('users as u', 'r.processed_by', 'u.id')
       .where('r.id', req.params.id)
-      .select('r.*', 's.sale_number', 'u.full_name as processed_by_name')
-      .first();
+      .where('b.organization_id', req.organizationId)
+      .select('r.*', 's.sale_number', 'u.full_name as processed_by_name');
+    if (req.branchId && req.user.role !== 'admin') query.where('r.branch_id', req.branchId);
+    const returnRecord = await query.first();
 
     if (!returnRecord) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Return not found'));
@@ -106,6 +117,10 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         throw new ApiError(404, 'NOT_FOUND', 'Sale not found');
       }
 
+      // A refund is booked, restocked and paid in the sale's branch: only an
+      // admin may refund another branch's sale (services/branchWrites.js)
+      await assertBranchWritable(trx, req, sale.branch_id, SALE_OF_ANOTHER_BRANCH);
+
       if (sale.status === 'refunded') {
         throw new ApiError(400, 'INVALID_STATUS', 'Sale has already been fully refunded');
       }
@@ -142,12 +157,22 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         totalRefund = roundMoney(parseFloat(sale.total_amount) - previousRefunds);
       }
 
-      const returnNumber = await nextDocumentNumber(trx, 'return', sale.branch_id);
-
       // The till the refund is paid from: the user's own open cash session,
       // or the branch's latest open one (a pharmacist refunding at a
       // cashier's till pays out of the cashier's drawer)
       const cashSessionId = await findTillSession(trx, sale.branch_id, req.user.id);
+
+      // "Require cash session" (with Cash Reconciliation in the plan): a
+      // refund that pays out cash needs an open till in the branch. Store
+      // credit, and original_method on a sale paid without cash, don't.
+      if (!cashSessionId && (await cashSessionRequired(trx, req.organizationId))) {
+        const cashOut = refundCashPaidOut(await saleCashForRefund(trx, sale.id), { amount: totalRefund, method: refundMethod });
+        if (cashOut > 0) {
+          throw new ApiError(409, 'CASH_SESSION_REQUIRED', `No till is open in this branch. This refund pays out ${cashOut.toFixed(2)} in cash: open a till first, or give store credit.`);
+        }
+      }
+
+      const returnNumber = await nextDocumentNumber(trx, 'return', sale.branch_id);
 
       const returnRecord = {
         id: generateId(),

@@ -70,6 +70,14 @@ export async function startTestServer({
     settings: '../src/routes/settings.js',
     reports: '../src/routes/reports.js',
     alerts: '../src/routes/alerts.js',
+    customers: '../src/routes/customers.js',
+    suppliers: '../src/routes/suppliers.js',
+    users: '../src/routes/users.js',
+    'audit-logs': '../src/routes/auditLogs.js',
+    'product-categories': '../src/routes/productCategories.js',
+    'held-carts': '../src/routes/heldCarts.js',
+    branches: '../src/routes/branches.js',
+    feedback: '../src/routes/feedback.js',
   };
 
   const app = express();

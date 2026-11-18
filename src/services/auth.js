@@ -7,6 +7,7 @@
 
 import { api } from "../api/client";
 import { createLogger } from "../utils/logger";
+import { clearRuntimeSettingsCache } from "./runtimeSettings";
 
 const log = createLogger("auth");
 
@@ -57,8 +58,9 @@ export async function logout() {
 		log.warn("Logout error:", e);
 	}
 
-	// Always clear local token
+	// Always clear local token, and the settings read for this user
 	localStorage.removeItem("auth_token");
+	clearRuntimeSettingsCache();
 }
 
 /**

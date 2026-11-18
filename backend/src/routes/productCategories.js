@@ -3,31 +3,35 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/product-categories
+const CATEGORY_SORTS = {
+  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
+};
+
+// GET /api/v1/product-categories - 100 per page by default (the product form
+// lists them all), ?search= (name), ?status=active|inactive|all or ?is_active=
 router.get('/', async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { is_active } = req.query;
+    const list = parseListQuery(req.query, { sorts: CATEGORY_SORTS, defaultSort: 'name', defaultLimit: 100 });
 
-    let query = db('product_categories').where('organization_id', req.organizationId);
+    const query = db('product_categories').where('organization_id', req.organizationId);
+    const active = parseActiveFilter(req.query);
+    if (active !== null) query.where('is_active', active);
+    whereSearch(query, ['name'], list.search);
 
-    if (is_active !== undefined) {
-      query = query.where('is_active', parseInt(is_active));
-    }
+    const { count } = await query.clone().count('* as count').first();
+    const categories = await applySort(query, CATEGORY_SORTS, list).limit(list.limit).offset(list.offset);
 
-    const total = await query.clone().count('* as count').first();
-    const categories = await query.orderBy('name').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(categories, total.count, page, limit));
+    res.json(paginatedResponse(categories, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

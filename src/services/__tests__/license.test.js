@@ -30,7 +30,7 @@ import * as licenseService from '../license';
 import { getPlanComparison } from '../plans';
 import {
   APP_FEATURE_KEYS,
-  TIER_FEATURES,
+  LEGACY_BUILTIN_FREE_FEATURES,
   FEATURES_CHANGED_EVENT,
   clearFeatureCache,
   getFeatureConfig,
@@ -38,6 +38,10 @@ import {
   sameAppFeatures,
   toAppFeatures,
 } from '@/config/features';
+import { builtinPlan } from '@/config/builtinPlans';
+
+// Every feature switched on (a paid plan that has them all)
+const ALL_FEATURES = Object.fromEntries(APP_FEATURE_KEYS.map((key) => [key, true]));
 
 const CATALOGUE = [
   { key: 'stockAdjustments', name: 'Stock Adjustments', category: 'inventory' },
@@ -431,11 +435,47 @@ describe('License service', () => {
       expect(info.features).toMatchObject({ lowStockAlerts: true, backupRestore: false });
     });
 
-    it('uses the built-in Basic plan before the PC first reaches the server', async () => {
+    it('uses the built-in BASIC plan (the plans snapshot) before the PC first reaches the server', async () => {
       const info = await getCurrentLicense();
 
-      expect(info).toMatchObject({ planCode: 'basic', tierName: 'Basic (Free)', limits: { users: 1, branches: 1, products: 50 } });
-      expect(info.features).toEqual(TIER_FEATURES.basic);
+      expect(info).toMatchObject({
+        planCode: 'basic',
+        tierName: 'Basic (Free)',
+        limits: { users: 1, branches: 1, products: 500 },
+        featuresKnown: true,
+      });
+      expect(info.features).toEqual(builtinPlan('BASIC').features);
+      // The free plan includes the alerts (the old built-in rows didn't)
+      expect(info.features).toMatchObject({ expiryAlerts: true, lowStockAlerts: true });
+    });
+
+    it('gives a licence stored without its features its plan\'s from the plans list', async () => {
+      await reachServer();
+      useBackend({ license: goldRow({ features: null, limits: null }) });
+
+      const info = await getCurrentLicense();
+
+      // GOLD_TIER from the licence server's last answer, not the Basic row of its legacy tier
+      expect(info.featuresKnown).toBe(true);
+      expect(info.features).toMatchObject({ customers: true, backupRestore: true, auditLog: false });
+      expect(info.limits).toEqual({ users: 10, branches: 3, products: -1 });
+    });
+
+    it('says the features are not known for a custom plan this PC has never seen', async () => {
+      useBackend({ license: goldRow({ features: null, limits: null }) });
+
+      const info = await getCurrentLicense();
+
+      expect(info.featuresKnown).toBe(false);
+      // Something to show meanwhile: the built-in plan of its legacy tier
+      expect(info.features).toEqual(builtinPlan('BASIC').features);
+      expect(info.limits).toEqual({ users: 1, branches: 1, products: 500 });
+    });
+
+    it('says the features are not known when the licence can\'t be read', async () => {
+      api.get.mockRejectedValue(new Error('Backend not ready'));
+
+      expect(await getCurrentLicense()).toMatchObject({ licensed: false, featuresKnown: false });
     });
   });
 
@@ -636,7 +676,7 @@ describe('License service', () => {
       const [, body] = freePlanWrites()[0];
       expect(body.limits).toEqual({ users: 1, branches: 1, products: 500 });
       expect(body.plan_code).toBe('BASIC');
-      expect(body.previous).toEqual(TIER_FEATURES.basic);
+      expect(body.previous).toEqual(LEGACY_BUILTIN_FREE_FEATURES);
       // This session has the new features
       expect((await getFeatureConfig()).lowStockAlerts).toBe(true);
       // Nothing more to do next time
@@ -645,7 +685,7 @@ describe('License service', () => {
 
     it('switches off features outside the free plan and keeps the pharmacy\'s own switches', async () => {
       // Built-in Basic, with Customers and Backups switched on and Stock Adjustments off
-      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, customers: true, backupRestore: true, stockAdjustments: false } });
+      useBackend({ savedFeatures: { ...LEGACY_BUILTIN_FREE_FEATURES, customers: true, backupRestore: true, stockAdjustments: false } });
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true, lowStockAlerts: true }));
 
       await applyFreePlanIfUnlicensed();
@@ -676,7 +716,7 @@ describe('License service', () => {
 
     it('is not blocked by a licence key an earlier version left without a licence row, and clears it', async () => {
       store.pms_license_key = 'GOLD-AAAA-BBBB-CCCC-DDDD';
-      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, customers: true } });
+      useBackend({ savedFeatures: { ...LEGACY_BUILTIN_FREE_FEATURES, customers: true } });
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse());
 
       expect(await applyFreePlanIfUnlicensed()).toBe(true);
@@ -725,12 +765,12 @@ describe('License service', () => {
 
       // Activation stores the licence and its features meanwhile
       backend.license = { id: 'l1', tier: 'professional', status: 'active' };
-      backend.savedFeatures = { ...TIER_FEATURES.professional };
+      backend.savedFeatures = { ...ALL_FEATURES };
       answer(plansResponse({ lowStockAlerts: true }));
 
       expect(await applying).toBe(false);
       expect(freePlanWrites()).toHaveLength(0);
-      expect(backend.savedFeatures).toEqual(TIER_FEATURES.professional);
+      expect(backend.savedFeatures).toEqual(ALL_FEATURES);
     });
 
     it.each([
@@ -738,7 +778,7 @@ describe('License service', () => {
       ['not a list of features', '[]'],
     ])('keeps the pharmacy\'s switches for the plan\'s features when its old record of the free plan is %s', async (_, damaged) => {
       store.pms_free_plan_applied = damaged;
-      const mine = { ...TIER_FEATURES.basic, customers: true, barcodeScanning: false };
+      const mine = { ...LEGACY_BUILTIN_FREE_FEATURES, customers: true, barcodeScanning: false };
       useBackend({ savedFeatures: mine });
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true, barcodeScanning: true }));
 
@@ -750,8 +790,8 @@ describe('License service', () => {
     });
 
     it('sends the free plan an earlier version applied, the first time', async () => {
-      store.pms_free_plan_applied = JSON.stringify({ ...TIER_FEATURES.basic, lowStockAlerts: true });
-      useBackend({ savedFeatures: { ...TIER_FEATURES.basic, lowStockAlerts: false } });
+      store.pms_free_plan_applied = JSON.stringify({ ...LEGACY_BUILTIN_FREE_FEATURES, lowStockAlerts: true });
+      useBackend({ savedFeatures: { ...LEGACY_BUILTIN_FREE_FEATURES, lowStockAlerts: false } });
       licenseApi.getLicensePlans.mockResolvedValue(plansResponse({ stockAdjustments: true, lowStockAlerts: true }));
 
       await applyFreePlanIfUnlicensed();

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Card, Button, Badge, Select } from '@/components/common';
+import { Card, Button, Badge, Select, FeatureLockedHint } from '@/components/common';
 import {
   BarChart3,
   TrendingUp,
@@ -34,7 +34,8 @@ import {
   getDeadStockReport,
 } from '@/services/reports';
 import { formatCurrency } from '@/services/receipt';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useUpgradeHint } from '@/hooks/useUpgradeHint';
 import toast from 'react-hot-toast';
 
 const PERIOD_OPTIONS = [
@@ -144,20 +145,21 @@ const TrendSparkline = ({ data }) => {
   );
 };
 
-const UpgradeCard = ({ title, description, tone }) => (
+// A report tab the plan doesn't include (or that is switched off). The plan
+// named comes from the plans list (FeatureLockedHint), never typed in here.
+const UpgradeCard = ({ title, description, feature, tone }) => (
   <Card>
     <div className={`bg-gradient-to-r ${tone.background} dark:from-slate-800 dark:to-slate-700 rounded-lg p-8 text-center`}>
       <div className={`w-16 h-16 ${tone.circle} rounded-full flex items-center justify-center mx-auto mb-4`}>
         <Lock className={`w-8 h-8 ${tone.icon}`} />
       </div>
       <h3 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">{title}</h3>
-      <p className="text-slate-600 dark:text-slate-300 mb-6">{description}</p>
-      <Link
-        to="/settings"
-        className={`inline-flex items-center px-6 py-3 ${tone.button} text-white font-medium rounded-lg transition-colors`}
-      >
-        Upgrade to Standard or Higher
-      </Link>
+      <p className="text-slate-600 dark:text-slate-300 mb-2">{description}</p>
+      <FeatureLockedHint
+        feature={feature}
+        messageClassName="text-sm text-slate-500 dark:text-slate-400 mb-6"
+        linkClassName={`inline-flex items-center px-6 py-3 ${tone.button} text-white font-medium rounded-lg transition-colors`}
+      />
     </div>
   </Card>
 );
@@ -171,6 +173,11 @@ export const Reports = () => {
     hasPeriodComparison,
     hasSalesAnalytics,
   } = useFeatures();
+  // The Product Performance tab needs Advanced Reporting: which plan has it
+  const advancedHint = useUpgradeHint('advancedReporting', {
+    active: !advancedReportsEnabled,
+    subject: 'Product Performance',
+  });
 
   // What this user may see (the backend enforces the same keys)
   const canBasic = hasPermission('reports.view_basic');
@@ -294,7 +301,7 @@ export const Reports = () => {
     ...(canBasic || canAdvanced || canFinancial ? [{ id: 'sales', label: 'Sales Analytics', icon: BarChart3 }] : []),
     ...(canStock || canStockValue || canDeadStock ? [{ id: 'inventory', label: 'Inventory Reports', icon: Package }] : []),
     ...(canAdvanced ? [{ id: 'comparison', label: 'Period Comparison', icon: ArrowLeftRight }] : []),
-    // Product Performance is only available in Professional+ plans
+    // Product Performance needs the Advanced Reporting feature
     ...(advancedReportsEnabled && (canBasic || canStock)
       ? [{ id: 'products', label: 'Product Performance', icon: TrendingUp }]
       : []),
@@ -350,7 +357,7 @@ export const Reports = () => {
         })}
       </div>
 
-      {/* Upgrade Notice for Basic Tier */}
+      {/* Product Performance needs Advanced Reporting: which plan has it */}
       {!advancedReportsEnabled && (
         <Card className="mb-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 border-blue-200 dark:border-blue-800">
           <div className="flex items-center justify-between">
@@ -359,15 +366,18 @@ export const Reports = () => {
                 <Lock className="w-6 h-6 text-blue-600 dark:text-blue-400" />
               </div>
               <div>
-                <h3 className="font-semibold text-slate-900 dark:text-white">Unlock Advanced Reports</h3>
+                <h3 className="font-semibold text-slate-900 dark:text-white">Product Performance</h3>
                 <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
-                  Get detailed product performance analytics, profit margin reports, hourly sales patterns, and export capabilities with Standard plan or higher.
+                  Your top-selling products, by units sold.
+                  {!advancedHint.pending && ` ${advancedHint.message}${advancedHint.note ? ` ${advancedHint.note}` : ''}`}
                 </p>
               </div>
             </div>
-            <Button variant="primary" onClick={() => navigate('/settings')}>
-              Upgrade Plan
-            </Button>
+            {!advancedHint.pending && advancedHint.action && (
+              <Button variant="primary" onClick={() => navigate(advancedHint.action.to)}>
+                {advancedHint.action.label}
+              </Button>
+            )}
           </div>
         </Card>
       )}
@@ -379,6 +389,7 @@ export const Reports = () => {
             <UpgradeCard
               title="Sales Analytics"
               description="Sales by Category, Revenue Trend, Payment Methods, and detailed sales analysis"
+              feature="salesAnalytics"
               tone={{
                 background: 'from-blue-50 to-indigo-50',
                 circle: 'bg-blue-100 dark:bg-blue-900',
@@ -639,6 +650,7 @@ export const Reports = () => {
             <UpgradeCard
               title="Inventory Reports"
               description="Inventory Value, Low Stock, Expiring Products, and Stock Analysis"
+              feature="inventoryReports"
               tone={{
                 background: 'from-green-50 to-emerald-50',
                 circle: 'bg-green-100 dark:bg-green-900',
@@ -1016,6 +1028,7 @@ export const Reports = () => {
             <UpgradeCard
               title="Period Comparison"
               description="Compare sales, revenue, and performance across different time periods"
+              feature="periodComparison"
               tone={{
                 background: 'from-purple-50 to-violet-50',
                 circle: 'bg-purple-100 dark:bg-purple-900',

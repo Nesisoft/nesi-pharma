@@ -42,10 +42,19 @@ async function stock(branch, { name, cost = 5, price = 10, quantity = 100, categ
   return { product, batch };
 }
 
-// lines: [[item, quantity, lineDiscount?]]
+// lines: [[item, quantity, lineDiscount?]]. A sale always goes to the
+// seller's own branch, so the admin is moved to `branch` while selling.
 async function sell(branch, lines, { at, discount, payments } = {}) {
+  await t.db('users').where('id', t.users.admin.id).update({ branch_id: branch.id });
+  try {
+    return await sellInOwnBranch(lines, { at, discount, payments });
+  } finally {
+    await t.db('users').where('id', t.users.admin.id).update({ branch_id: t.branch.id });
+  }
+}
+
+async function sellInOwnBranch(lines, { at, discount, payments }) {
   const body = {
-    branch_id: branch.id,
     payment_method: 'Cash',
     items: lines.map(([item, quantity, lineDiscount]) => ({
       product_id: item.product.id,

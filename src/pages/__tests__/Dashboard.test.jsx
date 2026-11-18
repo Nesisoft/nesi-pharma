@@ -22,9 +22,13 @@ vi.mock('@/hooks/useAuth', () => ({
     hasPermission: (...required) => required.some((p) => auth.permissions.includes(p)),
   }),
 }));
+const features = vi.hoisted(() => ({ current: { hasDashboardAnalytics: true } }));
 vi.mock('@/hooks/useFeatures', () => ({
-  useFeatures: () => ({ hasDashboardAnalytics: true }),
+  useFeatures: () => features.current,
 }));
+// What the pharmacy's plan includes, for the locked card's message
+vi.mock('@/services/license', () => ({ getCurrentLicense: vi.fn() }));
+vi.mock('@/services/licenseApi', () => ({ getLicensePlans: vi.fn(async () => { throw new Error('offline'); }) }));
 const api = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('@/api/client', () => ({ default: api, api }));
 vi.mock('@/services/reports', () => ({
@@ -44,6 +48,9 @@ vi.mock('@/components/common', async (importOriginal) => ({
 import * as reports from '@/services/reports';
 import { ROLE_DEFAULT_PERMISSIONS } from '../../../backend/src/constants/permissions.js';
 import { Dashboard } from '../Dashboard';
+import { getCurrentLicense } from '@/services/license';
+import { builtinPlan } from '@/config/builtinPlans';
+import { clearPlanEntitlement } from '@/services/upgradeHints';
 
 const stockStats = {
   totalProducts: 12,
@@ -74,6 +81,7 @@ function renderDashboard() {
 describe('Dashboard', () => {
   beforeEach(() => {
     auth.branchId = 'b1';
+    features.current = { hasDashboardAnalytics: true };
     api.get.mockResolvedValue({ success: true, data: { ...stockStats, ...salesStats } });
     reports.getDailySalesTrend.mockResolvedValue([
       { date: '2026-11-11', shortLabel: 'Wed', revenue: 25, transactions: 3 },
@@ -154,5 +162,20 @@ describe('Dashboard', () => {
     expect(await screen.findByTestId('sales-trend')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('No category data available')).toBeInTheDocument());
     expect(screen.getByText('Profit Analysis')).toBeInTheDocument();
+  });
+
+  it('names the plan with dashboard analytics on the free plan, and tells a cashier to ask the administrator', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.cashier;
+    features.current = { hasDashboardAnalytics: false };
+    clearPlanEntitlement();
+    getCurrentLicense.mockResolvedValue({ licensed: false, planCode: 'basic', features: builtinPlan('BASIC').features, featuresKnown: true });
+    renderDashboard();
+
+    expect(
+      await screen.findByText('Dashboard Analytics is included in the Standard plan. Ask your administrator about the Standard plan.')
+    ).toBeInTheDocument();
+    // A cashier can't open Settings: no link to it
+    expect(screen.queryByRole('link', { name: /see plans|upgrade/i })).toBeNull();
+    expect(screen.queryByText(/or higher/i)).toBeNull();
   });
 });

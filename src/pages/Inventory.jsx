@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { FeatureLockedHint } from '@/components/common/FeatureLockedHint';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
 import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock } from 'lucide-react';
 import api from '@/api/client';
@@ -14,7 +14,9 @@ import { STOCK_STATUS, STOCK_STATUS_LABELS, stockStatus, needsReorder } from '@/
 import toast from 'react-hot-toast';
 
 export const Inventory = () => {
-  const { userId, branchId, organizationId, user } = useAuth();
+  const { userId, branchId, organizationId, user, hasPermission } = useAuth();
+  // The server sends batch cost prices only to users who may see stock at cost
+  const canSeeCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
   const { hasFefoRecommendations } = useFeatures();
   const [inventory, setInventory] = useState([]);
   const [products, setProducts] = useState([]);
@@ -368,10 +370,14 @@ export const Inventory = () => {
         );
       },
     },
-    {
-      header: 'Cost Price',
-      render: (row) => `GHS ${row.cost_price.toFixed(2)}`,
-    },
+    ...(canSeeCost
+      ? [
+          {
+            header: 'Cost Price',
+            render: (row) => (row.cost_price == null ? '-' : `GHS ${Number(row.cost_price).toFixed(2)}`),
+          },
+        ]
+      : []),
     {
       header: 'Selling Price',
       render: (row) => `GHS ${row.selling_price.toFixed(2)}`,
@@ -436,15 +442,14 @@ export const Inventory = () => {
             <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">
               FEFO Recommendations
             </h3>
-            <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300 mb-2">
               First Expiry First Out recommendations help minimize waste by prioritizing products nearing expiry.
             </p>
-            <Link
-              to="/settings"
-              className="inline-flex items-center px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-700 transition-colors"
-            >
-              Upgrade to Standard or Higher
-            </Link>
+            <FeatureLockedHint
+              feature="fefoRecommendations"
+              messageClassName="text-sm text-slate-500 dark:text-slate-400 mb-4"
+              linkClassName="inline-flex items-center px-4 py-2 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-700 transition-colors"
+            />
           </div>
         </Card>
       )}
@@ -635,7 +640,7 @@ export const Inventory = () => {
                 { key: 'batch_number', header: 'Batch Number' },
                 { key: 'quantity_in_stock', header: 'Quantity' },
                 { key: 'expiry_date', header: 'Expiry Date' },
-                { key: 'cost_price', header: 'Cost Price' },
+                ...(canSeeCost ? [{ key: 'cost_price', header: 'Cost Price' }] : []),
                 { key: 'selling_price', header: 'Selling Price' },
                 { key: 'date_received', header: 'Date Received' },
               ]}

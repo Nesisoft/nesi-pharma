@@ -3,7 +3,8 @@ import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 import {
   ROLE_DEFAULT_PERMISSIONS,
   ALL_PERMISSIONS,
@@ -13,8 +14,11 @@ import {
   validatePermissions
 } from '../constants/permissions.js';
 import { clearPermissionCache, loadPermissions, hasPermission } from '../middleware/permissions.js';
+import { isOrganizationBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
+
+const UNKNOWN_BRANCH = 'Choose one of your pharmacy\'s branches for this user';
 
 router.use(authenticate);
 router.use(tenantIsolation);
@@ -23,29 +27,44 @@ router.use(loadPermissions);
 // Staff records are visible to users.view; everyone may read their own
 const canViewUser = (req, userId) => hasPermission(req, 'users.view') || req.user.id === userId;
 
-// GET /api/v1/users
+const USER_SORTS = {
+  name: { columns: ['full_name COLLATE NOCASE', 'id'], order: 'asc' },
+  username: { columns: ['username COLLATE NOCASE', 'id'], order: 'asc' },
+  created_at: { columns: ['created_at', 'id'], order: 'desc' },
+  last_login_at: { columns: ['last_login_at', 'id'], order: 'desc' },
+};
+
+// GET /api/v1/users - ?search= (name, username, email, phone), ?role=,
+// ?branch_id=, ?status=active|inactive|all (default all)
 router.get('/', async (req, res, next) => {
   if (!hasPermission(req, 'users.view')) {
     return res.status(403).json(errorResponse('FORBIDDEN', 'Insufficient permissions. Required: users.view'));
   }
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { role, is_active, branch_id } = req.query;
+    const list = parseListQuery(req.query, { sorts: USER_SORTS, defaultSort: 'name' });
 
-    let query = db('users')
-      .where('organization_id', req.organizationId)
-      .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'last_login_at', 'created_at', 'updated_at');
+    const query = db('users').where('organization_id', req.organizationId);
+    const role = queryText(req.query.role);
+    if (role) query.where('role', role);
+    const branchId = queryText(req.query.branch_id);
+    if (branchId) query.where('branch_id', branchId);
+    // ?status=active|inactive|all, or the older ?is_active=1|0 or
+    // ?include_inactive=false (active only) / true (everyone)
+    const includeInactive = queryText(req.query.include_inactive);
+    const olderFilter = includeInactive && !queryText(req.query.status) && !queryText(req.query.is_active);
+    const active = olderFilter ? (includeInactive === 'false' ? 1 : null) : parseActiveFilter(req.query);
+    if (active !== null) query.where('is_active', active);
+    whereSearch(query, ['full_name', 'username', 'email', 'phone'], list.search);
 
-    if (role) query = query.where('role', role);
-    if (is_active !== undefined) query = query.where('is_active', parseInt(is_active));
-    if (branch_id) query = query.where('branch_id', branch_id);
+    const { count } = await query.clone().count('* as count').first();
+    const users = await applySort(query, USER_SORTS, list)
+      .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'last_login_at', 'created_at', 'updated_at')
+      .limit(list.limit)
+      .offset(list.offset);
 
-    const total = await query.clone().count('* as count').first();
-    const users = await query.orderBy('full_name').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(users, total.count, page, limit));
+    res.json(paginatedResponse(users, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -105,8 +124,12 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
     const password_hash = await bcrypt.hash(password, 10);
 
     // Staff without a branch can't sell or open a till, so default to the
-    // main branch when none is chosen
+    // main branch when none is chosen. A chosen branch must be one of the
+    // organization's: a user in a branch that doesn't exist can't sell.
     let assignedBranchId = branch_id || null;
+    if (assignedBranchId && !(await isOrganizationBranch(db, req.organizationId, assignedBranchId))) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', UNKNOWN_BRANCH));
+    }
     if (!assignedBranchId) {
       const mainBranch = await db('branches')
         .where('organization_id', req.organizationId)
@@ -199,6 +222,12 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
 
     if (role !== undefined && !VALID_ROLES.includes(role)) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid role'));
+    }
+
+    // A user's branch must be one of the organization's (a user without one,
+    // or in one that doesn't exist, can't sell or open a till)
+    if (branch_id !== undefined && !(await isOrganizationBranch(db, req.organizationId, branch_id))) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', UNKNOWN_BRANCH));
     }
 
     // The owner account created during setup must stay an active admin, so
