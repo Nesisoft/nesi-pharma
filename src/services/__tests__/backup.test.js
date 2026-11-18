@@ -21,6 +21,7 @@ import {
   chooseFolder,
   chooseBackupFile,
   describeBackupError,
+  describeLastClose,
   formatBytes,
 } from '../backup';
 
@@ -113,5 +114,50 @@ describe('Backup service', () => {
     expect(formatBytes(512)).toBe('512 B');
     expect(formatBytes(1536)).toBe('1.5 KB');
     expect(formatBytes(25 * 1024 * 1024)).toBe('25 MB');
+  });
+
+  describe('what happened when Adurofie last closed', () => {
+    const at = (value) => `[${value}]`;
+
+    it('says nothing before the first close', () => {
+      expect(describeLastClose(null, at)).toBeNull();
+    });
+
+    it('a backup made at closing, with how long it took', () => {
+      expect(describeLastClose({ at: 'T2', startedAt: 'T1', ran: true, ok: true, durationMs: 3600, mirror: null }, at)).toEqual({
+        tone: 'success',
+        text: 'Last backup at closing: [T2] (took 4 s).',
+      });
+    });
+
+    it('a backup that was cut off ("Close now", the time limit, the PC switched off)', () => {
+      expect(describeLastClose({ startedAt: 'T1', ok: null }, at)).toEqual({
+        tone: 'warning',
+        text:
+          "The backup when Adurofie closed on [T1] didn't finish: Adurofie was closed before it was done. " +
+          'A backup is made a few minutes after Adurofie opens.',
+      });
+    });
+
+    it('no backup needed, a failure, and an extra copy that failed or was cut off', () => {
+      expect(describeLastClose({ at: 'T2', ran: false, ok: true, reason: 'no-changes' }, at).text).toBe(
+        'No backup was needed when Adurofie closed on [T2]: nothing had been saved since the last backup.'
+      );
+      expect(describeLastClose({ at: 'T2', ran: true, ok: false, message: 'The backup failed: disk full' }, at)).toEqual({
+        tone: 'error',
+        text: 'The backup when Adurofie closed on [T2] failed: The backup failed: disk full',
+      });
+      const failedCopy = describeLastClose(
+        { at: 'T2', ran: true, ok: true, durationMs: 900, mirror: { ok: false, folder: 'E:\\Backups', error: "The folder E:\\Backups can't be found." } },
+        at
+      );
+      expect(failedCopy).toEqual({
+        tone: 'warning',
+        text: "Last backup at closing: [T2] (took 1 s). The copy to E:\\Backups failed: The folder E:\\Backups can't be found.",
+      });
+      expect(describeLastClose({ at: 'T2', ran: true, ok: true, durationMs: 2000, mirror: { ok: null, folder: 'E:\\Backups' } }, at).text).toBe(
+        "Last backup at closing: [T2] (took 2 s). The copy to E:\\Backups didn't finish; the next backup is copied there."
+      );
+    });
   });
 });

@@ -77,4 +77,36 @@ describe('Safety copy before a database update', () => {
     assert.equal(after.preUpdate, null);
     assert.equal(after.notices[0].code, 'PRE_UPDATE_SKIPPED');
   });
+
+  it('keeps the copy of a start that finished it but was closed while updating, without skipping', async () => {
+    // e.g. the splash screen was closed during the migrations: they run in
+    // one transaction, so the copy still holds the data about to be updated
+    await t.db.migrate.down({ name: '026_add_report_date_indexes.js' });
+    const statusFile = path.join(dataDir, 'backup-status.json');
+    const status = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+    const [copyName] = fs.readdirSync(path.join(dataDir, 'safety-copies'));
+    const copy = { name: copyName, path: path.join(dataDir, 'safety-copies', copyName) };
+    const notices = status.notices.length;
+    fs.writeFileSync(statusFile, JSON.stringify({ ...status, preUpdate: { startedAt: new Date().toISOString(), copy } }));
+
+    await initializeDatabase();
+
+    assert.deepEqual(fs.readdirSync(path.join(dataDir, 'safety-copies')), [copyName], 'no new copy, and the copy is kept');
+    assert.deepEqual([...(await t.db('knex_migrations').pluck('name'))].sort(), migrationFiles());
+    const after = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+    assert.equal(after.preUpdate, null);
+    assert.equal(after.notices.length, notices, 'no "copy skipped" notice');
+  });
+
+  it('records the copy it took while the update runs, so a start cut off then keeps it', async () => {
+    await t.db.migrate.down({ name: '026_add_report_date_indexes.js' });
+    const statusFile = path.join(dataDir, 'backup-status.json');
+    const backups = await import('../src/services/backups.js');
+
+    const result = await backups.takePreUpdateSafetyCopy();
+
+    const { preUpdate } = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+    assert.deepEqual(preUpdate.copy, { name: result.backup.name, path: result.backup.path });
+    await initializeDatabase();
+  });
 });

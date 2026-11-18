@@ -22,6 +22,7 @@ import {
   restoreBackup,
   isBackupLicensed,
   isSafetyCopyPath,
+  publicSettings,
 } from '../services/backups.js';
 
 const router = express.Router();
@@ -91,13 +92,14 @@ router.post('/', async (req, res, next) => {
 
 /**
  * PUT /api/v1/backups/settings
- * { automatic?, intervalHours?, keepDays?, mirrorFolder? }
+ * { automatic?, onClose?, intervalHours?, keepDays?, mirrorFolder? }
+ * onClose: also back up when Adurofie closes (while automatic is on)
  */
 router.put('/settings', async (req, res, next) => {
   try {
     await assertLicensed();
-    const { automatic, intervalHours, keepDays, mirrorFolder } = req.body || {};
-    const settings = await saveSettings({ automatic, intervalHours, keepDays, mirrorFolder });
+    const { automatic, onClose, intervalHours, keepDays, mirrorFolder } = req.body || {};
+    const settings = await saveSettings({ automatic, onClose, intervalHours, keepDays, mirrorFolder });
     await createAuditLog(db, {
       ...auditContext(req),
       entityType: 'backup',
@@ -105,12 +107,7 @@ router.put('/settings', async (req, res, next) => {
       description: 'Backup settings changed',
       newValues: settings,
     });
-    res.json(successResponse({
-      automatic: settings.automatic,
-      intervalHours: settings.intervalHours,
-      keepDays: settings.keepDays,
-      mirrorFolder: settings.mirrorFolder,
-    }));
+    res.json(successResponse(publicSettings(settings)));
   } catch (error) {
     handleRouteError(error, res, next);
   }

@@ -35,7 +35,8 @@ export async function runBackupNow() {
 }
 
 /**
- * changes: { automatic?, intervalHours?, keepDays?, mirrorFolder? }
+ * changes: { automatic?, onClose?, intervalHours?, keepDays?, mirrorFolder? }
+ * (onClose: also back up when Adurofie closes, while automatic is on)
  */
 export async function updateBackupSettings(changes) {
 	const response = await api.put("/backups/settings", changes);
@@ -123,6 +124,46 @@ export function describeBackupError(error, fallback = "Something went wrong. Ple
 			: "Adurofie PMS couldn't reach its database service. Close the app, open it again, and try again.";
 	}
 	return error.message || fallback;
+}
+
+/**
+ * What happened when Adurofie last closed (status.lastClose; see
+ * runCloseBackup in backend/src/services/backups.js), for the line under
+ * "Also back up when Adurofie closes". formatWhen formats a date.
+ * Returns { tone: 'success' | 'info' | 'warning' | 'error', text } or null.
+ */
+export function describeLastClose(lastClose, formatWhen = (value) => new Date(value).toLocaleString()) {
+	if (!lastClose) return null;
+	if (lastClose.ok === null) {
+		// Recorded when it started, and never finished
+		return {
+			tone: "warning",
+			text:
+				`The backup when Adurofie closed on ${formatWhen(lastClose.startedAt)} didn't finish: Adurofie was closed before it was done. ` +
+				"A backup is made a few minutes after Adurofie opens.",
+		};
+	}
+	if (!lastClose.ran) {
+		return {
+			tone: "info",
+			text: `No backup was needed when Adurofie closed on ${formatWhen(lastClose.at)}: nothing had been saved since the last backup.`,
+		};
+	}
+	if (!lastClose.ok) {
+		return {
+			tone: "error",
+			text: `The backup when Adurofie closed on ${formatWhen(lastClose.at)} failed: ${lastClose.message || "unknown error"}`,
+		};
+	}
+	const seconds = Math.max(1, Math.round((lastClose.durationMs || 0) / 1000));
+	let text = `Last backup at closing: ${formatWhen(lastClose.at)} (took ${seconds} s).`;
+	const mirror = lastClose.mirror;
+	if (mirror?.ok === false) {
+		text += ` The copy to ${mirror.folder} failed: ${mirror.error}`;
+	} else if (mirror && mirror.ok === null) {
+		text += ` The copy to ${mirror.folder} didn't finish; the next backup is copied there.`;
+	}
+	return { tone: mirror && mirror.ok !== true ? "warning" : "success", text };
 }
 
 export function formatBytes(bytes) {

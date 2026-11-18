@@ -3,7 +3,7 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import { initializeDatabase, closeConnections } from "./config/database.js";
-import { requestLogger, createLogger } from "./utils/logger.js";
+import { requestLogger, createLogger, flushLogs } from "./utils/logger.js";
 
 // Load environment variables
 dotenv.config();
@@ -44,7 +44,13 @@ import notificationsRoutes from "./routes/notifications.js";
 import feedbackRoutes from "./routes/feedback.js";
 import backupsRoutes from "./routes/backups.js";
 import { maintenanceGate } from "./middleware/maintenance.js";
-import { startBackupScheduler, stopBackupScheduler } from "./services/backups.js";
+import {
+	startBackupScheduler,
+	stopBackupScheduler,
+	getJobState,
+	onJobChange,
+	runCloseBackup,
+} from "./services/backups.js";
 import { startLicenceCheckScheduler, stopLicenceCheckScheduler } from "./services/licenceCheck.js";
 
 const app = express();
@@ -228,6 +234,7 @@ app.use((req, res) => {
 });
 
 let server = null;
+let serverReady = false;
 let shuttingDown = false;
 
 // Message the desktop app (no-op when started standalone)
@@ -256,6 +263,7 @@ async function start() {
 	server = app.listen(PORT, HOST);
 
 	server.once("listening", () => {
+		serverReady = true;
 		const { port } = server.address();
 		log.info({ host: HOST, port, url: `http://${HOST}:${port}` }, "Server started");
 		log.info({ apiUrl: `http://${HOST}:${port}/api/v1` }, "API available");
@@ -278,17 +286,39 @@ async function start() {
 	});
 }
 
+// Stop at once (on Windows: TerminateProcess). process.exit() would wait
+// for a backup check running in a worker thread, which can take many
+// seconds; SQLite's journal keeps the database whole either way.
+function exitNow() {
+	process.kill(process.pid, "SIGKILL");
+}
+
 // Close the HTTP server and the database cleanly, then exit
 async function shutdown(reason) {
 	if (shuttingDown) return;
 	shuttingDown = true;
 	log.info({ reason }, "Shutting down");
 
-	// Never hang on exit, e.g. because of a slow request (and stay well inside
-	// the desktop app's 2s stop timeout)
-	setTimeout(() => process.exit(0), 1500).unref();
+	// Never hang on exit, e.g. because of a slow request. The timer can't fire
+	// while a big backup step runs on this thread, so the desktop app's own
+	// kill after 2 s is what really bounds a stop.
+	setTimeout(exitNow, 1500).unref();
 	stopBackupScheduler();
 	stopLicenceCheckScheduler();
+
+	const { job, phase } = getJobState();
+	if (job) {
+		// Never close the database under a running job: a restore would fail
+		// half-way and try to put the previous data back without a connection.
+		// The desktop app waits for a restore that is replacing data before it
+		// asks to stop (electron/closeFlow.js); if it stops anyway, the next
+		// start finishes or cancels the restore (restore-pending.json), and a
+		// backup cut off leaves only .partial files, removed then too.
+		log.warn({ job, phase }, "Stopping while a backup or restore is running");
+		await flushLogs();
+		exitNow();
+		return;
+	}
 
 	try {
 		if (server) {
@@ -307,12 +337,60 @@ async function shutdown(reason) {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
+/**
+ * {type: 'close-backup', id}: the desktop app is closing. Back up if anything
+ * was saved since the last backup (services/backups.js runCloseBackup), and
+ * answer {type: 'close-backup-result', id, ran, ok, reason, ...}. Stages
+ * ({type: 'close-backup-stage', id, stage: 'waiting' | 'backup' | 'mirror',
+ * job?, folder?}) tell it when there is something to wait for, so it shows
+ * its window only then. Over IPC, not HTTP: whoever closes the app (a cashier
+ * too) needs no permission for this.
+ */
+async function handleCloseBackup({ id }) {
+	const reply = (result) => notifyParent({ type: "close-backup-result", id, ...result });
+	if (!serverReady || shuttingDown) {
+		// Still starting (migrations, a safety copy): nothing to back up yet
+		return reply({ ran: false, reason: "not-ready" });
+	}
+	// The scheduler mustn't start another backup in the meantime
+	stopBackupScheduler();
+	let result;
+	try {
+		result = await runCloseBackup({
+			onStage: (stage, details = {}) => notifyParent({ type: "close-backup-stage", id, stage, ...details }),
+		});
+	} catch (error) {
+		log.error({ err: error }, "Backup at closing failed");
+		result = { ran: false, ok: false, reason: "failed", message: error.message };
+	}
+	if (!result.ran && ["restore-running", "busy"].includes(result.reason) && !shuttingDown) {
+		// The app may stay open (the user can choose to wait for the restore)
+		startBackupScheduler();
+	}
+	log.info({ ran: result.ran, ok: result.ok ?? null, reason: result.reason || null, durationMs: result.durationMs }, "Backup at closing");
+	await reply(result);
+}
+
 // Started by the desktop app: stop when asked, and never outlive the app
 // (e.g. after a crash or force-quit) - an orphaned backend would keep the
 // port and the database file locked.
 if (process.send) {
+	// Backups and restores starting, changing phase and ending, so closing
+	// the app can wait for a restore (electron/closeFlow.js)
+	onJobChange((state) => {
+		notifyParent({ type: "job", ...state });
+	});
 	process.on("message", (message) => {
-		if (message?.type === "shutdown") shutdown("requested by desktop app");
+		switch (message?.type) {
+			case "shutdown":
+				shutdown("requested by desktop app");
+				break;
+			case "close-backup":
+				handleCloseBackup(message);
+				break;
+			default:
+				break;
+		}
 	});
 	process.on("disconnect", () => shutdown("desktop app exited"));
 }

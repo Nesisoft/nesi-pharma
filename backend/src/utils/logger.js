@@ -78,5 +78,27 @@ export function requestLogger(req, res, next) {
   next();
 }
 
+/**
+ * Write out what has been logged, for a process about to be killed. In
+ * development (always, in the desktop app) the log goes through pino-pretty
+ * in a worker thread, whose output reaches stdout through this thread: after
+ * the flush, give it settleMs to get there. Waits at most timeoutMs.
+ */
+export function flushLogs({ settleMs = 150, timeoutMs = 600 } = {}) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    const settle = () =>
+      setTimeout(() => {
+        clearTimeout(timer);
+        resolve();
+      }, settleMs);
+    try {
+      logger.flush(settle);
+    } catch {
+      settle();
+    }
+  });
+}
+
 // Export default logger instance
 export default logger;

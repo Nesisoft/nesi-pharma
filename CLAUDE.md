@@ -278,6 +278,20 @@ changes to backups/restore (they rely on Windows file locking).
   - Paid tier only: the backend reads `system_settings.feature_config.backupRestore`, the
     same flag as the UI; restoring a file in `safety-copies/` (the undo) is exempt. The
     pre-update safety copy runs on every tier.
+  - Closing the app (`electron/closeFlow.js`, the only place that decides; Vitest drives it
+    in `src/config/__tests__/closeFlow.test.js`): every close and quit goes through
+    `closeFlow.request()`. It asks the backend over IPC (`{type: 'close-backup'}` ->
+    `runCloseBackup`) for an 'auto' backup if anything changed since this run's last backup
+    (`total_changes()` on the pooled connection), on a paid plan, with automatic backups and
+    "Also back up when Adurofie closes" on; the extra folder gets it if its newest copy is over
+    1 h old (3 s folder probe). The result is in `backup-status.json` `lastClose`. A small
+    window appears only when there is something to wait for, with "Close now" at once; 90 s
+    limit. A restore replacing data is waited for ("Close anyway" after 2 min); one still
+    checking its backup asks first. An update's "Restart Now" and Windows shutdown/logoff
+    (`query-session-end` / `session-end`) never wait. A cut-off backup is cleaned up at the
+    next start, and data not backed up at closing is backed up by the first scheduled check.
+    `npm run verify:package -- --source` runs the packaging check (backup, close backup,
+    first-run restore) on the source tree.
   - Tests needing a real file: `startTestServer({ dbFile, dataDir })` (the knex test profile
     uses `TEST_DB_PATH`); see `backend/test/backupFixtures.js`. `database.js` refuses to
     load under `node --test` unless NODE_ENV is "test", so import `test/harness.js` first.
