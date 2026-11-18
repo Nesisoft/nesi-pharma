@@ -180,6 +180,9 @@ export const SearchSelect = ({
           value={open ? query : selectedLabel}
           placeholder={value && !selectedLabel ? 'Loading...' : placeholder}
           onFocus={() => setOpen(true)}
+          // A click opens the list too when the field already has focus
+          // (after choosing a row, or Esc)
+          onClick={() => setOpen(true)}
           onChange={(e) => {
             setQuery(e.target.value);
             setOpen(true);
