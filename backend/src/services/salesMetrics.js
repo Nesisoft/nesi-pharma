@@ -54,17 +54,21 @@ function inWindow(query, column, window) {
   return query.where(column, '>=', window.start.toISOString()).where(column, '<', window.end.toISOString());
 }
 
-// Counted sales (alias s) of the scope with a sale date in the window
+// Counted sales (alias s) of the scope with a sale date in the window.
+// scope.createdBy (Sales History for one user) keeps that user's sales.
 function filterSales(query, scope, window) {
   whereCounted(query, 's.status');
   whereInScope(query, scope, 's.branch_id');
+  if (scope.createdBy) query.where('s.created_by', scope.createdBy);
   return inWindow(query, 's.sale_date', window);
 }
 
-// Returns (alias r, joined to their sale s) made in the window
+// Returns (alias r, joined to their sale s) made in the window.
+// scope.processedBy keeps the refunds that user made.
 function filterReturns(query, scope, window) {
   whereCounted(query, 's.status');
   whereInScope(query, scope, 'r.branch_id');
+  if (scope.processedBy) query.where('r.processed_by', scope.processedBy);
   return inWindow(query, 'r.return_date', window);
 }
 
@@ -124,6 +128,36 @@ export async function salesTotals(db, scope, window) {
     profitMargin: margin(grossProfit, netRevenue),
     itemsSold: roundQuantity(num(sold.units) - num(returned.units)),
     averageTransaction: transactions > 0 ? roundMoney(totalRevenue / transactions) : 0,
+  };
+}
+
+/**
+ * Takings for a window without cost or profit (Sales History cards):
+ * { transactions, grossSales, discounts, refunds, refundCount, netSales,
+ *   averageTransaction (gross per sale) }. Same rules as salesTotals().
+ */
+export async function takingsTotals(db, scope, window) {
+  const sales = await filterSales(db('sales as s'), scope, window).first(
+    db.raw('COUNT(*) AS transactions'),
+    db.raw('COALESCE(SUM(s.total_amount), 0) AS gross'),
+    db.raw('COALESCE(SUM(s.discount_amount), 0) AS discounts')
+  );
+  const refunds = await filterReturns(db('returns as r').join('sales as s', 'r.sale_id', 's.id'), scope, window).first(
+    db.raw('COUNT(*) AS count'),
+    db.raw('COALESCE(SUM(r.total_refund_amount), 0) AS amount')
+  );
+
+  const transactions = num(sales.transactions);
+  const grossSales = roundMoney(num(sales.gross));
+  const refundTotal = roundMoney(num(refunds.amount));
+  return {
+    transactions,
+    grossSales,
+    discounts: roundMoney(num(sales.discounts)),
+    refunds: refundTotal,
+    refundCount: num(refunds.count),
+    netSales: roundMoney(grossSales - refundTotal),
+    averageTransaction: transactions > 0 ? roundMoney(grossSales / transactions) : 0,
   };
 }
 

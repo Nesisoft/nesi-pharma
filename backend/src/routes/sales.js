@@ -2,13 +2,12 @@ import express from "express";
 import db from "../config/database.js";
 import { authenticate } from "../middleware/auth.js";
 import { tenantIsolation } from "../middleware/tenant.js";
-import { requirePermission, loadPermissions, hasPermission } from "../middleware/permissions.js";
+import { requirePermission, hasPermission } from "../middleware/permissions.js";
 import {
 	generateId,
 	now,
 	successResponse,
 	errorResponse,
-	parsePagination,
 	paginatedResponse,
 	nextDocumentNumber,
 	createAuditLog,
@@ -18,7 +17,26 @@ import {
 	ApiError,
 	handleRouteError,
 } from "../utils/helpers.js";
+import {
+	parseListQuery,
+	applySort,
+	parseStatusList,
+	parseDateWindow,
+	whereInWindow,
+	queryText,
+} from "../utils/listQuery.js";
 import { findTillSession } from "../services/cashSessions.js";
+import { reportScope, canSeeStockCost } from "../services/reportAccess.js";
+import { windowDates, PERIOD_LABELS } from "../services/reportPeriods.js";
+import {
+	SALE_STATUSES,
+	SUMMARY_MAX_DAYS,
+	salesViewer,
+	whereSaleStatus,
+	saleSearch,
+	wherePaymentMethod,
+	salesSummary,
+} from "../services/salesHistory.js";
 import { tillBranch } from "../services/branchWrites.js";
 import { cashSessionRequired } from "../services/runtimeSettings.js";
 
@@ -27,76 +45,140 @@ const router = express.Router();
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/sales
+// Sorts of the sales list; rowid makes ties stable and keeps the
+// (branch_id, sale_date) indexes usable for the order
+const SALE_SORTS = {
+	sale_date: { columns: ["s.sale_date", "s.rowid"], order: "desc" },
+	total_amount: { columns: ["s.total_amount", "s.rowid"], order: "desc" },
+	sale_number: { columns: ["s.sale_number", "s.rowid"], order: "desc" },
+};
+
+// The sales a list request asks for, as a function that builds the query
+// (alias s, the sales table alone, so the count reads no other table): the
+// viewer's scope, then the filters. Request errors (a bad status, date or
+// payment method) are thrown here, before anything is read.
+async function salesListQuery(req, viewer) {
+	const statuses = parseStatusList(req.query.status, SALE_STATUSES);
+	const customerId = queryText(req.query.customer_id);
+	const paymentMethod = queryText(req.query.payment_method);
+	const window = parseDateWindow(req.query);
+	const search = await saleSearch(db, req.query.search, viewer);
+
+	// While searching, the scope columns are written +s.branch_id: the unary
+	// plus keeps SQLite from walking every sale of the branch through the
+	// branch indexes, so it finds the few matches through the receipt number
+	// and customer indexes instead (backend/test/listIndexes.test.js)
+	const column = (name) => (search ? `+s.${name}` : `s.${name}`);
+
+	return () => {
+		const query = db("sales as s");
+		if (viewer.branchId) {
+			query.whereRaw(`${column("branch_id")} = ?`, [viewer.branchId]);
+		} else {
+			query.whereRaw(`${column("branch_id")} IN (SELECT b.id FROM branches b WHERE b.organization_id = ?)`, [
+				viewer.organizationId,
+			]);
+		}
+		if (viewer.createdBy) query.whereRaw(`${column("created_by")} = ?`, [viewer.createdBy]);
+		whereSaleStatus(query, statuses);
+		if (customerId) query.where("s.customer_id", customerId);
+		if (paymentMethod) wherePaymentMethod(db, query, paymentMethod);
+		whereInWindow(query, "s.sale_date", window);
+		if (search) search(query);
+		return query;
+	};
+}
+
+// GET /api/v1/sales - Sales History, newest first, every status unless
+// ?status= names some (completed, partially_refunded, refunded).
+// ?search= finds a receipt by number (SL-2026-0006, or just 6) or sales by
+// customer name or phone; ?period= or ?date_from=&date_to= (local days)
+// limit the dates; ?payment_method=cash|card|mobile_money|bank_transfer.
+// Branch as in reports (another branch for admins only); users without
+// sales.view_all see only their own sales.
 router.get("/", requirePermission("sales.view", "sales.view_all"), async (req, res, next) => {
 	try {
-		const { page, limit, offset } = parsePagination(req.query);
-		const { branch_id, status, customer_id, date_from, date_to, created_by } =
-			req.query;
+		const list = parseListQuery(req.query, { sorts: SALE_SORTS, defaultSort: "sale_date" });
+		const viewer = salesViewer(req, await reportScope(db, req, 'sales'));
+		const salesQuery = await salesListQuery(req, viewer);
 
-		let query = db("sales as s")
+		const { count } = await salesQuery().count("* as count").first();
+		const sales = await applySort(salesQuery(), SALE_SORTS, list)
 			.leftJoin("customers as c", "s.customer_id", "c.id")
 			.leftJoin("users as u", "s.created_by", "u.id")
-			.select(
-				"s.*",
-				"c.full_name as customer_name",
-				"u.full_name as cashier_name"
-			);
+			.select("s.*", "c.full_name as customer_name", "c.phone as customer_phone", "u.full_name as cashier_name")
+			.limit(list.limit)
+			.offset(list.offset);
 
-		// Filter by branch (use user's branch if not admin)
-		if (branch_id) {
-			query = query.where("s.branch_id", branch_id);
-		} else if (req.branchId && req.user.role !== "admin") {
-			query = query.where("s.branch_id", req.branchId);
-		}
-
-		if (status) query = query.where("s.status", status);
-		if (customer_id) query = query.where("s.customer_id", customer_id);
-		// Without sales.view_all (e.g. cashiers) users only see their own sales
-		if (!hasPermission(req, "sales.view_all")) {
-			query = query.where("s.created_by", req.user.id);
-		} else if (created_by) {
-			query = query.where("s.created_by", created_by);
-		}
-		if (date_from) query = query.where("s.sale_date", ">=", date_from);
-		if (date_to) query = query.where("s.sale_date", "<=", date_to);
-
-		const total = await query.clone().count("* as count").first();
-		const sales = await query
-			.orderBy("s.sale_date", "desc")
-			.limit(limit)
-			.offset(offset);
-
-		// Get item counts for each sale
-		const saleIds = sales.map(s => s.id);
-		const itemCounts = await db("sale_items")
-			.select("sale_id")
-			.sum("quantity as item_count")
-			.whereIn("sale_id", saleIds)
-			.groupBy("sale_id");
-
-		const itemCountMap = {};
-		itemCounts.forEach(ic => {
-			itemCountMap[ic.sale_id] = parseInt(ic.item_count) || 0;
-		});
-
-		// Enrich sales with item counts
-		const enrichedSales = sales.map(sale => ({
+		// Units sold per sale
+		const itemCounts = new Map(
+			(
+				await db("sale_items")
+					.select("sale_id")
+					.sum("quantity as item_count")
+					.whereIn("sale_id", sales.map((sale) => sale.id))
+					.groupBy("sale_id")
+			).map((row) => [row.sale_id, parseInt(row.item_count) || 0])
+		);
+		const rows = sales.map((sale) => ({
 			...sale,
-			item_count: itemCountMap[sale.id] || sale.net_item_count || 0,
+			item_count: itemCounts.get(sale.id) || sale.net_item_count || 0,
 		}));
 
-		res.json(paginatedResponse(enrichedSales, total.count, page, limit));
+		res.json(paginatedResponse(rows, Number(count) || 0, list.page, list.limit));
 	} catch (error) {
-		next(error);
+		handleRouteError(error, res, next);
 	}
 });
 
-// GET /api/v1/sales/pos-products - Get products with stock for POS
-// Returns aggregated products with batch details for FEFO selection
-router.get("/pos-products", async (req, res, next) => {
+// GET /api/v1/sales/summary - Sales History cards for ?period= (default
+// today) or ?date_from=&date_to=, at most 92 days, by the reports rules:
+// gross by sale date, refunds by the day of the refund, takings per payment
+// method from the tenders. Users without sales.view_all get their own sales
+// and the refunds they processed (own: true). Registered before /:id.
+router.get("/summary", requirePermission("sales.view", "sales.view_all"), async (req, res, next) => {
 	try {
-		const targetBranch = req.query.branch_id || req.branchId;
+		const viewer = salesViewer(req, await reportScope(db, req, 'sales'));
+		const window = parseDateWindow(req.query, { defaultPeriod: "today" });
+		if (!window || !window.start || !window.end) {
+			throw new ApiError(400, "PERIOD_REQUIRED", `Choose a period of up to ${SUMMARY_MAX_DAYS} days to see totals.`);
+		}
+		if (window.days > SUMMARY_MAX_DAYS) {
+			throw new ApiError(
+				400,
+				"PERIOD_TOO_LONG",
+				`Totals cover at most ${SUMMARY_MAX_DAYS} days. Choose a shorter period, or use Reports for longer ones.`
+			);
+		}
+
+		const summary = await salesSummary(db, viewer, window);
+		res.json(
+			successResponse({
+				period: window.period,
+				label: PERIOD_LABELS[window.period] || null,
+				...windowDates(window),
+				days: window.days,
+				own: viewer.own,
+				...summary,
+			})
+		);
+	} catch (error) {
+		handleRouteError(error, res, next);
+	}
+});
+
+// GET /api/v1/sales/pos-products - Products with sellable stock in the
+// user's own branch, for the till and the prescription form, with their
+// batches soonest expiry first (FEFO). Batch cost prices only for users who
+// may see stock at cost.
+router.get("/pos-products", requirePermission("pos.access", "prescriptions.view", "prescriptions.create"), async (req, res, next) => {
+	try {
+		const asked = queryText(req.query.branch_id);
+		if (asked && asked !== req.branchId) {
+			throw new ApiError(403, "FORBIDDEN", "The till shows only your own branch's stock");
+		}
+		const targetBranch = req.branchId;
+		const withCost = canSeeStockCost(req);
 
 		if (!targetBranch) {
 			return res
@@ -142,7 +224,18 @@ router.get("/pos-products", async (req, res, next) => {
 			.orderBy("p.name")
 			.orderBy("i.expiry_date", "asc"); // FEFO: earliest expiry first
 
-		// Aggregate products by product ID
+		// One entry per product with its batches (FEFO order)
+		const batchOf = (record) => {
+			const batch = {
+				inventory_id: record.inventory_id,
+				batch_number: record.batch_number,
+				expiry_date: record.expiry_date,
+				stock: parseFloat(record.stock) || 0,
+				price: parseFloat(record.price) || 0,
+			};
+			if (withCost) batch.cost_price = parseFloat(record.cost_price) || 0;
+			return batch;
+		};
 		const productMap = new Map();
 
 		for (const record of inventoryRecords) {
@@ -166,30 +259,13 @@ router.get("/pos-products", async (req, res, next) => {
 					// Use price from earliest expiry batch (FEFO)
 					price: parseFloat(record.price) || 0,
 					earliest_expiry: record.expiry_date,
-					// Batch details array
-					batches: [
-						{
-							inventory_id: record.inventory_id,
-							batch_number: record.batch_number,
-							expiry_date: record.expiry_date,
-							stock: parseFloat(record.stock) || 0,
-							price: parseFloat(record.price) || 0,
-							cost_price: parseFloat(record.cost_price) || 0,
-						},
-					],
+					batches: [batchOf(record)],
 				});
 			} else {
 				// Additional batch for existing product
 				const product = productMap.get(productId);
 				product.stock += parseFloat(record.stock) || 0;
-				product.batches.push({
-					inventory_id: record.inventory_id,
-					batch_number: record.batch_number,
-					expiry_date: record.expiry_date,
-					stock: parseFloat(record.stock) || 0,
-					price: parseFloat(record.price) || 0,
-					cost_price: parseFloat(record.cost_price) || 0,
-				});
+				product.batches.push(batchOf(record));
 			}
 		}
 
@@ -198,18 +274,37 @@ router.get("/pos-products", async (req, res, next) => {
 
 		res.json(successResponse(productsWithInventory));
 	} catch (error) {
-		next(error);
+		handleRouteError(error, res, next);
 	}
 });
 
+// Who may open one sale (details, receipt): the sales of the organization,
+// in the user's own branch unless they are an admin (or have no branch, as
+// in reports), and only their own sales without sales.view_all or
+// sales.process_refund (refunds open any sale of the branch). Anything else
+// answers 404, so sale ids can't be probed.
+const SALE_READ_PERMISSIONS = ["sales.view", "sales.view_all", "sales.process_refund", "pos.access"];
+
+function visibleSale(req) {
+	const query = db("sales as s")
+		.join("branches as b", "s.branch_id", "b.id")
+		.where("s.id", req.params.id)
+		.where("b.organization_id", req.organizationId);
+	if (req.branchId && req.user.role !== "admin") {
+		query.where("s.branch_id", req.branchId);
+	}
+	if (!hasPermission(req, "sales.view_all") && !hasPermission(req, "sales.process_refund")) {
+		query.where("s.created_by", req.user.id);
+	}
+	return query;
+}
+
 // GET /api/v1/sales/:id/receipt - Get sale data formatted for receipt
-router.get("/:id/receipt", async (req, res, next) => {
+router.get("/:id/receipt", requirePermission(...SALE_READ_PERMISSIONS), async (req, res, next) => {
 	try {
-		const sale = await db("sales as s")
+		const sale = await visibleSale(req)
 			.leftJoin("customers as c", "s.customer_id", "c.id")
 			.leftJoin("users as u", "s.created_by", "u.id")
-			.leftJoin("branches as b", "s.branch_id", "b.id")
-			.where("s.id", req.params.id)
 			.select(
 				"s.*",
 				"c.full_name as customer_name",
@@ -245,12 +340,11 @@ router.get("/:id/receipt", async (req, res, next) => {
 });
 
 // GET /api/v1/sales/:id
-router.get("/:id", async (req, res, next) => {
+router.get("/:id", requirePermission(...SALE_READ_PERMISSIONS), async (req, res, next) => {
 	try {
-		const sale = await db("sales as s")
+		const sale = await visibleSale(req)
 			.leftJoin("customers as c", "s.customer_id", "c.id")
 			.leftJoin("users as u", "s.created_by", "u.id")
-			.where("s.id", req.params.id)
 			.select(
 				"s.*",
 				"c.full_name as customer_name",

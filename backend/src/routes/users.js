@@ -3,7 +3,8 @@ import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 import {
   ROLE_DEFAULT_PERMISSIONS,
   ALL_PERMISSIONS,
@@ -26,29 +27,44 @@ router.use(loadPermissions);
 // Staff records are visible to users.view; everyone may read their own
 const canViewUser = (req, userId) => hasPermission(req, 'users.view') || req.user.id === userId;
 
-// GET /api/v1/users
+const USER_SORTS = {
+  name: { columns: ['full_name COLLATE NOCASE', 'id'], order: 'asc' },
+  username: { columns: ['username COLLATE NOCASE', 'id'], order: 'asc' },
+  created_at: { columns: ['created_at', 'id'], order: 'desc' },
+  last_login_at: { columns: ['last_login_at', 'id'], order: 'desc' },
+};
+
+// GET /api/v1/users - ?search= (name, username, email, phone), ?role=,
+// ?branch_id=, ?status=active|inactive|all (default all)
 router.get('/', async (req, res, next) => {
   if (!hasPermission(req, 'users.view')) {
     return res.status(403).json(errorResponse('FORBIDDEN', 'Insufficient permissions. Required: users.view'));
   }
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { role, is_active, branch_id } = req.query;
+    const list = parseListQuery(req.query, { sorts: USER_SORTS, defaultSort: 'name' });
 
-    let query = db('users')
-      .where('organization_id', req.organizationId)
-      .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'last_login_at', 'created_at', 'updated_at');
+    const query = db('users').where('organization_id', req.organizationId);
+    const role = queryText(req.query.role);
+    if (role) query.where('role', role);
+    const branchId = queryText(req.query.branch_id);
+    if (branchId) query.where('branch_id', branchId);
+    // ?status=active|inactive|all, or the older ?is_active=1|0 or
+    // ?include_inactive=false (active only) / true (everyone)
+    const includeInactive = queryText(req.query.include_inactive);
+    const olderFilter = includeInactive && !queryText(req.query.status) && !queryText(req.query.is_active);
+    const active = olderFilter ? (includeInactive === 'false' ? 1 : null) : parseActiveFilter(req.query);
+    if (active !== null) query.where('is_active', active);
+    whereSearch(query, ['full_name', 'username', 'email', 'phone'], list.search);
 
-    if (role) query = query.where('role', role);
-    if (is_active !== undefined) query = query.where('is_active', parseInt(is_active));
-    if (branch_id) query = query.where('branch_id', branch_id);
+    const { count } = await query.clone().count('* as count').first();
+    const users = await applySort(query, USER_SORTS, list)
+      .select('id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'last_login_at', 'created_at', 'updated_at')
+      .limit(list.limit)
+      .offset(list.offset);
 
-    const total = await query.clone().count('* as count').first();
-    const users = await query.orderBy('full_name').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(users, total.count, page, limit));
+    res.json(paginatedResponse(users, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

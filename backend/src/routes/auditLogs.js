@@ -3,48 +3,27 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { successResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { successResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
+// The Audit Trail covers the whole organization (every branch): the list and
+// its summary read the same rows.
+
 // GET /api/v1/audit-logs/summary - Get audit summary statistics
+// ?period=today (default), yesterday, week, month, quarter, year or all, or
+// ?date_from=&date_to= (local days)
 router.get('/summary', requirePermission('audit.view_logs'), async (req, res, next) => {
   try {
-    const { period = 'today', branch_id } = req.query;
-
-    // Calculate date range based on period
-    const now = new Date();
-    let startDate = new Date();
-
-    switch (period) {
-      case 'today':
-        startDate.setHours(0, 0, 0, 0);
-        break;
-      case 'yesterday':
-        startDate.setDate(startDate.getDate() - 1);
-        startDate.setHours(0, 0, 0, 0);
-        break;
-      case 'week':
-        startDate.setDate(startDate.getDate() - 7);
-        break;
-      case 'month':
-        startDate.setMonth(startDate.getMonth() - 1);
-        break;
-      default:
-        startDate.setHours(0, 0, 0, 0);
-    }
+    const window = parseDateWindow(req.query, { defaultPeriod: 'today' });
 
     // Use table-qualified column names to avoid ambiguity when joining
-    let baseQuery = db('audit_logs')
-      .where('audit_logs.organization_id', req.organizationId)
-      .where('audit_logs.created_at', '>=', startDate.toISOString());
-
-    if (branch_id) {
-      baseQuery = baseQuery.where('audit_logs.branch_id', branch_id);
-    }
+    const baseQuery = db('audit_logs').where('audit_logs.organization_id', req.organizationId);
+    whereInWindow(baseQuery, 'audit_logs.created_at', window);
 
     // Total events
     const totalResult = await baseQuery.clone().count('* as count').first();
@@ -92,32 +71,51 @@ router.get('/summary', requirePermission('audit.view_logs'), async (req, res, ne
       entityCounts,
       actionCounts,
       userCounts,
-      period
+      period: window ? window.period : 'all'
     }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
-// GET /api/v1/audit-logs
+// Newest first; rowid keeps ties stable and lets the
+// (organization_id, created_at) index give the order
+const AUDIT_SORTS = {
+  created_at: { columns: ['al.created_at', 'al.rowid'], order: 'desc' },
+};
+
+// GET /api/v1/audit-logs - ?search= (description, entity, action, user name),
+// ?entity_type=, ?user_id=, ?action=, ?period= or ?date_from=&date_to=
+// (local days)
 router.get('/', requirePermission('audit.view_logs'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { entity_type, user_id, action, date_from, date_to } = req.query;
+    const list = parseListQuery(req.query, { sorts: AUDIT_SORTS, defaultSort: 'created_at' });
 
-    let query = db('audit_logs as al')
+    const query = db('audit_logs as al').where('al.organization_id', req.organizationId);
+    for (const filter of ['entity_type', 'user_id', 'action']) {
+      const value = queryText(req.query[filter]);
+      if (value) query.where(`al.${filter}`, value);
+    }
+    whereInWindow(query, 'al.created_at', parseDateWindow(req.query));
+    if (list.search) {
+      query.where(function matches() {
+        whereSearch(this, ['al.description', 'al.entity_type', 'al.action'], list.search).orWhereIn(
+          'al.user_id',
+          whereSearch(
+            db('users as su').select('su.id').where('su.organization_id', req.organizationId),
+            ['su.full_name', 'su.username'],
+            list.search
+          )
+        );
+      });
+    }
+
+    const { count } = await query.clone().count('* as count').first();
+    const logs = await applySort(query, AUDIT_SORTS, list)
       .leftJoin('users as u', 'al.user_id', 'u.id')
-      .where('al.organization_id', req.organizationId)
-      .select('al.*', 'u.full_name as user_name', 'u.username');
-
-    if (entity_type) query = query.where('al.entity_type', entity_type);
-    if (user_id) query = query.where('al.user_id', user_id);
-    if (action) query = query.where('al.action', action);
-    if (date_from) query = query.where('al.created_at', '>=', date_from);
-    if (date_to) query = query.where('al.created_at', '<=', date_to);
-
-    const total = await query.clone().count('* as count').first();
-    const logs = await query.orderBy('al.created_at', 'desc').limit(limit).offset(offset);
+      .select('al.*', 'u.full_name as user_name', 'u.username')
+      .limit(list.limit)
+      .offset(list.offset);
 
     // Parse JSON fields
     const logsWithParsedJson = logs.map(log => ({
@@ -127,9 +125,9 @@ router.get('/', requirePermission('audit.view_logs'), async (req, res, next) => 
       metadata: log.metadata ? JSON.parse(log.metadata) : null
     }));
 
-    res.json(paginatedResponse(logsWithParsedJson, total.count, page, limit));
+    res.json(paginatedResponse(logsWithParsedJson, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

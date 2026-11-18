@@ -41,11 +41,9 @@ These produce wrong numbers or lost data today. Do them before new features.
    - Drop the unused `backup_history` / `backup_schedules` tables.
 3. **Reports and cash-up (follow-ups)**: report totals, low stock per product and the
    till-based cash-up shipped in 1.2.0. Still to do:
-   - Sales History summary cards are a third set of totals (newest 100 sales only).
-   - The Inventory page counts low stock on its first 100 rows only; `/alerts/expiry*`,
-     GET /inventory and `/alerts/cash-session` accept any `branch_id`; GET /inventory and
-     `/inventory/low-stock` have no permission guard; inventory-value counts stock of
-     deactivated products; the Settings low-stock and notification thresholds are unused.
+   - The Inventory page counts low stock on its first 100 rows only; inventory-value counts
+     stock of deactivated products; the Settings low-stock and notification thresholds are
+     unused.
    - The Reports page still says advanced reports come "with Standard plan or higher":
      plans are data in the admin platform, so word it from the plan list. Offline, the
      built-in plan rows (`src/config/builtinPlans.js`) are out of date (Basic: 50 products
@@ -67,8 +65,7 @@ These produce wrong numbers or lost data today. Do them before new features.
    Windows. Document numbers (counters, unique for new documents) shipped in 1.2.0;
    follow-ups: a branch code in branch-numbered documents before multi-branch/LAN,
    organization counters that would collide between offline nodes, two open cash sessions
-   per user left by older versions, drop the document tables from `/sync/import`,
-   server-side receipt-number search on GET /sales.
+   per user left by older versions, drop the document tables from `/sync/import`.
 5. **Product import (follow-ups)**: Products > Import CSV with opening stock shipped
    (`POST /products/bulk`, `backend/src/services/productImport.js`). Still to do: choose
    the branch for the opening stock (today: the importing user's branch); update existing
@@ -80,8 +77,10 @@ These produce wrong numbers or lost data today. Do them before new features.
 
 ## 2. Counter (POS) UX
 
-Now: paging: Products, Inventory, Sales and pickers silently stop at 50/100 rows -
-server-side search and paging everywhere.
+Now: paging. The list API pages, sorts and searches on the server and Sales History uses
+it; Products, Inventory, Customers, Suppliers, the other list pages, the pickers (POS,
+purchase orders, goods receiving, supplier invoices) and the exports still load at most
+100 rows and must move to it.
 
 Next: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
 Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone with

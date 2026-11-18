@@ -66,6 +66,9 @@ const tillAnswer = ({ till = null, cashRefundNeedsTill = false, cashPaid = 30 } 
 
 const CASHIER_TILL = { id: 'till-1', sessionNumber: 'CS-2026-0007', userName: 'Ama Mensah', userId: 'u2', own: false };
 
+// The refund reason (the page's own status filter is a dropdown too)
+const reasonSelect = () => screen.getAllByRole('combobox').find((select) => select.name !== 'status');
+
 const openRefundDialog = async () => {
   render(
     <MemoryRouter>
@@ -149,7 +152,7 @@ describe('Sales: the refund dialog and the till', () => {
     processRefund.mockResolvedValue({ totalRefundAmount: 30, isFullRefund: true, cashSessionId: 'till-1' });
     await openRefundDialog();
 
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'customer_request' } });
+    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
     fireEvent.click(screen.getByRole('button', { name: /Process Refund/ }));
 
     await waitFor(() => expect(processRefund).toHaveBeenCalledTimes(1));
@@ -162,7 +165,7 @@ describe('Sales: the refund dialog and the till', () => {
     processRefund.mockResolvedValue({ totalRefundAmount: 30, isFullRefund: true, cashSessionId: null });
     await openRefundDialog();
 
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'customer_request' } });
+    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
     fireEvent.click(screen.getByRole('button', { name: /Process Refund/ }));
 
     await waitFor(() =>
@@ -183,7 +186,7 @@ describe('Sales: the refund dialog and the till', () => {
     );
     await openRefundDialog();
 
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'customer_request' } });
+    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
     fireEvent.click(screen.getByRole('button', { name: /Process Refund/ }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('open a till first')));

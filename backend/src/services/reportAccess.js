@@ -13,17 +13,18 @@ import { hasPermission } from '../middleware/permissions.js';
 import { ApiError } from '../utils/helpers.js';
 
 /**
- * The organization and branch a report covers: { organizationId, branchId }.
- * branchId is null only for a user without a branch (then every branch of
- * the organization).
+ * The organization and branch a report (or a list read the same way) covers:
+ * { organizationId, branchId }. branchId is null only for a user without a
+ * branch (then every branch of the organization). `what` names the records
+ * in the refusal ('reports', 'sales', ...).
  */
-export async function reportScope(db, req) {
+export async function reportScope(db, req, what = 'reports') {
   const requested = req.query.branch_id;
   const scope = { organizationId: req.organizationId, branchId: req.branchId || null };
   if (!requested || requested === req.branchId) return scope;
 
   if (req.user?.role !== 'admin') {
-    throw new ApiError(403, 'FORBIDDEN', 'You can only see reports for your own branch');
+    throw new ApiError(403, 'FORBIDDEN', `You can only see ${what} for your own branch`);
   }
   const branch = await db('branches')
     .where({ id: String(requested), organization_id: req.organizationId })

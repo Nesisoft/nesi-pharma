@@ -3,7 +3,9 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
+import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
@@ -11,33 +13,39 @@ const router = express.Router();
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/prescriptions
+const PRESCRIPTION_SORTS = {
+  created_at: { columns: ['pr.created_at', 'pr.id'], order: 'desc' },
+  prescription_number: { columns: ['pr.prescription_number', 'pr.id'], order: 'desc' },
+};
+
+// GET /api/v1/prescriptions - prescriptions of the user's branch (another
+// branch of the organization for admins, as in reports), newest first.
+// ?search= (number, prescriber, patient name or phone), ?customer_id=,
+// ?period= or ?date_from=&date_to= (date written). Prescriptions have no
+// status yet, so ?status= is ignored.
 router.get('/', requirePermission('prescriptions.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { branch_id, customer_id, search } = req.query;
+    const list = parseListQuery(req.query, { sorts: PRESCRIPTION_SORTS, defaultSort: 'created_at' });
+    const scope = await reportScope(db, req, 'prescriptions');
 
-    let query = db('prescriptions as pr')
+    const query = db('prescriptions as pr')
       .leftJoin('customers as c', 'pr.customer_id', 'c.id')
-      .where('pr.organization_id', req.organizationId)
-      .select('pr.*', 'c.full_name as customer_name', 'c.phone as customer_phone');
+      .where('pr.organization_id', req.organizationId);
+    whereInScope(query, scope, 'pr.branch_id');
+    const customerId = queryText(req.query.customer_id);
+    if (customerId) query.where('pr.customer_id', customerId);
+    whereInWindow(query, 'pr.created_at', parseDateWindow(req.query));
+    whereSearch(query, ['pr.prescription_number', 'pr.prescriber_name', 'c.full_name', 'c.phone'], list.search);
 
-    if (branch_id) query = query.where('pr.branch_id', branch_id);
-    if (customer_id) query = query.where('pr.customer_id', customer_id);
-    if (search) {
-      query = query.where(function() {
-        this.where('pr.prescription_number', 'like', `%${search}%`)
-          .orWhere('pr.prescriber_name', 'like', `%${search}%`)
-          .orWhere('c.full_name', 'like', `%${search}%`);
-      });
-    }
+    const { count } = await query.clone().count('* as count').first();
+    const prescriptions = await applySort(query, PRESCRIPTION_SORTS, list)
+      .select('pr.*', 'c.full_name as customer_name', 'c.phone as customer_phone')
+      .limit(list.limit)
+      .offset(list.offset);
 
-    const total = await query.clone().count('* as count').first();
-    const prescriptions = await query.orderBy('pr.created_at', 'desc').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(prescriptions, total.count, page, limit));
+    res.json(paginatedResponse(prescriptions, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
