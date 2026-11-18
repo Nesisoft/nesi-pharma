@@ -3,41 +3,56 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, roundMoney, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
+import { whereCounted } from '../services/salesMetrics.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/customers
+const CUSTOMER_SORTS = {
+  name: { columns: ['full_name COLLATE NOCASE', 'id'], order: 'asc' },
+  created_at: { columns: ['created_at', 'id'], order: 'desc' },
+  loyalty_points: { columns: ['loyalty_points', 'id'], order: 'desc' },
+  total_purchases: { columns: ['total_purchases', 'id'], order: 'desc' },
+};
+
+// GET /api/v1/customers - ?search= (name, phone, email),
+// ?status=active|inactive|all (default all; or ?is_active=1|0),
+// ?sort=name|created_at|loyalty_points|total_purchases (sort_by also read)
 router.get('/', requirePermission('customers.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { search, is_active } = req.query;
+    const list = parseListQuery(req.query, { sorts: CUSTOMER_SORTS, defaultSort: 'name' });
 
-    let query = db('customers').where('organization_id', req.organizationId);
+    const query = db('customers').where('organization_id', req.organizationId);
+    const active = parseActiveFilter(req.query);
+    if (active !== null) query.where('is_active', active);
+    whereSearch(query, ['full_name', 'phone', 'email'], list.search);
 
-    if (is_active !== undefined) {
-      query = query.where('is_active', parseInt(is_active));
-    }
+    const { count } = await query.clone().count('* as count').first();
+    const customers = await applySort(query, CUSTOMER_SORTS, list).limit(list.limit).offset(list.offset);
 
-    if (search) {
-      query = query.where(function() {
-        this.where('full_name', 'like', `%${search}%`)
-          .orWhere('phone', 'like', `%${search}%`)
-          .orWhere('email', 'like', `%${search}%`);
-      });
-    }
-
-    const total = await query.clone().count('* as count').first();
-    const customers = await query.orderBy('full_name').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(customers, total.count, page, limit));
+    res.json(paginatedResponse(customers, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
+
+// The customer's sales a user may see: admins every branch of the
+// organization, others their own branch (as in reports)
+function customerSales(req, customerId) {
+  const query = db('sales as s').where('s.customer_id', customerId);
+  if (req.branchId && req.user.role !== 'admin') {
+    query.where('s.branch_id', req.branchId);
+  } else {
+    query.whereIn('s.branch_id', function organizationBranches() {
+      this.select('id').from('branches').where('organization_id', req.organizationId);
+    });
+  }
+  return query;
+}
 
 // GET /api/v1/customers/:id
 router.get('/:id', requirePermission('customers.view'), async (req, res, next) => {
@@ -140,11 +155,16 @@ router.put('/:id', requirePermission('customers.edit'), async (req, res, next) =
   }
 });
 
-// GET /api/v1/customers/:id/purchases - Get customer purchase history
+const PURCHASE_SORTS = {
+  sale_date: { columns: ['s.sale_date', 's.rowid'], order: 'desc' },
+};
+
+// GET /api/v1/customers/:id/purchases - the customer's sales, newest first,
+// with their items (every status; refunds show in status and refund_total)
 router.get('/:id/purchases', requirePermission('customers.view_purchase_history'), async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { limit = 50 } = req.query;
+    const list = parseListQuery(req.query, { sorts: PURCHASE_SORTS, defaultSort: 'sale_date' });
 
     // Verify customer belongs to organization
     const customer = await db('customers')
@@ -156,31 +176,28 @@ router.get('/:id/purchases', requirePermission('customers.view_purchase_history'
       return res.status(404).json(errorResponse('NOT_FOUND', 'Customer not found'));
     }
 
-    // Get sales for this customer
-    const sales = await db('sales')
-      .where('customer_id', id)
-      .where('organization_id', req.organizationId)
-      .orderBy('sale_date', 'desc')
-      .limit(parseInt(limit));
+    const query = customerSales(req, id);
+    const { count } = await query.clone().count('* as count').first();
+    const sales = await applySort(query, PURCHASE_SORTS, list).select('s.*').limit(list.limit).offset(list.offset);
 
-    // Get items for each sale
-    const salesWithItems = await Promise.all(
-      sales.map(async (sale) => {
-        const items = await db('sale_items as si')
-          .join('products as p', 'si.product_id', 'p.id')
-          .where('si.sale_id', sale.id)
-          .select('si.*', 'p.name as product_name');
-        return { ...sale, items };
-      })
-    );
+    // The items of the page's sales, in one query
+    const items = await db('sale_items as si')
+      .join('products as p', 'si.product_id', 'p.id')
+      .whereIn('si.sale_id', sales.map((sale) => sale.id))
+      .select('si.*', 'p.name as product_name');
+    const itemsBySale = new Map(sales.map((sale) => [sale.id, []]));
+    for (const item of items) itemsBySale.get(item.sale_id)?.push(item);
 
-    res.json(successResponse(salesWithItems));
+    const salesWithItems = sales.map((sale) => ({ ...sale, items: itemsBySale.get(sale.id) }));
+    res.json(paginatedResponse(salesWithItems, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
-// GET /api/v1/customers/:id/stats - Get customer statistics
+// GET /api/v1/customers/:id/stats - what the customer has spent, by the
+// reports rules: counted sales (completed, partly or fully refunded), net of
+// their refunds
 router.get('/:id/stats', requirePermission('customers.view_purchase_history'), async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -195,27 +212,25 @@ router.get('/:id/stats', requirePermission('customers.view_purchase_history'), a
       return res.status(404).json(errorResponse('NOT_FOUND', 'Customer not found'));
     }
 
-    // Get sales statistics
-    const stats = await db('sales')
-      .where('customer_id', id)
-      .where('organization_id', req.organizationId)
-      .where('status', 'completed')
+    const stats = await whereCounted(customerSales(req, id), 's.status')
       .select(
         db.raw('COUNT(*) as total_transactions'),
-        db.raw('COALESCE(SUM(total_amount), 0) as total_spent'),
-        db.raw('COALESCE(AVG(total_amount), 0) as average_transaction'),
-        db.raw('MAX(sale_date) as last_purchase')
+        db.raw('COALESCE(SUM(s.total_amount), 0) as total_sales'),
+        db.raw('COALESCE(SUM(COALESCE(s.refund_total, 0)), 0) as total_refunds'),
+        db.raw('MAX(s.sale_date) as last_purchase')
       )
       .first();
 
+    const transactions = parseInt(stats.total_transactions) || 0;
+    const totalSpent = roundMoney((parseFloat(stats.total_sales) || 0) - (parseFloat(stats.total_refunds) || 0));
     res.json(successResponse({
-      totalSpent: parseFloat(stats.total_spent) || 0,
-      totalTransactions: parseInt(stats.total_transactions) || 0,
-      averageTransaction: parseFloat(stats.average_transaction) || 0,
+      totalSpent,
+      totalTransactions: transactions,
+      averageTransaction: transactions > 0 ? roundMoney(totalSpent / transactions) : 0,
       lastPurchase: stats.last_purchase || null
     }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

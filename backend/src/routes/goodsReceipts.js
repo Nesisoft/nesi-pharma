@@ -3,51 +3,78 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
+import { reportScope, whereInScope } from '../services/reportAccess.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/goods-receipts
+// A goods receipt counts as invoiced while it has an invoice that isn't
+// cancelled (a voided one still counts: create-invoice refuses a second)
+const INVOICE_STATUSES_FREEING_GRN = ['cancelled'];
+
+function invoicesOfGrn(query, grnColumn) {
+  return query
+    .select(db.raw('1'))
+    .from('supplier_invoices as x')
+    .whereRaw(`x.grn_id = ${grnColumn}`)
+    .whereNotIn('x.status', INVOICE_STATUSES_FREEING_GRN);
+}
+
+const GRN_STATUSES = ['draft', 'posted', 'cancelled'];
+const GRN_SORTS = {
+  created_at: { columns: ['gr.created_at', 'gr.id'], order: 'desc' },
+  received_date: { columns: ['gr.received_date', 'gr.id'], order: 'desc' },
+  grn_number: { columns: ['gr.grn_number', 'gr.id'], order: 'desc' },
+};
+
+// GET /api/v1/goods-receipts - goods receipts of the user's branch (another
+// branch of the organization for admins, as in reports), newest first.
+// ?search= (GRN number, the supplier's invoice number, PO number, supplier
+// name), ?status=, ?supplier_id=, ?po_id=, ?uninvoiced=1 (no invoice yet),
+// ?period= or ?date_from=&date_to= (date received)
 router.get('/', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { status, supplier_id, branch_id, po_id } = req.query;
+    const list = parseListQuery(req.query, { sorts: GRN_SORTS, defaultSort: 'created_at' });
+    const scope = await reportScope(db, req, 'goods receipts');
 
-    let query = db('goods_receipts as gr')
+    const query = db('goods_receipts as gr')
       .join('suppliers as s', 'gr.supplier_id', 's.id')
       .leftJoin('purchase_orders as po', 'gr.po_id', 'po.id')
-      .leftJoin(
-        db('goods_receipt_items')
-          .select('grn_id')
-          .count('* as items_count')
-          .sum('received_quantity as total_quantity')
-          .groupBy('grn_id')
-          .as('gri_agg'),
-        'gr.id', 'gri_agg.grn_id'
-      )
-      .where('gr.organization_id', req.organizationId)
+      .where('gr.organization_id', req.organizationId);
+    whereInScope(query, scope, 'gr.branch_id');
+    const statuses = parseStatusList(req.query.status, GRN_STATUSES);
+    if (statuses) query.whereIn('gr.status', statuses);
+    for (const filter of ['supplier_id', 'po_id']) {
+      const value = queryText(req.query[filter]);
+      if (value) query.where(`gr.${filter}`, value);
+    }
+    if (['1', 'true'].includes(queryText(req.query.uninvoiced))) {
+      query.whereNotExists(function invoiced() {
+        invoicesOfGrn(this, 'gr.id');
+      });
+    }
+    whereInWindow(query, 'gr.received_date', parseDateWindow(req.query), { dateOnly: true });
+    whereSearch(query, ['gr.grn_number', 'gr.invoice_number', 'po.po_number', 's.name'], list.search);
+
+    const { count } = await query.clone().count('gr.id as count').first();
+    const receipts = await applySort(query, GRN_SORTS, list)
       .select(
         'gr.*',
         's.name as supplier_name',
         'po.po_number',
-        db.raw('COALESCE(gri_agg.items_count, 0) as items_count'),
-        db.raw('COALESCE(gri_agg.total_quantity, 0) as total_quantity')
-      );
+        db.raw('(SELECT COUNT(*) FROM goods_receipt_items gri WHERE gri.grn_id = gr.id) AS items_count'),
+        db.raw('(SELECT COALESCE(SUM(gri.received_quantity), 0) FROM goods_receipt_items gri WHERE gri.grn_id = gr.id) AS total_quantity')
+      )
+      .limit(list.limit)
+      .offset(list.offset);
 
-    if (status) query = query.where('gr.status', status);
-    if (supplier_id) query = query.where('gr.supplier_id', supplier_id);
-    if (branch_id) query = query.where('gr.branch_id', branch_id);
-    if (po_id) query = query.where('gr.po_id', po_id);
-
-    const total = await query.clone().clearSelect().count('gr.id as count').first();
-    const receipts = await query.orderBy('gr.created_at', 'desc').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(receipts, total.count, page, limit));
+    res.json(paginatedResponse(receipts, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -508,7 +535,7 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
       const existingInvoice = await trx('supplier_invoices')
         .where('grn_id', id)
         .where('organization_id', req.organizationId)
-        .whereNot('status', 'cancelled')
+        .whereNotIn('status', INVOICE_STATUSES_FREEING_GRN)
         .first();
 
       if (existingInvoice) {

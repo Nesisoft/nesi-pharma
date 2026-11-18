@@ -2,7 +2,8 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseStatusList, whereSearch } from '../utils/listQuery.js';
 
 const router = express.Router();
 
@@ -39,27 +40,32 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/feedback - List all feedback (admin only)
+const FEEDBACK_STATUSES = ['pending', 'reviewed', 'resolved', 'archived'];
+const FEEDBACK_SORTS = {
+  created_at: { columns: ['f.created_at', 'f.id'], order: 'desc' },
+};
+
+// GET /api/v1/feedback - List all feedback (admin only), newest first.
+// ?status= (one or a comma list), ?search= (subject, message, email)
 router.get('/', requireRole('admin'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { status } = req.query;
+    const list = parseListQuery(req.query, { sorts: FEEDBACK_SORTS, defaultSort: 'created_at' });
 
-    let query = db('feedback as f')
+    const query = db('feedback as f').where('f.organization_id', req.organizationId);
+    const statuses = parseStatusList(req.query.status, FEEDBACK_STATUSES);
+    if (statuses) query.whereIn('f.status', statuses);
+    whereSearch(query, ['f.subject', 'f.message', 'f.email'], list.search);
+
+    const { count } = await query.clone().count('* as count').first();
+    const feedbackList = await applySort(query, FEEDBACK_SORTS, list)
       .leftJoin('users as u', 'f.user_id', 'u.id')
-      .where('f.organization_id', req.organizationId)
-      .select('f.*', 'u.full_name as user_name', 'u.username');
+      .select('f.*', 'u.full_name as user_name', 'u.username')
+      .limit(list.limit)
+      .offset(list.offset);
 
-    if (status) {
-      query = query.where('f.status', status);
-    }
-
-    const total = await query.clone().count('* as count').first();
-    const feedbackList = await query.orderBy('f.created_at', 'desc').limit(limit).offset(offset);
-
-    res.json(paginatedResponse(feedbackList, total.count, page, limit));
+    res.json(paginatedResponse(feedbackList, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

@@ -5,7 +5,7 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, roundMoney, ApiError, handleRouteError } from '../utils/helpers.js';
 import { STOCK_STATUS, STOCK_STATUS_LABELS, REORDER_STATUSES } from '../constants/stockLevels.js';
-import { reportScope, canSeeStockCost } from '../services/reportAccess.js';
+import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { productsToReorder, reorderQuantities } from '../services/stockLevels.js';
 
 const router = express.Router();
@@ -18,8 +18,9 @@ router.use(tenantIsolation);
 // GET /api/v1/alerts/expiry - Get expiring and expired items
 router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
-    const { range = 'all', include_zero_stock = 'false', branch_id, search } = req.query;
-    const branchFilter = branch_id || req.branchId;
+    const { range = 'all', include_zero_stock = 'false', search } = req.query;
+    // The user's branch; another branch of the organization for admins only
+    const scope = await reportScope(db, req, 'stock');
     const includeZeroStock = include_zero_stock === 'true';
 
     const today = new Date().toISOString().split('T')[0];
@@ -34,9 +35,7 @@ router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.v
       query = query.where('i.quantity_in_stock', '>', 0);
     }
 
-    if (branchFilter) {
-      query = query.where('i.branch_id', branchFilter);
-    }
+    whereInScope(query, scope, 'i.branch_id');
 
     // Search filter
     if (search) {
@@ -131,15 +130,15 @@ router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.v
 
     res.json(successResponse(enrichedItems));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
 // GET /api/v1/alerts/expiry/summary - Get expiry summary stats
 router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
-    const { branch_id } = req.query;
-    const branchFilter = branch_id || req.branchId;
+    // The user's branch; another branch of the organization for admins only
+    const scope = await reportScope(db, req, 'stock');
     const today = new Date().toISOString().split('T')[0];
 
     let baseQuery = db('inventory as i')
@@ -149,9 +148,7 @@ router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inv
       .where('i.quantity_in_stock', '>', 0)
       .whereNotNull('i.expiry_date');
 
-    if (branchFilter) {
-      baseQuery = baseQuery.where('i.branch_id', branchFilter);
-    }
+    whereInScope(baseQuery, scope, 'i.branch_id');
 
     // Get counts for different categories - aligned with frontend (expired, critical 7 days, warning 30 days, upcoming 90 days)
     const expired = await baseQuery.clone()
@@ -232,7 +229,7 @@ router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inv
 
     res.json(successResponse(summary));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

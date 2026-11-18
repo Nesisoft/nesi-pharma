@@ -3,10 +3,11 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, today, successResponse, errorResponse, parsePagination, paginatedResponse, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { parseListQuery, applySort, parseStatusList, queryText, whereSearch } from '../utils/listQuery.js';
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
-import { reportScope } from '../services/reportAccess.js';
-import { intParam } from '../services/reportPeriods.js';
+import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
+import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
 import { productStockLevels, byUrgency } from '../services/stockLevels.js';
 
 const router = express.Router();
@@ -14,77 +15,161 @@ const router = express.Router();
 router.use(authenticate);
 router.use(tenantIsolation);
 
-// GET /api/v1/inventory
-router.get('/', async (req, res, next) => {
+// Batches of a product in a branch that can be sold (alias x): active and
+// not expired (the till's rule)
+const SELLABLE_X = "x.is_active = 1 AND (x.expiry_date IS NULL OR x.expiry_date = '' OR substr(x.expiry_date, 1, 10) >= ?)";
+
+// Sorts of the stock list. Product name is case-insensitive and pages
+// products first (index products(organization_id, name COLLATE NOCASE, id)),
+// then their batches soonest expiry first.
+const INVENTORY_SORTS = {
+  product_name: { columns: ['p.name COLLATE NOCASE', 'p.id', 'i.expiry_date', 'i.id'], order: 'asc' },
+  expiry_date: { columns: ["COALESCE(NULLIF(i.expiry_date, ''), '9999-12-31')", 'i.id'], order: 'asc' },
+  quantity_in_stock: { columns: ['i.quantity_in_stock', 'i.id'], order: 'asc' },
+  created_at: { columns: ['i.created_at', 'i.id'], order: 'desc' },
+};
+
+// low: products at or below their reorder level, out of stock included
+// (the low stock rule, constants/stockLevels.js); out: no sellable stock;
+// expiring: batches with stock expiring within expiring_within_days
+// (default 90) from today; expired: batches with stock past their expiry
+const INVENTORY_STATUSES = ['low', 'out', 'expiring', 'expired'];
+
+// Cost prices only for users who may see stock at cost
+function withoutCost(row) {
+  const { cost_price, ...rest } = row;
+  return rest;
+}
+
+/**
+ * The batches (alias i) a stock list asks for, with their product (alias p)
+ * joined when `withProduct` or a filter needs it (counting reads the
+ * inventory table alone otherwise). `productsFirst` starts from products,
+ * for the product name order.
+ */
+function filteredBatches(req, scope, { status, search, productsFirst = false, withProduct = false, onDate }) {
+  const needsProduct = withProduct || productsFirst || Boolean(search) || status === 'low' || status === 'out';
+  const query = productsFirst
+    ? db('products as p').joinRaw('CROSS JOIN inventory AS i ON i.product_id = p.id')
+    : db('inventory as i');
+  if (needsProduct && !productsFirst) query.join('products as p', 'i.product_id', 'p.id');
+  if (needsProduct) query.where('p.organization_id', scope.organizationId);
+  // The branch scope also keeps the query inside the organization
+  whereInScope(query, scope, 'i.branch_id');
+  query.where('i.is_active', 1);
+
+  const productId = queryText(req.query.product_id);
+  if (productId) query.where('i.product_id', productId);
+  whereSearch(query, ['p.name', 'p.generic_name', 'p.barcode', 'i.batch_number'], search);
+
+  if (status === 'low' || status === 'out') {
+    // Sellable stock per product and branch, against the reorder level
+    const limit = status === 'out' ? '0' : `MAX(0, COALESCE(MAX(px.reorder_level), ${DEFAULT_REORDER_LEVEL}))`;
+    query
+      .where('p.is_active', 1)
+      .whereNull('p.deleted_at')
+      .whereRaw(
+        `(i.product_id, i.branch_id) IN (SELECT x.product_id, x.branch_id FROM inventory x
+          JOIN products px ON px.id = x.product_id
+          WHERE px.organization_id = ? AND x.is_active = 1 AND x.branch_id IN (${scope.branchId ? '?' : 'SELECT b.id FROM branches b WHERE b.organization_id = ?'})
+          GROUP BY x.product_id, x.branch_id
+          HAVING SUM(CASE WHEN ${SELLABLE_X} THEN x.quantity_in_stock ELSE 0 END) <= ${limit})`,
+        [scope.organizationId, scope.branchId || scope.organizationId, onDate]
+      );
+  } else if (status === 'expiring') {
+    const days = intParam(req.query.expiring_within_days, { name: 'expiring_within_days', min: 1, max: 365, fallback: 90 });
+    query
+      .where('i.quantity_in_stock', '>', 0)
+      .whereRaw("i.expiry_date IS NOT NULL AND i.expiry_date != ''")
+      .whereRaw('substr(i.expiry_date, 1, 10) >= ?', [onDate])
+      .whereRaw('substr(i.expiry_date, 1, 10) <= ?', [localDateKey(addDays(new Date(), days))]);
+  } else if (status === 'expired') {
+    query
+      .where('i.quantity_in_stock', '>', 0)
+      .whereRaw("i.expiry_date IS NOT NULL AND i.expiry_date != ''")
+      .whereRaw('substr(i.expiry_date, 1, 10) < ?', [onDate]);
+  }
+
+  // Older parameter: expiry date up to 30 days from today, expired included
+  if (queryText(req.query.expiring_soon) === 'true') {
+    query.where('i.expiry_date', '<=', localDateKey(addDays(new Date(), 30)));
+  }
+  return query;
+}
+
+// GET /api/v1/inventory - stock batches of the user's branch (another branch
+// of the organization for admins, as in reports), each with its product's
+// sellable stock in that branch and its low stock status. ?search= (product
+// name, generic name, barcode, batch number), ?status=low|out|expiring|expired,
+// ?expiring_within_days=, ?product_id=, ?sort=product_name|expiry_date|
+// quantity_in_stock|created_at. Cost prices only with
+// inventory.view_cost_prices or reports.view_financial.
+router.get('/', requirePermission('inventory.view'), async (req, res, next) => {
   try {
-    const { page, limit, offset } = parsePagination(req.query);
-    const { branch_id, product_id, low_stock, expiring_soon } = req.query;
-
-    // The product's sellable stock in the batch's branch (active batches
-    // that have not expired, all batches added up), so low stock is judged
-    // per product, not per batch
-    const productStock = `(SELECT COALESCE(SUM(x.quantity_in_stock), 0) FROM inventory x
-      WHERE x.product_id = i.product_id AND x.branch_id = i.branch_id AND x.is_active = 1
-        AND (x.expiry_date IS NULL OR x.expiry_date = '' OR substr(x.expiry_date, 1, 10) >= ?))`;
+    const list = parseListQuery(req.query, { sorts: INVENTORY_SORTS, defaultSort: 'product_name' });
+    const scope = await reportScope(db, req, 'stock');
+    const statuses = parseStatusList(req.query.status, INVENTORY_STATUSES);
+    if (statuses && statuses.length > 1) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Choose one stock status at a time');
+    }
+    let status = statuses?.[0] || null;
+    if (queryText(req.query.low_stock) === 'true') status = 'low'; // older parameter
     const onDate = today();
+    const filters = { status, search: list.search, onDate };
 
-    let query = db('inventory as i')
-      .join('products as p', 'i.product_id', 'p.id')
-      .where('p.organization_id', req.organizationId)
-      .where('i.is_active', 1)
+    const { count } = await filteredBatches(req, scope, filters).count('* as count').first();
+
+    const productsFirst = list.sort === 'product_name';
+    const rows = await applySort(filteredBatches(req, scope, { ...filters, productsFirst, withProduct: true }), INVENTORY_SORTS, list)
       .select(
         'i.*',
         'p.name as product_name',
         'p.generic_name',
         'p.reorder_level',
         'p.is_active as product_is_active',
-        'p.deleted_at as product_deleted_at',
-        db.raw(`${productStock} AS product_stock`, [onDate])
-      );
+        'p.deleted_at as product_deleted_at'
+      )
+      .limit(list.limit)
+      .offset(list.offset);
 
-    if (branch_id) {
-      query = query.where('i.branch_id', branch_id);
-    } else if (req.branchId) {
-      query = query.where('i.branch_id', req.branchId);
+    // The page's products' sellable stock in each batch's branch
+    const stock = new Map();
+    if (rows.length > 0) {
+      const productIds = [...new Set(rows.map((row) => row.product_id))];
+      const branchIds = [...new Set(rows.map((row) => row.branch_id))];
+      const totals = await db('inventory as x')
+        .whereIn('x.product_id', productIds)
+        .whereIn('x.branch_id', branchIds)
+        .whereRaw(SELLABLE_X, [onDate])
+        .groupBy('x.product_id', 'x.branch_id')
+        .select('x.product_id', 'x.branch_id', db.raw('COALESCE(SUM(x.quantity_in_stock), 0) AS stock'));
+      for (const total of totals) stock.set(`${total.product_id}|${total.branch_id}`, Number(total.stock) || 0);
     }
 
-    if (product_id) query = query.where('i.product_id', product_id);
-
-    if (low_stock === 'true') {
-      // Batches of active products at or below their reorder level (out of stock included)
-      query = query
-        .where('p.is_active', 1)
-        .whereNull('p.deleted_at')
-        .whereRaw(`${productStock} <= COALESCE(p.reorder_level, ?)`, [onDate, DEFAULT_REORDER_LEVEL]);
-    }
-
-    if (expiring_soon === 'true') {
-      const thirtyDaysFromNow = new Date();
-      thirtyDaysFromNow.setDate(thirtyDaysFromNow.getDate() + 30);
-      query = query.where('i.expiry_date', '<=', thirtyDaysFromNow.toISOString().split('T')[0]);
-    }
-
-    const total = await query.clone().count('* as count').first();
-    const rows = await query.orderBy('p.name').limit(limit).offset(offset);
+    const showCost = canSeeStockCost(req);
     // Status of the product (null for deactivated or deleted products)
-    const inventory = rows.map(({ product_is_active, product_deleted_at, ...row }) => ({
-      ...row,
-      product_stock: Number(row.product_stock) || 0,
-      product_stock_status:
-        Number(product_is_active) === 1 && !product_deleted_at ? stockStatus(row.product_stock, row.reorder_level) : null,
-    }));
+    const inventory = rows.map(({ product_is_active, product_deleted_at, ...row }) => {
+      const productStock = stock.get(`${row.product_id}|${row.branch_id}`) || 0;
+      const line = {
+        ...row,
+        product_stock: productStock,
+        product_stock_status:
+          Number(product_is_active) === 1 && !product_deleted_at ? stockStatus(productStock, row.reorder_level) : null,
+      };
+      return showCost ? line : withoutCost(line);
+    });
 
-    res.json(paginatedResponse(inventory, total.count, page, limit));
+    res.json(paginatedResponse(inventory, Number(count) || 0, list.page, list.limit));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
 // GET /api/v1/inventory/low-stock - products at or below their reorder level
 // (or ?threshold=N for every product), on sellable stock, worst first
-router.get('/low-stock', async (req, res, next) => {
+router.get('/low-stock', requirePermission('inventory.view', 'reports.view_basic'), async (req, res, next) => {
   try {
-    const scope = await reportScope(db, req);
+    const scope = await reportScope(db, req, 'stock');
     const threshold = req.query.threshold === undefined || req.query.threshold === ''
       ? null
       : intParam(req.query.threshold, { name: 'threshold', min: 0, max: 1000000 });
@@ -110,21 +195,25 @@ router.get('/low-stock', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/inventory/:id
-router.get('/:id', async (req, res, next) => {
+// GET /api/v1/inventory/:id - one batch of the user's branch (any branch of
+// the organization for admins); 404 otherwise
+router.get('/:id', requirePermission('inventory.view', 'inventory.adjust_stock', 'inventory.add_stock'), async (req, res, next) => {
   try {
-    const inventory = await db('inventory as i')
+    const query = db('inventory as i')
       .join('products as p', 'i.product_id', 'p.id')
+      .join('branches as b', 'i.branch_id', 'b.id')
       .where('i.id', req.params.id)
       .where('p.organization_id', req.organizationId)
-      .select('i.*', 'p.name as product_name', 'p.generic_name')
-      .first();
+      .where('b.organization_id', req.organizationId)
+      .select('i.*', 'p.name as product_name', 'p.generic_name');
+    if (req.branchId && req.user.role !== 'admin') query.where('i.branch_id', req.branchId);
+    const inventory = await query.first();
 
     if (!inventory) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
     }
 
-    res.json(successResponse(inventory));
+    res.json(successResponse(canSeeStockCost(req) ? inventory : withoutCost(inventory)));
   } catch (error) {
     next(error);
   }
@@ -336,10 +425,11 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
 });
 
 // GET /api/v1/inventory/product/:productId - Get all batches for a product
-router.get('/product/:productId', async (req, res, next) => {
+router.get('/product/:productId', requirePermission('inventory.view', 'pos.access'), async (req, res, next) => {
   try {
     const { productId } = req.params;
-    const { branch_id, include_zero_stock } = req.query;
+    const { include_zero_stock } = req.query;
+    const scope = await reportScope(db, req, 'stock');
 
     let query = db('inventory as i')
       .join('products as p', 'i.product_id', 'p.id')
@@ -347,12 +437,7 @@ router.get('/product/:productId', async (req, res, next) => {
       .where('p.organization_id', req.organizationId)
       .where('i.is_active', 1)
       .select('i.*');
-
-    if (branch_id) {
-      query = query.where('i.branch_id', branch_id);
-    } else if (req.branchId) {
-      query = query.where('i.branch_id', req.branchId);
-    }
+    whereInScope(query, scope, 'i.branch_id');
 
     if (include_zero_stock !== 'true') {
       query = query.where('i.quantity_in_stock', '>', 0);
@@ -360,9 +445,9 @@ router.get('/product/:productId', async (req, res, next) => {
 
     const inventory = await query.orderBy('i.expiry_date', 'asc');
 
-    res.json(successResponse(inventory));
+    res.json(successResponse(canSeeStockCost(req) ? inventory : inventory.map(withoutCost)));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
