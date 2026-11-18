@@ -336,6 +336,10 @@ changes to backups/restore (they rely on Windows file locking).
     (`migrate.down({ name })`): counting from the end breaks as soon as a later migration
     is added. `--test-timeout=60000` limits each test file, so put a test with a big fixture
     in a file of its own.
+  - Tests that stop or close a backend while a backup runs (`backend/test/closeStop.test.js`,
+    `closeIpc.test.js`) start it with `spawnBackend(dataDir, { env: { ADUROFIE_TEST_BACKUP_PAGES_PER_STEP: '1' } })`:
+    one page per backup step keeps the backup running until the test acts. Without it a fast
+    CI runner finishes the backup first and the test fails at random.
   - To prove two requests can't both pass a read-then-write check, hold the pool's only
     connection (`t.db.client.acquireConnection()`) until `t.db.client.pool.numPendingAcquires()`
     shows both waiting, then release it; otherwise they just run one after the other.

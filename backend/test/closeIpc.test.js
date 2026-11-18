@@ -89,7 +89,9 @@ describe('Closing while the backend is still starting', () => {
       skipLastMigrations: migrationsFrom('026_add_report_date_indexes.js'),
       products: 500,
     });
-    backend = spawnBackend(dataDir);
+    // One page per step: the safety copy is still running when the close
+    // arrives, however fast the PC (otherwise the start may finish first)
+    backend = spawnBackend(dataDir, { env: { ADUROFIE_TEST_BACKUP_PAGES_PER_STEP: '1' } });
 
     // The app hears about the copy before the backend is ready, so closing
     // during the splash screen can wait for it
