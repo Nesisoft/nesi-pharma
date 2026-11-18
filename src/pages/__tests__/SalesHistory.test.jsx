@@ -28,6 +28,7 @@ vi.mock('@/services/receipt', () => ({
 vi.mock('@/services/returns', () => ({
   getSaleForRefund: vi.fn(),
   processRefund: vi.fn(),
+  refundCashPaidOut: () => 0,
   REFUND_REASONS: {},
   REFUND_REASON_LABELS: {},
 }));

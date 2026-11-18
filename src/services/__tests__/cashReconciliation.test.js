@@ -6,6 +6,7 @@ import {
   getCurrentSession,
   getSessionExpected,
   getSalesWithoutSession,
+  getRefundTill,
   closeCashSession,
   getVarianceStatus,
   getSessionHistory,
@@ -125,17 +126,50 @@ describe('Cash Reconciliation Service', () => {
 
   describe('getSalesWithoutSession', () => {
     it('returns nothing to report without a branch', async () => {
-      expect(await getSalesWithoutSession(null)).toEqual({ count: 0, cashTotal: 0, scope: 'own' });
+      expect(await getSalesWithoutSession(null)).toEqual({
+        count: 0,
+        cashTotal: 0,
+        scope: 'own',
+        refunds: { count: 0, cashTotal: 0 },
+      });
       expect(api.get).not.toHaveBeenCalled();
     });
 
-    it('asks for today\'s cash sales made with no session open', async () => {
-      api.get.mockResolvedValue({ data: { count: 2, cashTotal: 15, scope: 'branch' } });
+    it('asks for today\'s cash sales and cash refunds made with no session open', async () => {
+      api.get.mockResolvedValue({
+        data: { count: 2, cashTotal: 15, scope: 'branch', refunds: { count: 1, cashTotal: 30 } },
+      });
 
       const result = await getSalesWithoutSession('branch-1');
 
       expect(api.get).toHaveBeenCalledWith('/cash-sessions/sales-without-session', { branch_id: 'branch-1' });
-      expect(result).toEqual({ count: 2, cashTotal: 15, scope: 'branch' });
+      expect(result).toEqual({ count: 2, cashTotal: 15, scope: 'branch', refunds: { count: 1, cashTotal: 30 } });
+    });
+
+    it('reports no refunds when the answer has none', async () => {
+      api.get.mockResolvedValue({ data: { count: 2, cashTotal: 15, scope: 'own' } });
+
+      expect((await getSalesWithoutSession('branch-1')).refunds).toEqual({ count: 0, cashTotal: 0 });
+    });
+  });
+
+  describe('getRefundTill', () => {
+    it("asks which till a refund of the sale is paid from (the sale's branch)", async () => {
+      const answer = {
+        branchId: 'branch-1',
+        till: { id: 's1', sessionNumber: 'CS-2026-0001', userName: 'Ama', own: false },
+        cashRefundNeedsTill: false,
+        sale: { id: 'sale-1', totalAmount: 30, cashPaid: 30, refundedSoFar: 0 },
+      };
+      api.get.mockResolvedValue({ success: true, data: answer });
+
+      expect(await getRefundTill('sale-1')).toEqual(answer);
+      expect(api.get).toHaveBeenCalledWith('/cash-sessions/till', { sale_id: 'sale-1' });
+    });
+
+    it('passes a failure on, so the dialog can leave the till out', async () => {
+      api.get.mockRejectedValue(new Error('Network error'));
+      await expect(getRefundTill('sale-1')).rejects.toThrow('Network error');
     });
   });
 

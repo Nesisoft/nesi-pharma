@@ -6,6 +6,7 @@ import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { tillBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
@@ -63,7 +64,8 @@ router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
 
     const cart = {
       id: generateId(),
-      branch_id: branch_id || req.branchId,
+      // A till write: always the user's own branch (services/branchWrites.js)
+      branch_id: tillBranch(req, branch_id, 'hold a cart'),
       created_by: req.user.id,
       label: cartLabel,
       phone: phone || null,
@@ -79,7 +81,7 @@ router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
 
     res.status(201).json(successResponse(cart));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

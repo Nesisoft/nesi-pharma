@@ -6,6 +6,7 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { writeBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
@@ -299,6 +300,9 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
 
     const receiptItems = parseReceiptItems(items);
     const totalCost = roundMoney(receiptItems.reduce((sum, item) => sum + item.received_quantity * item.unit_cost, 0));
+    // The stock goes into this branch when the receipt is posted: the user's
+    // own, another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
 
     const receipt = await db.transaction(async trx => {
       const grnNumber = await nextDocumentNumber(trx, 'goods_receipt', req.organizationId);
@@ -306,7 +310,7 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
       const receipt = {
         id: generateId(),
         organization_id: req.organizationId,
-        branch_id: branch_id || req.branchId,
+        branch_id: targetBranch,
         grn_number: grnNumber,
         po_id: po_id || null,
         supplier_id,

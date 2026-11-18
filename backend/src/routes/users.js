@@ -14,8 +14,11 @@ import {
   validatePermissions
 } from '../constants/permissions.js';
 import { clearPermissionCache, loadPermissions, hasPermission } from '../middleware/permissions.js';
+import { isOrganizationBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
+
+const UNKNOWN_BRANCH = 'Choose one of your pharmacy\'s branches for this user';
 
 router.use(authenticate);
 router.use(tenantIsolation);
@@ -121,8 +124,12 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
     const password_hash = await bcrypt.hash(password, 10);
 
     // Staff without a branch can't sell or open a till, so default to the
-    // main branch when none is chosen
+    // main branch when none is chosen. A chosen branch must be one of the
+    // organization's: a user in a branch that doesn't exist can't sell.
     let assignedBranchId = branch_id || null;
+    if (assignedBranchId && !(await isOrganizationBranch(db, req.organizationId, assignedBranchId))) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', UNKNOWN_BRANCH));
+    }
     if (!assignedBranchId) {
       const mainBranch = await db('branches')
         .where('organization_id', req.organizationId)
@@ -215,6 +222,12 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
 
     if (role !== undefined && !VALID_ROLES.includes(role)) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid role'));
+    }
+
+    // A user's branch must be one of the organization's (a user without one,
+    // or in one that doesn't exist, can't sell or open a till)
+    if (branch_id !== undefined && !(await isOrganizationBranch(db, req.organizationId, branch_id))) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', UNKNOWN_BRANCH));
     }
 
     // The owner account created during setup must stay an active admin, so

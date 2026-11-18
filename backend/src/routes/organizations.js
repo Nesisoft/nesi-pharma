@@ -9,6 +9,21 @@ import { organizationForViewer } from '../utils/licenceKey.js';
 
 const router = express.Router();
 
+// The pharmacy's tax number (TIN), printed on receipts (migration 027)
+const TAX_NUMBER_MAX_LENGTH = 50;
+const INVALID = Symbol('invalid');
+
+// The TIN to save: trimmed, null when cleared, undefined when not sent,
+// INVALID when it isn't text of up to TAX_NUMBER_MAX_LENGTH characters
+function readTaxNumber(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' && typeof value !== 'number') return INVALID;
+  const taxNumber = String(value).trim();
+  if (taxNumber.length > TAX_NUMBER_MAX_LENGTH) return INVALID;
+  return taxNumber || null;
+}
+
 // Apply authentication to all routes
 router.use(authenticate);
 router.use(tenantIsolation);
@@ -35,6 +50,10 @@ router.put('/current', requirePermission('settings.edit_general'), async (req, r
   try {
 
     const { name, email, phone, address } = req.body;
+    const taxNumber = readTaxNumber(req.body.tax_number);
+    if (taxNumber === INVALID) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', `Enter the tax number (TIN) as text of up to ${TAX_NUMBER_MAX_LENGTH} characters`));
+    }
 
     const updates = {
       updated_at: now()
@@ -44,6 +63,7 @@ router.put('/current', requirePermission('settings.edit_general'), async (req, r
     if (email !== undefined) updates.email = email;
     if (phone !== undefined) updates.phone = phone;
     if (address !== undefined) updates.address = address;
+    if (taxNumber !== undefined) updates.tax_number = taxNumber;
 
     await db('organizations')
       .where('id', req.organizationId)
@@ -94,6 +114,10 @@ router.put('/:id', requirePermission('settings.edit_general'), async (req, res, 
     }
 
     const { name, email, phone, address } = req.body;
+    const taxNumber = readTaxNumber(req.body.tax_number);
+    if (taxNumber === INVALID) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', `Enter the tax number (TIN) as text of up to ${TAX_NUMBER_MAX_LENGTH} characters`));
+    }
 
     const updates = {
       updated_at: now()
@@ -103,6 +127,7 @@ router.put('/:id', requirePermission('settings.edit_general'), async (req, res, 
     if (email !== undefined) updates.email = email;
     if (phone !== undefined) updates.phone = phone;
     if (address !== undefined) updates.address = address;
+    if (taxNumber !== undefined) updates.tax_number = taxNumber;
 
     await db('organizations')
       .where('id', id)

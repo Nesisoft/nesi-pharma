@@ -2,8 +2,9 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { requirePermission } from '../middleware/permissions.js';
+import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { successResponse, roundMoney, ApiError, handleRouteError } from '../utils/helpers.js';
+import { computeSessionCash } from '../services/cashSessions.js';
 import { STOCK_STATUS, STOCK_STATUS_LABELS, REORDER_STATUSES } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { productsToReorder, reorderQuantities } from '../services/stockLevels.js';
@@ -319,30 +320,60 @@ router.get('/stock/reorder-list', requirePermission('inventory.view'), async (re
 
 // ==================== CASH SESSION ALERTS ====================
 
-// GET /api/v1/alerts/cash-session - Get long-running cash session alerts
-router.get('/cash-session', requirePermission('reports.view_financial'), async (req, res, next) => {
+// Alert thresholds in hours: a number from 0 to a week, else the default
+const MAX_ALERT_HOURS = 168;
+function hoursParam(value, fallback) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const hours = Number(value);
+  return Number.isFinite(hours) && hours >= 0 && hours <= MAX_ALERT_HOURS ? hours : fallback;
+}
+
+// The drawer figures are worked out (computeSessionCash) for at most this
+// many alerts per request, the longest-open first: a till left open for
+// months reads every sale of its branch since, and the app polls hourly
+const MAX_ALERTS_WITH_FIGURES = 10;
+
+// GET /api/v1/alerts/cash-session - Tills open for a long time
+// Till users (pos.access) see only their own tills; cash_sessions.view_all
+// sees every till of the branch and may ask for another branch of the
+// organization (?branch_id=). Each alert carries the drawer's figures as
+// cash-up works them out now (cash_sales, cash_refunds, transaction_count,
+// refund_count, expected_balance); ?with_figures=false leaves them out
+// (null), as the notification check does, since it doesn't show them.
+router.get('/cash-session', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
-    const {
-      long_session_hours = 8,
-      critical_session_hours = 12,
-      branch_id
-    } = req.query;
+    const viewAll = hasPermission(req, 'cash_sessions.view_all');
+    const longHours = hoursParam(req.query.long_session_hours, 8);
+    const criticalHours = hoursParam(req.query.critical_session_hours, 12);
+    const withFigures = req.query.with_figures !== 'false' && req.query.with_figures !== '0';
 
-    const branchFilter = branch_id || req.branchId;
-    const longHours = parseFloat(long_session_hours) || 8;
-    const criticalHours = parseFloat(critical_session_hours) || 12;
+    // The cash-session routes' rule: the user's own branch, or with view_all
+    // another branch of the organization
+    let branchFilter = req.branchId;
+    const asked = req.query.branch_id ? String(req.query.branch_id) : null;
+    if (asked && asked !== req.branchId && viewAll) {
+      const branch = await db('branches').where({ id: asked, organization_id: req.organizationId }).first('id');
+      if (!branch) {
+        throw new ApiError(403, 'BRANCH_FORBIDDEN', 'That branch is not one of your pharmacy\'s branches.');
+      }
+      branchFilter = branch.id;
+    }
 
-    // Get all open cash sessions for this organization
     let query = db('cash_sessions as cs')
       .join('branches as b', 'cs.branch_id', 'b.id')
       .leftJoin('users as u', 'cs.user_id', 'u.id')
       .where('b.organization_id', req.organizationId)
       .where('cs.status', 'open');
-
     if (branchFilter) {
       query = query.where('cs.branch_id', branchFilter);
     }
+    // Without view_all, only the user's own tills (as on the cash-up page)
+    if (!viewAll) {
+      query = query.where('cs.user_id', req.user.id);
+    }
 
+    // The stored cash_sales, cash_refunds and transaction_count are written
+    // only at closing, so they are 0 for every open till: never read them here
     const sessions = await query
       .select(
         'cs.id',
@@ -353,19 +384,16 @@ router.get('/cash-session', requirePermission('reports.view_financial'), async (
         'u.full_name as user_name',
         'u.username',
         'cs.opened_at',
-        'cs.opening_balance',
-        'cs.cash_sales',
-        'cs.cash_refunds',
-        'cs.transaction_count'
+        'cs.opening_balance'
       )
       .orderBy('cs.opened_at', 'asc');
 
     const now = new Date();
     const alerts = [];
+    let figuresLeftOut = 0;
 
-    sessions.forEach(session => {
-      const openedAt = new Date(session.opened_at);
-      const hoursOpen = (now - openedAt) / (1000 * 60 * 60);
+    for (const session of sessions) {
+      const hoursOpen = (now - new Date(session.opened_at)) / (1000 * 60 * 60);
 
       let severity = null;
       if (hoursOpen >= criticalHours) {
@@ -373,24 +401,38 @@ router.get('/cash-session', requirePermission('reports.view_financial'), async (
       } else if (hoursOpen >= longHours) {
         severity = 'warning';
       }
+      if (!severity) continue;
 
-      if (severity) {
-        alerts.push({
-          ...session,
-          hours_open: Math.round(hoursOpen * 10) / 10,
-          severity,
-          message: severity === 'critical'
-            ? `Cash session has been open for ${Math.round(hoursOpen)} hours - requires immediate attention`
-            : `Cash session has been open for ${Math.round(hoursOpen)} hours - consider closing soon`
-        });
+      let figures = null;
+      if (withFigures && alerts.length < MAX_ALERTS_WITH_FIGURES) {
+        figures = await computeSessionCash(db, session);
+      } else if (withFigures) {
+        figuresLeftOut += 1;
       }
-    });
 
-    // Summary stats
+      alerts.push({
+        ...session,
+        opening_balance: roundMoney(Number(session.opening_balance) || 0),
+        cash_sales: figures ? figures.cashSales : null,
+        cash_refunds: figures ? figures.cashRefunds : null,
+        transaction_count: figures ? figures.transactionCount : null,
+        refund_count: figures ? figures.refundCount : null,
+        expected_balance: figures ? figures.expectedBalance : null,
+        hours_open: Math.round(hoursOpen * 10) / 10,
+        severity,
+        message: severity === 'critical'
+          ? `Cash session has been open for ${Math.round(hoursOpen)} hours - requires immediate attention`
+          : `Cash session has been open for ${Math.round(hoursOpen)} hours - consider closing soon`
+      });
+    }
+
     const summary = {
       total_open_sessions: sessions.length,
       warning_count: alerts.filter(a => a.severity === 'warning').length,
       critical_count: alerts.filter(a => a.severity === 'critical').length,
+      // Alerts sent without figures because of MAX_ALERTS_WITH_FIGURES
+      figures_left_out: figuresLeftOut,
+      scope: viewAll ? 'branch' : 'own',
       thresholds: {
         warning_hours: longHours,
         critical_hours: criticalHours
@@ -402,7 +444,7 @@ router.get('/cash-session', requirePermission('reports.view_financial'), async (
       summary
     }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

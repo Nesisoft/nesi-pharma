@@ -7,7 +7,8 @@ import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
-import { getSaleForRefund, processRefund, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
+import { getSaleForRefund, processRefund, refundCashPaidOut, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
+import { getRefundTill } from '@/services/cashReconciliation';
 import toast from 'react-hot-toast';
 
 // Sales History pages on the server (GET /sales, /sales/summary)
@@ -26,6 +27,50 @@ const STATUS_FILTERS = [
     { value: 'partially_refunded', label: 'Partly refunded' },
     { value: 'refunded', label: 'Refunded' },
 ];
+
+const NO_TILL_INFO = { status: 'idle', data: null };
+
+// The refund dialog's line about the till: which till the cash comes out of,
+// or a warning that none is open (the cash would be in no cash-up, or the
+// pharmacy refuses the refund). Nothing for a refund that pays out no cash.
+const RefundTillNotice = ({ info, method, refundTotal }) => {
+    if (info.status !== 'ready' || !info.data) return null;
+    const { till, cashRefundNeedsTill, sale } = info.data;
+    const cashOut = refundCashPaidOut({ method, amount: refundTotal, sale });
+    if (cashOut <= 0) return null;
+
+    // original_method on a sale paid partly in cash: only the cash part
+    const partCash = method === 'original_method' && cashOut < refundTotal
+        ? `Pay ${formatCurrency(cashOut)} of this refund in cash; the rest goes back the way it was paid. `
+        : '';
+
+    if (till) {
+        const whose = till.own ? 'your till' : `till ${till.sessionNumber}${till.userName ? ` (${till.userName})` : ''}`;
+        return (
+            <div data-testid="refund-till" className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                {partCash}The cash comes out of {whose}{till.own ? ` (${till.sessionNumber})` : ''}.
+            </div>
+        );
+    }
+
+    return (
+        <div
+            data-testid="refund-till"
+            role="alert"
+            className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${cashRefundNeedsTill
+                ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-900/20 dark:text-red-100'
+                : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100'}`}
+        >
+            <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+            <p>
+                {partCash}
+                {cashRefundNeedsTill
+                    ? `No till is open in this branch, and this pharmacy needs one for refunds paid in cash. Open a till on the Cash Reconciliation page first, or give store credit.`
+                    : `No till is open in this branch, so the ${formatCurrency(cashOut)} paid out in cash will not be in any cash-up. Open a till first if the cash comes from the drawer.`}
+            </p>
+        </div>
+    );
+};
 
 export const Sales = () => {
     const { userId, branchId, organizationId, user } = useAuth();
@@ -55,6 +100,10 @@ export const Sales = () => {
     const [isProcessingRefund, setIsProcessingRefund] = useState(false);
     const [showRefundSuccess, setShowRefundSuccess] = useState(false);
     const [lastRefundAmount, setLastRefundAmount] = useState(0);
+    // The till a cash refund comes out of (GET /cash-sessions/till), so the
+    // dialog can warn when none is open and the cash would be in no cash-up
+    const [refundTill, setRefundTill] = useState(NO_TILL_INFO);
+    const refundTillRequest = useRef(null);
 
     // The search box asks the server once typing pauses
     useEffect(() => {
@@ -218,9 +267,24 @@ export const Sales = () => {
             setRefundNotes('');
             setRefundMethod('cash');
             setShowRefundModal(true);
+            loadRefundTill(saleId);
         } catch (error) {
             console.error('Error loading sale for refund:', error);
             toast.error(error.message || 'Failed to load sale for refund');
+        }
+    };
+
+    // Which till a refund of this sale is paid from (none: the dialog warns).
+    // If it can't be loaded the dialog just says nothing about the till.
+    const loadRefundTill = async (saleId) => {
+        refundTillRequest.current = saleId;
+        setRefundTill({ status: 'loading', data: null });
+        try {
+            const data = await getRefundTill(saleId);
+            if (refundTillRequest.current === saleId) setRefundTill({ status: 'ready', data });
+        } catch (error) {
+            console.error('Error loading the till for a refund:', error);
+            if (refundTillRequest.current === saleId) setRefundTill({ status: 'failed', data: null });
         }
     };
 
@@ -287,6 +351,19 @@ export const Sales = () => {
             setShowRefundModal(false);
             setShowRefundSuccess(true);
 
+            // Paid out in cash with no till open: no cash-up takes it off a drawer
+            const cashPaidOut = refundCashPaidOut({
+                method: refundMethod,
+                amount: result.totalRefundAmount,
+                sale: refundTill.data?.sale,
+            });
+            if (!result.cashSessionId && cashPaidOut > 0) {
+                toast(
+                    `No till was open, so the ${formatCurrency(cashPaidOut)} paid out in cash is not in any cash-up. The Cash Reconciliation page lists it for today.`,
+                    { duration: 10000 }
+                );
+            }
+
             // Reload sales to update status
             await loadSales();
 
@@ -298,6 +375,10 @@ export const Sales = () => {
         } catch (error) {
             console.error('Error processing refund:', error);
             toast.error(error.message || 'Failed to process refund');
+            // Refused for want of a till: show whether one is open now
+            if (error.code === 'CASH_SESSION_REQUIRED') {
+                loadRefundTill(refundSale.id);
+            }
         } finally {
             setIsProcessingRefund(false);
         }
@@ -716,6 +797,13 @@ export const Sales = () => {
                                 ))}
                             </div>
                         </div>
+
+                        {/* Where the cash comes from */}
+                        <RefundTillNotice
+                            info={refundTill}
+                            method={refundMethod}
+                            refundTotal={calculateRefundTotal()}
+                        />
 
                         {/* Notes */}
                         <div>

@@ -321,6 +321,9 @@ export const checkCashSessionAlerts = async (branchId, userId) => {
 		const response = await api.get("/alerts/cash-session", {
 			long_session_hours: settings.cashSessionAlerts.longSessionHours,
 			critical_session_hours: settings.cashSessionAlerts.criticalSessionHours,
+			// The notification shows how long a till has been open, not its
+			// drawer, so the server needn't work the figures out on every check
+			with_figures: false,
 		});
 		return response.data;
 	} catch (error) {

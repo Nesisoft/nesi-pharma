@@ -41,14 +41,19 @@ before(async () => {
     const sellable = await t.createBatch(product, { quantity: 50 });
     await t.db('inventory').where('id', sellable.id).update({ branch_id: branch.id });
 
-    const { body } = await t.request('POST', '/sales', {
-      body: { branch_id: branch.id, payment_method: 'Cash', items: [{ product_id: product.id, batch_number: sellable.batch_number, quantity: 2 }] },
+    // A sale and its refund are always made in the seller's own branch (the
+    // till rule): the admin works in this branch while making them
+    await t.db('users').where('id', t.users.admin.id).update({ branch_id: branch.id });
+    const { status, body } = await t.request('POST', '/sales', {
+      body: { payment_method: 'Cash', items: [{ product_id: product.id, batch_number: sellable.batch_number, quantity: 2 }] },
     });
+    assert.equal(status, 201, JSON.stringify(body));
     const items = await t.db('sale_items').where('sale_id', body.data.id);
     const refund = await t.request('POST', '/returns', {
       body: { sale_id: body.data.id, refund_method: 'cash', items: [{ sale_item_id: items[0].id, quantity_returned: 1 }] },
     });
     assert.equal(refund.status, 201, JSON.stringify(refund.body));
+    await t.db('users').where('id', t.users.admin.id).update({ branch_id: home.id });
 
     const cart = { id: helpers.generateId(), branch_id: branch.id, created_by: t.users.admin.id, label: 'Held', items: '[]', item_count: 0, subtotal: 0, created_at: stamp };
     await t.db('held_carts').insert(cart);

@@ -6,6 +6,7 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { writeBranch } from '../services/branchWrites.js';
 
 const router = express.Router();
 
@@ -199,6 +200,9 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'The discount is more than the invoice total'));
     }
 
+    // The user's own branch; another one only for an admin (services/branchWrites.js)
+    const targetBranch = await writeBranch(db, req, branch_id);
+
     const invoice = await db.transaction(async trx => {
       const supplier = await trx('suppliers')
         .where('id', supplier_id)
@@ -213,7 +217,7 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
       const invoice = {
         id: generateId(),
         organization_id: req.organizationId,
-        branch_id: branch_id || req.branchId,
+        branch_id: targetBranch,
         invoice_number: invoiceNumber,
         supplier_invoice_number: supplier_invoice_number || null,
         supplier_id,

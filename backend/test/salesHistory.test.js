@@ -62,8 +62,13 @@ async function sell(item, { as = 'admin', quantity = 1, payments, at, customerId
   };
   if (payments) body.payments = payments;
   if (customerId) body.customer_id = customerId;
-  if (branch) body.branch_id = branch.id;
+  // A sale is always made in the seller's own branch (the till rule): the
+  // seller works in `branch` for this sale
+  const seller = t.users[as];
+  const homeBranch = branch ? (await t.db('users').where('id', seller.id).first('branch_id')).branch_id : null;
+  if (branch) await t.db('users').where('id', seller.id).update({ branch_id: branch.id });
   const { status, body: response } = await t.request('POST', '/sales', { as, body });
+  if (branch) await t.db('users').where('id', seller.id).update({ branch_id: homeBranch });
   assert.equal(status, 201, JSON.stringify(response));
   if (at) await t.db('sales').where('id', response.data.id).update({ sale_date: at });
   return {
