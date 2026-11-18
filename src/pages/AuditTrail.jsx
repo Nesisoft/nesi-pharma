@@ -4,8 +4,9 @@ import { Card, Button, Input, Modal, Table, Badge, Select, ExportButton } from '
 import { Search, FileText, User, Clock, Filter, Eye, Activity, Lock } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
 import {
-  getAuditLogs,
   getAuditSummary,
   ENTITY_TYPES,
   ACTION_TYPES,
@@ -15,85 +16,50 @@ import {
 import toast from 'react-hot-toast';
 
 export const AuditTrail = () => {
-  const { organizationId, branchId } = useAuth();
+  const { organizationId } = useAuth();
   const { hasAuditLog } = useFeatures();
-  const [logs, setLogs] = useState([]);
-  const [totalCount, setTotalCount] = useState(0);
   const [summary, setSummary] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
   const [selectedEntityType, setSelectedEntityType] = useState('');
   const [selectedAction, setSelectedAction] = useState('');
   const [dateRange, setDateRange] = useState('today');
-  const [page, setPage] = useState(0);
-  const [pageSize] = useState(50);
+  // One page of entries from the server, newest first: the search, filters
+  // and dates (this PC's local days) apply to every entry, not only a page
+  const logList = useServerList('/audit-logs', {
+    params: { entity_type: selectedEntityType, action: selectedAction, period: dateRange },
+    enabled: Boolean(organizationId) && Boolean(hasAuditLog),
+    mapRow: (log) => ({
+      ...log,
+      // The backend already parses the JSON fields
+      old_values_parsed: log.old_values || null,
+      new_values_parsed: log.new_values || null,
+      metadata_parsed: log.metadata || null,
+    }),
+  });
+  const { rows: logs, loading, searchTerm, setSearchTerm } = logList;
 
   // Detail modal
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [selectedLog, setSelectedLog] = useState(null);
 
+  // The cards for the chosen period
   useEffect(() => {
-    if (organizationId) {
-      loadData();
-    }
-  }, [organizationId, selectedEntityType, selectedAction, dateRange, page]);
+    if (!organizationId || !hasAuditLog) return undefined;
+    let cancelled = false;
+    getAuditSummary(organizationId, dateRange)
+      .then((data) => {
+        if (!cancelled) setSummary(data);
+      })
+      .catch((error) => {
+        console.error('Error loading the audit summary:', error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [organizationId, hasAuditLog, dateRange]);
 
   useEffect(() => {
-    if (organizationId && searchTerm !== undefined) {
-      const debounce = setTimeout(() => {
-        setPage(0);
-        loadData();
-      }, 300);
-      return () => clearTimeout(debounce);
-    }
-  }, [searchTerm]);
-
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      // Calculate date range
-      let startDate = null;
-      let endDate = null;
-      const now = new Date();
-
-      switch (dateRange) {
-        case 'today':
-          startDate = new Date(now.setHours(0, 0, 0, 0));
-          break;
-        case 'week':
-          startDate = new Date(now.setDate(now.getDate() - 7));
-          break;
-        case 'month':
-          startDate = new Date(now.setMonth(now.getMonth() - 1));
-          break;
-        default:
-          break;
-      }
-
-      const [logsResult, summaryData] = await Promise.all([
-        getAuditLogs(organizationId, {
-          branchId,
-          entityType: selectedEntityType || undefined,
-          action: selectedAction || undefined,
-          startDate,
-          endDate,
-          searchTerm,
-          limit: pageSize,
-          offset: page * pageSize,
-        }),
-        getAuditSummary(organizationId, dateRange),
-      ]);
-
-      setLogs(logsResult.logs);
-      setTotalCount(logsResult.totalCount);
-      setSummary(summaryData);
-    } catch (error) {
-      console.error('Error loading data:', error);
-      toast.error('Failed to load audit logs');
-    } finally {
-      setLoading(false);
-    }
-  };
+    if (logList.error) toast.error(logList.error.message || 'Failed to load audit logs');
+  }, [logList.error]);
 
   const openDetailModal = (log) => {
     setSelectedLog(log);
@@ -240,7 +206,6 @@ export const AuditTrail = () => {
     { value: 'all', label: 'All Time' },
   ];
 
-  const totalPages = Math.ceil(totalCount / pageSize);
 
   // Check if audit log feature is available
   if (!hasAuditLog) {
@@ -346,10 +311,7 @@ export const AuditTrail = () => {
           <div className="w-48">
             <Select
               value={selectedEntityType}
-              onChange={(e) => {
-                setSelectedEntityType(e.target.value);
-                setPage(0);
-              }}
+              onChange={(e) => setSelectedEntityType(e.target.value)}
               options={entityOptions}
               placeholder="Entity Type"
             />
@@ -357,10 +319,7 @@ export const AuditTrail = () => {
           <div className="w-40">
             <Select
               value={selectedAction}
-              onChange={(e) => {
-                setSelectedAction(e.target.value);
-                setPage(0);
-              }}
+              onChange={(e) => setSelectedAction(e.target.value)}
               options={actionOptions}
               placeholder="Action"
             />
@@ -371,10 +330,7 @@ export const AuditTrail = () => {
                 key={option.value}
                 variant={dateRange === option.value ? 'primary' : 'outline'}
                 size="sm"
-                onClick={() => {
-                  setDateRange(option.value);
-                  setPage(0);
-                }}
+                onClick={() => setDateRange(option.value)}
               >
                 {option.label}
               </Button>
@@ -415,32 +371,7 @@ export const AuditTrail = () => {
           <>
             <Table columns={columns} data={logs} />
 
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between mt-4 pt-4 border-t border-slate-200 dark:border-slate-700">
-                <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Showing {page * pageSize + 1} to {Math.min((page + 1) * pageSize, totalCount)} of {totalCount} entries
-                </p>
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setPage(p => Math.max(0, p - 1))}
-                    disabled={page === 0}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setPage(p => p + 1)}
-                    disabled={page >= totalPages - 1}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
-            )}
+            <Pager {...logList.pagerProps} />
           </>
         )}
       </Card>

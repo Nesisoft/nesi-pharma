@@ -40,6 +40,33 @@ const ACCOUNT_SORTS = {
   name: { columns: ['s.name COLLATE NOCASE', 'sa.id'], order: 'asc' },
 };
 
+// GET /api/v1/suppliers/summary - the Suppliers page cards, over every
+// supplier of the organization (not only the page on screen): all, active,
+// active with a phone or email, and added in the last 30 days. Before /:id.
+router.get('/summary', async (req, res, next) => {
+  try {
+    const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const row = await db('suppliers')
+      .where('organization_id', req.organizationId)
+      .first(
+        db.raw('COUNT(*) AS total'),
+        db.raw('SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active'),
+        db.raw(
+          "SUM(CASE WHEN is_active = 1 AND (TRIM(COALESCE(phone, '')) <> '' OR TRIM(COALESCE(email, '')) <> '') THEN 1 ELSE 0 END) AS with_contact"
+        ),
+        db.raw('SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS added_this_month', [monthAgo])
+      );
+    res.json(successResponse({
+      total: Number(row?.total) || 0,
+      active: Number(row?.active) || 0,
+      withContact: Number(row?.with_contact) || 0,
+      addedThisMonth: Number(row?.added_this_month) || 0,
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
 // GET /api/v1/suppliers/accounts - accounts payable of active suppliers, the
 // largest balance first: { data, total, page, limit, summary }.
 // ?search= (supplier name, contact person), ?has_balance=1

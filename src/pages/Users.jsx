@@ -20,9 +20,11 @@ import {
   Settings,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
+import api from '@/api/client';
 import { resetUserPassword as adminResetPassword } from '@/services/auth';
 import {
-  getUsers,
   createUser,
   updateUser,
   deleteUser,
@@ -44,10 +46,15 @@ import toast from 'react-hot-toast';
 
 export const Users = () => {
   const { userId, organizationId, branchId, user: currentUser, isAdmin } = useAuth();
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
   const [showInactive, setShowInactive] = useState(false);
+  // One page of users from the server, by name (active ones unless "Show
+  // inactive" is ticked); the search runs there too
+  const userList = useServerList('/users', {
+    params: { status: showInactive ? 'all' : 'active', sort: 'name' },
+    enabled: Boolean(organizationId),
+  });
+  const { rows: users, loading, searchTerm, setSearchTerm } = userList;
+  const [summary, setSummary] = useState(null);
 
   // Modal states
   const [showAddModal, setShowAddModal] = useState(false);
@@ -150,35 +157,27 @@ export const Users = () => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
 
-  useEffect(() => {
-    if (organizationId) {
-      loadUsers();
-    }
-  }, [organizationId, showInactive]);
-
-  useEffect(() => {
-    if (!organizationId) return;
-    const timeoutId = setTimeout(() => {
-      loadUsers();
-    }, 300);
-    return () => clearTimeout(timeoutId);
-  }, [searchTerm]);
-
-  const loadUsers = async () => {
+  // The cards count every user on the server
+  const loadSummary = async () => {
     try {
-      setLoading(true);
-      const data = await getUsers(organizationId, {
-        searchTerm,
-        includeInactive: showInactive,
-      });
-      setUsers(data);
+      const response = await api.get('/users/summary');
+      setSummary(response.data || null);
     } catch (error) {
-      console.error('Error loading users:', error);
-      toast.error('Failed to load users');
-    } finally {
-      setLoading(false);
+      console.error('Error loading the user totals:', error);
+      setSummary(null);
     }
   };
+
+  useEffect(() => {
+    if (organizationId) loadSummary();
+  }, [organizationId]);
+
+  useEffect(() => {
+    if (userList.error) toast.error(userList.error.message || 'Failed to load users');
+  }, [userList.error]);
+
+  // After adding, editing, (de)activating or deleting a user
+  const loadUsers = () => Promise.all([userList.reload(), loadSummary()]);
 
   const handleDeleteUser = async () => {
     setSaving(true);
@@ -459,7 +458,7 @@ export const Users = () => {
             </div>
             <div>
               <p className="text-sm text-blue-600 dark:text-blue-400">Total Users</p>
-              <p className="text-2xl font-bold text-blue-900 dark:text-blue-100">{users.length}</p>
+              <p className="text-2xl font-bold text-blue-900 dark:text-blue-100">{summary ? summary.total : '-'}</p>
             </div>
           </div>
         </Card>
@@ -471,7 +470,7 @@ export const Users = () => {
             <div>
               <p className="text-sm text-green-600 dark:text-green-400">Active Users</p>
               <p className="text-2xl font-bold text-green-900 dark:text-green-100">
-                {users.filter(u => u.is_active === 1).length}
+                {summary ? summary.active : '-'}
               </p>
             </div>
           </div>
@@ -484,7 +483,7 @@ export const Users = () => {
             <div>
               <p className="text-sm text-purple-600 dark:text-purple-400">Administrators</p>
               <p className="text-2xl font-bold text-purple-900 dark:text-purple-100">
-                {users.filter(u => u.role === USER_ROLES.ADMIN).length}
+                {summary ? summary.admins : '-'}
               </p>
             </div>
           </div>
@@ -497,12 +496,7 @@ export const Users = () => {
             <div>
               <p className="text-sm text-orange-600 dark:text-orange-400">Logged in Today</p>
               <p className="text-2xl font-bold text-orange-900 dark:text-orange-100">
-                {users.filter(u => {
-                  if (!u.last_login_at) return false;
-                  const today = new Date();
-                  today.setHours(0, 0, 0, 0);
-                  return new Date(u.last_login_at) >= today;
-                }).length}
+                {summary ? summary.signedInToday : '-'}
               </p>
             </div>
           </div>
@@ -554,11 +548,14 @@ export const Users = () => {
             </p>
           </div>
         ) : (
-          <Table
-            columns={columns}
-            data={users}
-            emptyMessage="No users found"
-          />
+          <>
+            <Table
+              columns={columns}
+              data={users}
+              emptyMessage="No users found"
+            />
+            <Pager {...userList.pagerProps} />
+          </>
         )}
       </Card>
 

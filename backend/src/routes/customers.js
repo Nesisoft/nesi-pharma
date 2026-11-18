@@ -40,6 +40,29 @@ router.get('/', requirePermission('customers.view'), async (req, res, next) => {
   }
 });
 
+// GET /api/v1/customers/summary - the Customers page cards, over every
+// active customer (not only the page on screen): how many, how many joined
+// in the last 7 days, their average loyalty points. Before /:id.
+router.get('/summary', requirePermission('customers.view'), async (req, res, next) => {
+  try {
+    const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const row = await db('customers')
+      .where({ organization_id: req.organizationId, is_active: 1 })
+      .first(
+        db.raw('COUNT(*) AS total'),
+        db.raw('SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS new_this_week', [weekAgo]),
+        db.raw('COALESCE(AVG(loyalty_points), 0) AS average_loyalty')
+      );
+    res.json(successResponse({
+      total: Number(row?.total) || 0,
+      newThisWeek: Number(row?.new_this_week) || 0,
+      averageLoyaltyPoints: Math.round(Number(row?.average_loyalty) || 0),
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
 // The customer's sales a user may see: admins every branch of the
 // organization, others their own branch (as in reports)
 function customerSales(req, customerId) {

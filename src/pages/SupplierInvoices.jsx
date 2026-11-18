@@ -17,12 +17,13 @@ import {
 } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
 import {
   createSupplierInvoice,
   createInvoiceFromGRN,
   postSupplierInvoice,
   recordPayment,
-  getSupplierInvoices,
   getSupplierInvoice,
   cancelSupplierInvoice,
   voidSupplierInvoice,
@@ -38,14 +39,23 @@ import toast from 'react-hot-toast';
 
 export const SupplierInvoices = () => {
   const { userId, branchId, organizationId } = useAuth();
-  const [invoices, setInvoices] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
   const [postedGRNs, setPostedGRNs] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [pendingGRNCount, setPendingGRNCount] = useState(0);
   const [statusFilter, setStatusFilter] = useState('all');
   const [overdueFilter, setOverdueFilter] = useState(false);
+  // One page of the branch's invoices from the server, newest first; the
+  // search (our and the supplier's invoice number, supplier), status and
+  // overdue filters run there
+  const invoiceList = useServerList('/supplier-invoices', {
+    params: {
+      status: statusFilter === 'all' ? undefined : statusFilter,
+      overdue_only: overdueFilter ? 1 : undefined,
+    },
+    enabled: Boolean(organizationId && branchId),
+  });
+  const { rows: filteredInvoices, loading, searchTerm, setSearchTerm } = invoiceList;
   const [statistics, setStatistics] = useState(null);
 
   // Create Modal state
@@ -97,10 +107,8 @@ export const SupplierInvoices = () => {
   }, [organizationId, branchId]);
 
   const loadData = async () => {
-    setLoading(true);
     try {
       await Promise.all([
-        loadInvoices(),
         loadSuppliers(),
         loadProducts(),
         loadPostedGRNs(),
@@ -109,20 +117,16 @@ export const SupplierInvoices = () => {
     } catch (error) {
       console.error('Error loading data:', error);
       toast.error('Failed to load data');
-    } finally {
-      setLoading(false);
     }
   };
 
-  const loadInvoices = async () => {
-    try {
-      const invs = await getSupplierInvoices(organizationId, { branchId });
-      setInvoices(invs);
-    } catch (error) {
-      console.error('Error loading invoices:', error);
-      throw error;
-    }
-  };
+  useEffect(() => {
+    if (invoiceList.error) toast.error(invoiceList.error.message || 'Failed to load invoices');
+  }, [invoiceList.error]);
+
+  // After creating, posting, paying or cancelling an invoice: the list, the
+  // GRNs still to invoice and the statistics change
+  const reloadAfterChange = () => Promise.all([invoiceList.reload(), loadPostedGRNs(), loadStatistics()]);
 
   const loadSuppliers = async () => {
     try {
@@ -148,18 +152,14 @@ export const SupplierInvoices = () => {
 
   const loadPostedGRNs = async () => {
     try {
-      // Get posted GRNs that don't have an invoice yet via API
-      const response = await api.get('/goods-receipts', { status: GRN_STATUS.POSTED, limit: 1000 });
-      if (response.success && response.data) {
-        // Filter to only those without invoices (backend should ideally do this)
-        // For now, set all posted GRNs and let the UI handle filtering
-        setPostedGRNs(response.data || []);
-      } else {
-        setPostedGRNs([]);
-      }
+      // Posted GRNs without an invoice yet (newest first); total counts them all
+      const response = await api.get('/goods-receipts', { status: GRN_STATUS.POSTED, uninvoiced: 1, limit: 100 });
+      setPostedGRNs(response.data || []);
+      setPendingGRNCount(Number(response.total ?? response.data?.length) || 0);
     } catch (error) {
       console.error('Error loading posted GRNs:', error);
       setPostedGRNs([]);
+      setPendingGRNCount(0);
     }
   };
 
@@ -170,30 +170,6 @@ export const SupplierInvoices = () => {
     } catch (error) {
       console.error('Error loading statistics:', error);
     }
-  };
-
-  // Filter invoices
-  const getFilteredInvoices = () => {
-    let filtered = invoices;
-
-    if (searchTerm) {
-      const search = searchTerm.toLowerCase();
-      filtered = filtered.filter(inv =>
-        inv.invoice_number?.toLowerCase().includes(search) ||
-        inv.supplier_invoice_number?.toLowerCase().includes(search) ||
-        inv.supplier_name?.toLowerCase().includes(search)
-      );
-    }
-
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(inv => inv.status === statusFilter);
-    }
-
-    if (overdueFilter) {
-      filtered = filtered.filter(inv => inv.is_overdue);
-    }
-
-    return filtered;
   };
 
   // Open create modal
@@ -380,7 +356,7 @@ export const SupplierInvoices = () => {
       }
 
       setShowModal(false);
-      loadData();
+      reloadAfterChange();
     } catch (error) {
       console.error('Error creating invoice:', error);
       toast.error(error.message || 'Failed to create invoice');
@@ -406,7 +382,7 @@ export const SupplierInvoices = () => {
     try {
       await postSupplierInvoice(invoiceId, userId, branchId);
       toast.success('Invoice posted to accounts payable');
-      loadData();
+      reloadAfterChange();
       if (viewingInvoice?.id === invoiceId) {
         viewInvoice(invoiceId);
       }
@@ -455,7 +431,7 @@ export const SupplierInvoices = () => {
 
       toast.success('Payment recorded successfully');
       setShowPaymentModal(false);
-      loadData();
+      reloadAfterChange();
       viewInvoice(viewingInvoice.id);
     } catch (error) {
       console.error('Error recording payment:', error);
@@ -487,7 +463,7 @@ export const SupplierInvoices = () => {
 
       setShowCancelModal(false);
       setCancellingInvoice(null);
-      loadData();
+      reloadAfterChange();
       if (viewingInvoice?.id === cancellingInvoice.id) {
         setShowViewModal(false);
       }
@@ -605,8 +581,6 @@ export const SupplierInvoices = () => {
     },
   ];
 
-  const filteredInvoices = getFilteredInvoices();
-
   return (
     <div>
       <div className="mb-6">
@@ -680,10 +654,10 @@ export const SupplierInvoices = () => {
       )}
 
       {/* Pending GRNs Alert */}
-      {postedGRNs.length > 0 && (
+      {pendingGRNCount > 0 && (
         <Alert
           type="info"
-          title={`${postedGRNs.length} GRN${postedGRNs.length > 1 ? 's' : ''} Pending Invoicing`}
+          title={`${pendingGRNCount} GRN${pendingGRNCount > 1 ? 's' : ''} Pending Invoicing`}
           message="You have posted goods receipts without invoices. Click 'Create from GRN' to create invoices."
         />
       )}
@@ -738,6 +712,7 @@ export const SupplierInvoices = () => {
         </div>
 
         <Table columns={columns} data={filteredInvoices} loading={loading} />
+        <Pager {...invoiceList.pagerProps} />
       </Card>
 
       {/* Create Invoice Modal */}

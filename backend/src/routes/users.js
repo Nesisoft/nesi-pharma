@@ -34,6 +34,35 @@ const USER_SORTS = {
   last_login_at: { columns: ['last_login_at', 'id'], order: 'desc' },
 };
 
+// GET /api/v1/users/summary - the Users page cards, over every user of the
+// organization: all, active, active administrators, and signed in since
+// midnight (this PC's day). Before /:id.
+router.get('/summary', async (req, res, next) => {
+  if (!hasPermission(req, 'users.view')) {
+    return res.status(403).json(errorResponse('FORBIDDEN', 'Insufficient permissions. Required: users.view'));
+  }
+  try {
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const row = await db('users')
+      .where('organization_id', req.organizationId)
+      .first(
+        db.raw('COUNT(*) AS total'),
+        db.raw('SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active'),
+        db.raw("SUM(CASE WHEN is_active = 1 AND role = 'admin' THEN 1 ELSE 0 END) AS admins"),
+        db.raw('SUM(CASE WHEN last_login_at >= ? THEN 1 ELSE 0 END) AS signed_in_today', [midnight.toISOString()])
+      );
+    res.json(successResponse({
+      total: Number(row?.total) || 0,
+      active: Number(row?.active) || 0,
+      admins: Number(row?.admins) || 0,
+      signedInToday: Number(row?.signed_in_today) || 0,
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
 // GET /api/v1/users - ?search= (name, username, email, phone), ?role=,
 // ?branch_id=, ?status=active|inactive|all (default all)
 router.get('/', async (req, res, next) => {

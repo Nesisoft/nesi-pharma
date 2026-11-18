@@ -19,8 +19,10 @@ import {
   TruckIcon,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
+import api from '@/api/client';
 import {
-  getSuppliers,
   createSupplier,
   updateSupplier,
   deleteSupplier,
@@ -38,10 +40,15 @@ import toast from 'react-hot-toast';
 
 export const Suppliers = () => {
   const { userId, organizationId, branchId } = useAuth();
-  const [suppliers, setSuppliers] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
   const [showInactive, setShowInactive] = useState(false);
+  // One page of suppliers from the server, by name (active ones unless
+  // "Show inactive" is ticked); the search runs there too
+  const supplierList = useServerList('/suppliers', {
+    params: { status: showInactive ? 'all' : 'active', sort: 'name' },
+    enabled: Boolean(organizationId),
+  });
+  const { rows: suppliers, loading, searchTerm, setSearchTerm } = supplierList;
+  const [summary, setSummary] = useState(null);
 
   // Modal states
   const [showAddModal, setShowAddModal] = useState(false);
@@ -123,35 +130,27 @@ export const Suppliers = () => {
     }
   );
 
-  useEffect(() => {
-    if (organizationId) {
-      loadSuppliers();
-    }
-  }, [organizationId, showInactive]);
-
-  useEffect(() => {
-    if (!organizationId) return;
-    const timeoutId = setTimeout(() => {
-      loadSuppliers();
-    }, 300);
-    return () => clearTimeout(timeoutId);
-  }, [searchTerm]);
-
-  const loadSuppliers = async () => {
+  // The cards count every supplier on the server
+  const loadSummary = async () => {
     try {
-      setLoading(true);
-      const data = await getSuppliers(organizationId, {
-        searchTerm,
-        includeInactive: showInactive,
-      });
-      setSuppliers(data);
+      const response = await api.get('/suppliers/summary');
+      setSummary(response.data || null);
     } catch (error) {
-      console.error('Error loading suppliers:', error);
-      toast.error('Failed to load suppliers');
-    } finally {
-      setLoading(false);
+      console.error('Error loading the supplier totals:', error);
+      setSummary(null);
     }
   };
+
+  useEffect(() => {
+    if (organizationId) loadSummary();
+  }, [organizationId]);
+
+  useEffect(() => {
+    if (supplierList.error) toast.error(supplierList.error.message || 'Failed to load suppliers');
+  }, [supplierList.error]);
+
+  // After adding, editing or deleting a supplier, and the Refresh button
+  const loadSuppliers = () => Promise.all([supplierList.reload(), loadSummary()]);
 
   const handleDeleteSupplier = async () => {
     console.log('handleDeleteSupplier called', { selectedSupplier, userId, branchId });
@@ -397,7 +396,7 @@ export const Suppliers = () => {
             </div>
             <div>
               <p className="text-sm text-blue-600 dark:text-blue-400">Total Suppliers</p>
-              <p className="text-2xl font-bold text-blue-900 dark:text-blue-100">{suppliers.length}</p>
+              <p className="text-2xl font-bold text-blue-900 dark:text-blue-100">{summary ? summary.total : '-'}</p>
             </div>
           </div>
         </Card>
@@ -409,7 +408,7 @@ export const Suppliers = () => {
             <div>
               <p className="text-sm text-green-600 dark:text-green-400">Active Suppliers</p>
               <p className="text-2xl font-bold text-green-900 dark:text-green-100">
-                {suppliers.filter(s => s.is_active !== 0).length}
+                {summary ? summary.active : '-'}
               </p>
             </div>
           </div>
@@ -422,7 +421,7 @@ export const Suppliers = () => {
             <div>
               <p className="text-sm text-purple-600 dark:text-purple-400">With Contact Info</p>
               <p className="text-2xl font-bold text-purple-900 dark:text-purple-100">
-                {suppliers.filter(s => s.phone || s.email).length}
+                {summary ? summary.withContact : '-'}
               </p>
             </div>
           </div>
@@ -435,11 +434,7 @@ export const Suppliers = () => {
             <div>
               <p className="text-sm text-orange-600 dark:text-orange-400">Added This Month</p>
               <p className="text-2xl font-bold text-orange-900 dark:text-orange-100">
-                {suppliers.filter(s => {
-                  const monthAgo = new Date();
-                  monthAgo.setDate(monthAgo.getDate() - 30);
-                  return new Date(s.created_at) > monthAgo;
-                }).length}
+                {summary ? summary.addedThisMonth : '-'}
               </p>
             </div>
           </div>
@@ -491,11 +486,14 @@ export const Suppliers = () => {
             </p>
           </div>
         ) : (
-          <Table
-            columns={columns}
-            data={suppliers}
-            emptyMessage="No suppliers found"
-          />
+          <>
+            <Table
+              columns={columns}
+              data={suppliers}
+              emptyMessage="No suppliers found"
+            />
+            <Pager {...supplierList.pagerProps} />
+          </>
         )}
       </Card>
 

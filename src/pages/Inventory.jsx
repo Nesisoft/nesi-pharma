@@ -10,7 +10,18 @@ import { ADJUSTMENT_REASON_LABELS, REASON_DIRECTION } from '@/services/stockAdju
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { ValidationRules } from '@/utils/validation';
 import { getFEFORecommendations } from '@/services/reports';
-import { STOCK_STATUS, STOCK_STATUS_LABELS, stockStatus, needsReorder } from '@/services/lowStockAlerts';
+import { STOCK_STATUS, STOCK_STATUS_LABELS, stockStatus } from '@/services/lowStockAlerts';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
+
+// "Expiring soon" on this page: batches with stock expiring within 90 days
+const EXPIRING_WITHIN_DAYS = 90;
+// The page's filter -> GET /inventory's status (low includes out of stock)
+const INVENTORY_FILTERS = {
+  all: {},
+  'low-stock': { status: 'low' },
+  expiring: { status: 'expiring', expiring_within_days: EXPIRING_WITHIN_DAYS },
+};
 import toast from 'react-hot-toast';
 
 export const Inventory = () => {
@@ -18,12 +29,19 @@ export const Inventory = () => {
   // The server sends batch cost prices only to users who may see stock at cost
   const canSeeCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
   const { hasFefoRecommendations } = useFeatures();
-  const [inventory, setInventory] = useState([]);
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
-  const [searchTerm, setSearchTerm] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [filter, setFilter] = useState('all'); // all, low-stock, expiring
+  // One page of the branch's stock batches from the server; the search
+  // (product, generic name, barcode, batch) and the filters run there
+  const inventoryList = useServerList('/inventory', {
+    params: INVENTORY_FILTERS[filter] || {},
+    enabled: Boolean(branchId && organizationId),
+  });
+  const { rows: filteredInventory, searchTerm, setSearchTerm } = inventoryList;
+  // The alerts and the filter's counts, over the whole branch
+  const [counts, setCounts] = useState({ lowStock: 0, expiring: 0 });
   const [barcodeInput, setBarcodeInput] = useState('');
 
   // Inventory form validation
@@ -98,7 +116,7 @@ export const Inventory = () => {
 
   useEffect(() => {
     if (branchId && organizationId) {
-      loadInventory();
+      loadCounts();
       loadProducts();
       loadSuppliers();
       if (hasFefoRecommendations) {
@@ -117,22 +135,30 @@ export const Inventory = () => {
     }
   };
 
-  const loadInventory = async () => {
+  // Products at or below their reorder level (or out of stock), and
+  // batches expiring soon, counted on the server
+  const loadCounts = async () => {
     if (!branchId) return;
-
     try {
-      const response = await api.get('/inventory', { limit: 1000 });
-      if (response.success) {
-        setInventory(response.data || []);
-      } else {
-        setInventory([]);
-      }
+      const [stock, expiring] = await Promise.all([
+        api.get('/alerts/stock/summary'),
+        api.get('/inventory', { status: 'expiring', expiring_within_days: EXPIRING_WITHIN_DAYS, limit: 1 }),
+      ]);
+      setCounts({
+        lowStock: Number(stock.data?.total?.count) || 0,
+        expiring: Number(expiring.total) || 0,
+      });
     } catch (error) {
-      console.error('Error loading inventory:', error);
-      toast.error('Failed to load inventory');
-      setInventory([]);
+      console.error('Error loading the stock alerts:', error);
     }
   };
+
+  useEffect(() => {
+    if (inventoryList.error) toast.error(inventoryList.error.message || 'Failed to load inventory');
+  }, [inventoryList.error]);
+
+  // After adding or adjusting stock
+  const loadInventory = () => Promise.all([inventoryList.reload(), loadCounts()]);
 
   const loadProducts = async () => {
     if (!organizationId) return;
@@ -219,33 +245,6 @@ export const Inventory = () => {
     }
   };
 
-
-  const getFilteredInventory = () => {
-    let filtered = inventory;
-
-    // Apply search
-    if (searchTerm) {
-      filtered = filtered.filter(item =>
-        item.product_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        item.batch_number.toLowerCase().includes(searchTerm.toLowerCase())
-      );
-    }
-
-    // Apply filter
-    if (filter === 'low-stock') {
-      // Batches of products whose sellable stock (all batches) needs reordering
-      filtered = filtered.filter(item => needsReorder(item.product_stock_status));
-    } else if (filter === 'expiring') {
-      const ninetyDaysFromNow = new Date();
-      ninetyDaysFromNow.setDate(ninetyDaysFromNow.getDate() + 90);
-      filtered = filtered.filter(item => {
-        const expiryDate = new Date(item.expiry_date);
-        return expiryDate <= ninetyDaysFromNow && expiryDate > new Date();
-      });
-    }
-
-    return filtered;
-  };
 
   const getDaysUntilExpiry = (expiryDate) => {
     const today = new Date();
@@ -398,15 +397,9 @@ export const Inventory = () => {
     },
   ];
 
-  const filteredInventory = getFilteredInventory();
   // Products (not batches) at or below their reorder level, or out of stock
-  const lowStockCount = new Set(
-    inventory.filter(i => needsReorder(i.product_stock_status)).map(i => i.product_id)
-  ).size;
-  const expiringCount = inventory.filter(i => {
-    const daysLeft = getDaysUntilExpiry(i.expiry_date);
-    return daysLeft <= 90 && daysLeft > 0;
-  }).length;
+  const lowStockCount = counts.lowStock;
+  const expiringCount = counts.expiring;
 
   return (
     <div>
@@ -654,6 +647,7 @@ export const Inventory = () => {
         </div>
 
         <Table columns={columns} data={filteredInventory} />
+        <Pager {...inventoryList.pagerProps} />
       </Card>
 
       {/* Add Stock Modal */}

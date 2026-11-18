@@ -17,11 +17,12 @@ import {
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
 import {
   createGoodsReceiptDraft,
   postGoodsReceipt,
   quickReceive,
-  getGoodsReceipts,
   getGoodsReceipt,
   cancelGoodsReceiptDraft,
   GRN_STATUS,
@@ -38,13 +39,17 @@ import toast from 'react-hot-toast';
 
 export const GoodsReceiving = () => {
   const { userId, branchId, organizationId, user } = useAuth();
-  const [goodsReceipts, setGoodsReceipts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
   const [pendingPOs, setPendingPOs] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  // One page of the branch's goods receipts from the server, newest first;
+  // the search (GRN, invoice and PO numbers, supplier) and status filter run there
+  const grnList = useServerList('/goods-receipts', {
+    params: { status: statusFilter === 'all' ? undefined : statusFilter },
+    enabled: Boolean(organizationId && branchId),
+  });
+  const { rows: filteredReceipts, loading, searchTerm, setSearchTerm } = grnList;
   const [statistics, setStatistics] = useState(null);
 
   // Create Modal state
@@ -90,10 +95,8 @@ export const GoodsReceiving = () => {
   }, [organizationId, branchId]);
 
   const loadData = async () => {
-    setLoading(true);
     try {
       await Promise.all([
-        loadGoodsReceipts(),
         loadSuppliers(),
         loadProducts(),
         loadPendingPOs(),
@@ -102,20 +105,16 @@ export const GoodsReceiving = () => {
     } catch (error) {
       console.error('Error loading data:', error);
       toast.error('Failed to load data');
-    } finally {
-      setLoading(false);
     }
   };
 
-  const loadGoodsReceipts = async () => {
-    try {
-      const receipts = await getGoodsReceipts(organizationId, { branchId });
-      setGoodsReceipts(receipts);
-    } catch (error) {
-      console.error('Error loading goods receipts:', error);
-      throw error;
-    }
-  };
+  useEffect(() => {
+    if (grnList.error) toast.error(grnList.error.message || 'Failed to load goods receipts');
+  }, [grnList.error]);
+
+  // After receiving, posting or cancelling a GRN: the list, the POs still
+  // to receive and the statistics change
+  const reloadAfterChange = () => Promise.all([grnList.reload(), loadPendingPOs(), loadStatistics()]);
 
   const loadSuppliers = async () => {
     try {
@@ -221,26 +220,6 @@ export const GoodsReceiving = () => {
     maxDelay: 50,
     enabled: showModal,
   });
-
-  // Filter goods receipts
-  const getFilteredReceipts = () => {
-    let filtered = goodsReceipts;
-
-    if (searchTerm) {
-      const search = searchTerm.toLowerCase();
-      filtered = filtered.filter(grn =>
-        grn.grn_number?.toLowerCase().includes(search) ||
-        grn.supplier_name?.toLowerCase().includes(search) ||
-        grn.invoice_number?.toLowerCase().includes(search)
-      );
-    }
-
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(grn => grn.status === statusFilter);
-    }
-
-    return filtered;
-  };
 
   // Open create modal
   const openCreateModal = (mode = 'direct') => {
@@ -429,7 +408,7 @@ export const GoodsReceiving = () => {
       }
 
       setShowModal(false);
-      loadData();
+      reloadAfterChange();
     } catch (error) {
       console.error('Error creating goods receipt:', error);
       toast.error(error.message || 'Failed to create goods receipt');
@@ -457,7 +436,7 @@ export const GoodsReceiving = () => {
     try {
       await postGoodsReceipt(grnId, userId, branchId);
       toast.success('Goods receipt posted - Inventory updated successfully');
-      loadData();
+      reloadAfterChange();
       if (viewingGRN?.id === grnId) {
         viewGRN(grnId);
       }
@@ -483,7 +462,7 @@ export const GoodsReceiving = () => {
       toast.success('Goods receipt cancelled');
       setShowCancelModal(false);
       setCancellingGRN(null);
-      loadData();
+      reloadAfterChange();
       if (viewingGRN?.id === cancellingGRN.id) {
         setShowViewModal(false);
       }
@@ -579,8 +558,6 @@ export const GoodsReceiving = () => {
       ),
     },
   ];
-
-  const filteredReceipts = getFilteredReceipts();
 
   return (
     <div>
@@ -690,6 +667,7 @@ export const GoodsReceiving = () => {
         </div>
 
         <Table columns={columns} data={filteredReceipts} loading={loading} />
+        <Pager {...grnList.pagerProps} />
       </Card>
 
       {/* Create GRN Modal */}

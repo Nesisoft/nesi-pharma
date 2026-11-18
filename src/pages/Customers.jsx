@@ -16,8 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
+import api from '@/api/client';
 import {
-  getCustomers,
   createCustomer,
   updateCustomer,
   deleteCustomer,
@@ -31,9 +33,14 @@ import toast from 'react-hot-toast';
 
 export const Customers = () => {
   const { userId, organizationId, branchId } = useAuth();
-  const [customers, setCustomers] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
+  // One page of active customers from the server, by name; the search
+  // (name, phone, email) runs there too
+  const customerList = useServerList('/customers', {
+    params: { status: 'active', sort: 'name' },
+    enabled: Boolean(organizationId),
+  });
+  const { rows: customers, loading, searchTerm, setSearchTerm } = customerList;
+  const [summary, setSummary] = useState(null);
 
   // Modal states
   const [showAddModal, setShowAddModal] = useState(false);
@@ -115,32 +122,27 @@ export const Customers = () => {
     }
   );
 
-  useEffect(() => {
-    if (organizationId) {
-      loadCustomers();
-    }
-  }, [organizationId]);
-
-  const loadCustomers = async () => {
+  // The cards count every active customer on the server
+  const loadSummary = async () => {
     try {
-      setLoading(true);
-      const data = await getCustomers(organizationId, { searchTerm });
-      // Filter to show only active customers
-      setCustomers(data.filter(c => c.is_active !== 0));
+      const response = await api.get('/customers/summary');
+      setSummary(response.data || null);
     } catch (error) {
-      console.error('Error loading customers:', error);
-      toast.error('Failed to load customers');
-    } finally {
-      setLoading(false);
+      console.error('Error loading the customer totals:', error);
+      setSummary(null);
     }
   };
 
   useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      loadCustomers();
-    }, 300);
-    return () => clearTimeout(timeoutId);
-  }, [searchTerm]);
+    if (organizationId) loadSummary();
+  }, [organizationId]);
+
+  useEffect(() => {
+    if (customerList.error) toast.error(customerList.error.message || 'Failed to load customers');
+  }, [customerList.error]);
+
+  // After adding, editing or deleting a customer
+  const loadCustomers = () => Promise.all([customerList.reload(), loadSummary()]);
 
 
   const handleDeleteCustomer = async () => {
@@ -330,8 +332,8 @@ export const Customers = () => {
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+      {/* Stats Cards: every active customer, counted on the server */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
         <Card className="bg-blue-50 border-blue-200">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-blue-100 rounded-lg">
@@ -339,24 +341,7 @@ export const Customers = () => {
             </div>
             <div>
               <p className="text-sm text-blue-600">Total Customers</p>
-              <p className="text-2xl font-bold text-blue-900">{customers.length}</p>
-            </div>
-          </div>
-        </Card>
-        <Card className="bg-green-50 border-green-200">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-green-100 rounded-lg">
-              <ShoppingBag className="w-6 h-6 text-green-600" />
-            </div>
-            <div>
-              <p className="text-sm text-green-600">Active This Month</p>
-              <p className="text-2xl font-bold text-green-900">
-                {customers.filter(c => {
-                  const monthAgo = new Date();
-                  monthAgo.setDate(monthAgo.getDate() - 30);
-                  return new Date(c.updated_at) > monthAgo;
-                }).length}
-              </p>
+              <p className="text-2xl font-bold text-blue-900">{summary ? summary.total : '-'}</p>
             </div>
           </div>
         </Card>
@@ -368,9 +353,7 @@ export const Customers = () => {
             <div>
               <p className="text-sm text-purple-600">Avg. Loyalty Points</p>
               <p className="text-2xl font-bold text-purple-900">
-                {customers.length > 0
-                  ? Math.round(customers.reduce((sum, c) => sum + (c.loyalty_points || 0), 0) / customers.length)
-                  : 0}
+                {summary ? summary.averageLoyaltyPoints : '-'}
               </p>
             </div>
           </div>
@@ -383,11 +366,7 @@ export const Customers = () => {
             <div>
               <p className="text-sm text-orange-600">New This Week</p>
               <p className="text-2xl font-bold text-orange-900">
-                {customers.filter(c => {
-                  const weekAgo = new Date();
-                  weekAgo.setDate(weekAgo.getDate() - 7);
-                  return new Date(c.created_at) > weekAgo;
-                }).length}
+                {summary ? summary.newThisWeek : '-'}
               </p>
             </div>
           </div>
@@ -424,11 +403,14 @@ export const Customers = () => {
             </p>
           </div>
         ) : (
-          <Table
-            columns={columns}
-            data={customers}
-            emptyMessage="No customers found"
-          />
+          <>
+            <Table
+              columns={columns}
+              data={customers}
+              emptyMessage="No customers found"
+            />
+            <Pager {...customerList.pagerProps} />
+          </>
         )}
       </Card>
 

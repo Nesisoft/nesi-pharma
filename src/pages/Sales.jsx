@@ -18,8 +18,10 @@ const SEARCH_DELAY_MS = 300;
 // The server's periods (backend/src/services/reportPeriods.js); 'all' has no totals
 const PERIOD_FILTERS = [
     { value: 'today', label: 'Today' },
+    { value: 'yesterday', label: 'Yesterday' },
     { value: 'week', label: 'Last 7 Days' },
     { value: 'month', label: 'Last 30 Days' },
+    { value: 'quarter', label: 'Last 90 Days' },
     { value: 'all', label: 'All Time' },
 ];
 const STATUS_FILTERS = [
@@ -557,7 +559,7 @@ export const Sales = () => {
                 </>
             ) : period === 'all' ? (
                 <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-                    Totals are shown for Today, Last 7 Days and Last 30 Days. Reports has totals for longer periods.
+                    Totals are shown for periods of up to 90 days. Reports has totals for longer periods.
                 </p>
             ) : null}
 

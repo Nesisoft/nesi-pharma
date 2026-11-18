@@ -122,7 +122,7 @@ describe('Sales History', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'All Time' }));
 
-    expect(await screen.findByText(/Totals are shown for Today, Last 7 Days and Last 30 Days/)).toBeInTheDocument();
+    expect(await screen.findByText(/Totals are shown for periods of up to 90 days/)).toBeInTheDocument();
     expect(screen.queryByText('Net Sales')).not.toBeInTheDocument();
     expect(summaryCalls().length).toBe(before);
     await waitFor(() => expect(listCalls().at(-1)).toMatchObject({ period: 'all', page: 1 }));

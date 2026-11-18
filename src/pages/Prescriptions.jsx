@@ -17,8 +17,9 @@ import {
 } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
 import {
-  getPrescriptions,
   getPrescription,
   createPrescription,
   dispensePrescription,
@@ -31,11 +32,12 @@ import toast from 'react-hot-toast';
 
 export const Prescriptions = () => {
   const { organizationId, branchId } = useAuth();
-  const [prescriptions, setPrescriptions] = useState([]);
   const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  // One page of the branch's prescriptions from the server, newest first;
+  // the search (number, prescriber, patient) runs there. Prescriptions have
+  // no status yet, so there is no status filter.
+  const prescriptionList = useServerList('/prescriptions', { enabled: Boolean(organizationId) });
+  const { rows: prescriptions, loading, searchTerm, setSearchTerm } = prescriptionList;
 
   // Modal states
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -77,35 +79,17 @@ export const Prescriptions = () => {
 
   useEffect(() => {
     if (organizationId) {
-      loadPrescriptions();
       loadProducts();
       loadStats();
     }
   }, [organizationId, branchId]);
 
   useEffect(() => {
-    if (!organizationId) return;
-    const timeoutId = setTimeout(() => {
-      loadPrescriptions();
-    }, 300);
-    return () => clearTimeout(timeoutId);
-  }, [searchTerm, statusFilter]);
+    if (prescriptionList.error) toast.error(prescriptionList.error.message || 'Failed to load prescriptions');
+  }, [prescriptionList.error]);
 
-  const loadPrescriptions = async () => {
-    try {
-      setLoading(true);
-      const data = await getPrescriptions(organizationId, branchId, {
-        searchTerm,
-        status: statusFilter,
-      });
-      setPrescriptions(data);
-    } catch (error) {
-      console.error('Error loading prescriptions:', error);
-      toast.error('Failed to load prescriptions');
-    } finally {
-      setLoading(false);
-    }
-  };
+  // After creating, dispensing or cancelling a prescription
+  const loadPrescriptions = () => Promise.all([prescriptionList.reload(), loadStats()]);
 
   const loadProducts = async () => {
     try {
@@ -540,17 +524,6 @@ export const Prescriptions = () => {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
-          <Select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            options={[
-              { value: 'all', label: 'All Status' },
-              { value: 'pending', label: 'Pending' },
-              { value: 'partial', label: 'Partial' },
-              { value: 'dispensed', label: 'Dispensed' },
-              { value: 'cancelled', label: 'Cancelled' },
-            ]}
-          />
         </div>
       </Card>
 
@@ -567,7 +540,10 @@ export const Prescriptions = () => {
             <p className="text-slate-600 dark:text-slate-300">No prescriptions found</p>
           </div>
         ) : (
-          <Table columns={columns} data={prescriptions} />
+          <>
+            <Table columns={columns} data={prescriptions} />
+            <Pager {...prescriptionList.pagerProps} />
+          </>
         )}
       </Card>
 
