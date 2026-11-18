@@ -2,6 +2,7 @@ import api from "../api/client";
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import { createLogger } from "../utils/logger";
+import { getRuntimeSettings } from "./runtimeSettings";
 
 const log = createLogger("receipt");
 
@@ -10,14 +11,14 @@ const log = createLogger("receipt");
  * Handles receipt generation and printing via backend API
  */
 
-// Get organization settings for receipt via API
+// What a receipt prints (the pharmacy's details, TIN, header and footer),
+// from the runtime settings every role can read: a cashier's receipt shows
+// the pharmacy's real name and address. The defaults are used only when the
+// settings can't be loaded.
 export const getReceiptSettings = async () => {
 	try {
-		const response = await api.get("/settings/receipt");
-		if (!response.success) {
-			return getDefaultReceiptSettings();
-		}
-		return response.data || getDefaultReceiptSettings();
+		const { receipt } = await getRuntimeSettings();
+		return receipt ? { ...getDefaultReceiptSettings(), ...receipt } : getDefaultReceiptSettings();
 	} catch (error) {
 		log.error("Error loading receipt settings:", error);
 		return getDefaultReceiptSettings();
@@ -31,6 +32,7 @@ const getDefaultReceiptSettings = () => ({
 	phone: "",
 	email: "",
 	taxNumber: "",
+	branchName: "",
 	currency: "GHS",
 	taxRate: 0,
 	receiptHeader: "",
@@ -213,6 +215,7 @@ export const buildReceiptHtml = (receiptData, { paperWidth = 80 } = {}) => {
 <body>
 	<div class="header">
 		<div class="pharmacy-name">${escapeHtml(settings.pharmacyName)}</div>
+		${settings.branchName ? `<div>${escapeHtml(settings.branchName)}</div>` : ""}
 		${settings.address ? `<div>${escapeHtml(settings.address)}</div>` : ""}
 		${settings.phone ? `<div>Tel: ${escapeHtml(settings.phone)}</div>` : ""}
 		${settings.email ? `<div>${escapeHtml(settings.email)}</div>` : ""}
@@ -351,9 +354,11 @@ export const generateTextReceipt = (receiptData) => {
 
 	// Header
 	lines.push(center(settings.pharmacyName.toUpperCase()));
+	if (settings.branchName) lines.push(center(settings.branchName));
 	if (settings.address) lines.push(center(settings.address));
 	if (settings.phone) lines.push(center(`Tel: ${settings.phone}`));
 	if (settings.email) lines.push(center(settings.email));
+	if (settings.taxNumber) lines.push(center(`Tax ID: ${settings.taxNumber}`));
 	lines.push(divider);
 
 	// Receipt info

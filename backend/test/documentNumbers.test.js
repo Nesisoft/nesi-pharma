@@ -34,15 +34,12 @@ describe('Document numbers', () => {
       return id;
     };
     pharmacy.branchId = await pharmacy.addBranch('Main');
-    for (const [name, role] of [
-      ['admin', 'admin'],
-      ['cashier', 'cashier'],
-      ['cashier2', 'cashier'],
-    ]) {
+    // A user of the pharmacy (sales and tills always go to the user's own branch)
+    pharmacy.addUser = async (name, role, branchId = pharmacy.branchId) => {
       const user = {
         id: crypto.randomUUID(),
         organization_id: organizationId,
-        branch_id: pharmacy.branchId,
+        branch_id: branchId,
         username: `${name}-${organizationId.slice(0, 8)}`,
         password_hash: 'not used',
         full_name: `Numbers ${name}`,
@@ -53,6 +50,14 @@ describe('Document numbers', () => {
       await t.db('users').insert(user);
       pharmacy.users[name] = user;
       pharmacy.tokens[name] = await t.tokenFor(user);
+      return user;
+    };
+    for (const [name, role] of [
+      ['admin', 'admin'],
+      ['cashier', 'cashier'],
+      ['cashier2', 'cashier'],
+    ]) {
+      await pharmacy.addUser(name, role);
     }
     pharmacy.owner = { organizationId, branchId: pharmacy.branchId, userId: pharmacy.users.admin.id };
     pharmacy.request = (method, path, { as = 'admin', ...options } = {}) =>
@@ -86,11 +91,12 @@ describe('Document numbers', () => {
       return { product_id: productId, batch_number: batchNumber };
     };
 
-    pharmacy.sell = async ({ branchId = pharmacy.branchId, quantity = 1, stock = 10, as = 'admin' } = {}) => {
-      const line = await pharmacy.stock(branchId, stock);
+    // A sale by `as`, from stock in the seller's own branch (where every sale goes)
+    pharmacy.sell = async ({ quantity = 1, stock = 10, as = 'admin' } = {}) => {
+      const line = await pharmacy.stock(pharmacy.users[as].branch_id, stock);
       return pharmacy.request('POST', '/sales', {
         as,
-        body: { branch_id: branchId, payment_method: 'Cash', items: [{ ...line, quantity }] },
+        body: { payment_method: 'Cash', items: [{ ...line, quantity }] },
       });
     };
 
@@ -356,18 +362,25 @@ describe('Document numbers', () => {
     it('number sales, returns and cash sessions per branch', async () => {
       const pharmacy = await newPharmacy();
       const other = await pharmacy.addBranch('Second');
+      // Sales and tills go to the seller's own branch: a user of each branch
+      await pharmacy.addUser('otherAdmin', 'admin', other);
 
       const sales = [];
-      for (const branchId of [pharmacy.branchId, pharmacy.branchId, other, pharmacy.branchId, other]) {
-        const { status, body } = await pharmacy.sell({ branchId });
+      for (const as of ['admin', 'admin', 'otherAdmin', 'admin', 'otherAdmin']) {
+        const { status, body } = await pharmacy.sell({ as });
         assert.equal(status, 201, JSON.stringify(body));
         sales.push(body.data);
       }
+      assert.deepEqual(
+        sales.map((sale) => sale.branch_id),
+        [pharmacy.branchId, pharmacy.branchId, other, pharmacy.branchId, other]
+      );
       assert.deepEqual(
         sales.map((sale) => sale.sale_number),
         [`SL-${YEAR}-0001`, `SL-${YEAR}-0002`, `SL-${YEAR}-0001`, `SL-${YEAR}-0003`, `SL-${YEAR}-0002`]
       );
 
+      // An admin may refund another branch's sale; it is numbered there
       for (const sale of [sales[0], sales[2]]) {
         const item = await t.db('sale_items').where('sale_id', sale.id).first();
         const { status, body } = await pharmacy.request('POST', '/returns', {
@@ -378,7 +391,7 @@ describe('Document numbers', () => {
       }
 
       const tills = [
-        await pharmacy.request('POST', '/cash-sessions/open', { body: { opening_balance: 0, branch_id: other } }),
+        await pharmacy.request('POST', '/cash-sessions/open', { as: 'otherAdmin', body: { opening_balance: 0 } }),
         await pharmacy.request('POST', '/cash-sessions/open', { as: 'cashier', body: { opening_balance: 0 } }),
       ];
       assert.deepEqual(tills.map((till) => till.status), [201, 201]);

@@ -4,7 +4,9 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { findTillSession, normalizeRefundMethod } from '../services/cashSessions.js';
+import { findTillSession, normalizeRefundMethod, saleCashForRefund, refundCashPaidOut } from '../services/cashSessions.js';
+import { assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
+import { cashSessionRequired } from '../services/runtimeSettings.js';
 
 const router = express.Router();
 
@@ -106,6 +108,10 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         throw new ApiError(404, 'NOT_FOUND', 'Sale not found');
       }
 
+      // A refund is booked, restocked and paid in the sale's branch: only an
+      // admin may refund another branch's sale (services/branchWrites.js)
+      await assertBranchWritable(trx, req, sale.branch_id, SALE_OF_ANOTHER_BRANCH);
+
       if (sale.status === 'refunded') {
         throw new ApiError(400, 'INVALID_STATUS', 'Sale has already been fully refunded');
       }
@@ -142,12 +148,22 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         totalRefund = roundMoney(parseFloat(sale.total_amount) - previousRefunds);
       }
 
-      const returnNumber = await nextDocumentNumber(trx, 'return', sale.branch_id);
-
       // The till the refund is paid from: the user's own open cash session,
       // or the branch's latest open one (a pharmacist refunding at a
       // cashier's till pays out of the cashier's drawer)
       const cashSessionId = await findTillSession(trx, sale.branch_id, req.user.id);
+
+      // "Require cash session" (with Cash Reconciliation in the plan): a
+      // refund that pays out cash needs an open till in the branch. Store
+      // credit, and original_method on a sale paid without cash, don't.
+      if (!cashSessionId && (await cashSessionRequired(trx, req.organizationId))) {
+        const cashOut = refundCashPaidOut(await saleCashForRefund(trx, sale.id), { amount: totalRefund, method: refundMethod });
+        if (cashOut > 0) {
+          throw new ApiError(409, 'CASH_SESSION_REQUIRED', `No till is open in this branch. This refund pays out ${cashOut.toFixed(2)} in cash: open a till first, or give store credit.`);
+        }
+      }
+
+      const returnNumber = await nextDocumentNumber(trx, 'return', sale.branch_id);
 
       const returnRecord = {
         id: generateId(),

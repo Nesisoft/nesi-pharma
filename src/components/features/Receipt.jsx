@@ -22,6 +22,9 @@ export const Receipt = ({ receiptData, showPrintStyles = false }) => {
       {/* Header */}
       <div className="text-center border-b border-dashed border-slate-400 pb-3 mb-3">
         <h2 className="text-lg font-bold uppercase">{settings.pharmacyName}</h2>
+        {settings.branchName && (
+          <p className="text-slate-600 text-xs">{settings.branchName}</p>
+        )}
         {settings.address && (
           <p className="text-slate-600 text-xs">{settings.address}</p>
         )}
