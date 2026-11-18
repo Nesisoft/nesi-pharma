@@ -18,6 +18,9 @@ import { FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig
 import BackupSettings from '@/components/backup/BackupSettings';
 import PlanComparison from '@/components/license/PlanComparison';
 import { usePlanComparison } from '@/hooks/usePlanComparison';
+import { useUpgradeHint } from '@/hooks/useUpgradeHint';
+import { currentFreePlan, planForFeature } from '@/services/plans';
+import { planTitle } from '@/services/upgradeHints';
 import {
   getCurrentLicense,
   activateLicense,
@@ -79,6 +82,10 @@ export const Settings = () => {
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
   const location = useLocation();
   const [activeTab, setActiveTab] = useState(() => new URLSearchParams(location.search).get('tab') || 'pharmacy');
+  // Requiring a cash session needs Cash Reconciliation: which plan has it (System tab)
+  const cashUpHint = useUpgradeHint(FEATURES.MODULES.CASH_RECONCILIATION, {
+    active: !hasCashReconciliation && activeTab === 'system',
+  });
   // ...also when already on Settings (the link only changes the query)
   useEffect(() => {
     const tab = new URLSearchParams(location.search).get('tab');
@@ -463,7 +470,7 @@ export const Settings = () => {
   const handleDeactivateLicense = async () => {
     try {
       await deactivateLicense();
-      toast.success('License deactivated. Reverted to Basic tier. Refreshing app...');
+      toast.success(`License deactivated. This PC now uses the free ${planTitle(currentFreePlan().name)}. Refreshing app...`);
       setShowDeactivateConfirm(false);
 
       // Reload the page after a short delay to allow toast to be seen and features to update
@@ -536,7 +543,7 @@ export const Settings = () => {
     { id: 'features', label: 'Features', icon: Palette },
     { id: 'license', label: 'License', icon: Key },
     ...(canManageBackups ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
-    // Only show notifications tab if hasNotifications is true (Standard+ tier)
+    // Only show the notifications tab if the plan's Notifications feature is on
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
     // Only show printer tab in desktop app
     ...(isDesktopApp ? [{ id: 'printer', label: 'Receipt Printer', icon: Printer }] : []),
@@ -696,7 +703,7 @@ export const Settings = () => {
                   />
                 </div>
 
-                {/* Cash Session Requirement Toggle - Only for Standard+ tier with Cash Reconciliation */}
+                {/* Cash Session Requirement Toggle - only with the Cash Reconciliation feature */}
                 {hasCashReconciliation ? (
                   <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
                     <div className="flex items-center justify-between">
@@ -725,10 +732,12 @@ export const Settings = () => {
                       <div>
                         <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
                           Require Cash Session for POS
-                          <Badge variant="secondary" size="sm" className="ml-2">Standard+</Badge>
+                          {cashUpHint.planName && (
+                            <Badge variant="secondary" size="sm" className="ml-2">{planTitle(cashUpHint.planName)}</Badge>
+                          )}
                         </label>
                         <p className="text-sm text-slate-500 mt-1">
-                          This feature requires Cash Reconciliation, available in Standard tier and above
+                          Needs Cash Reconciliation.{!cashUpHint.pending && ` ${cashUpHint.message}`}
                         </p>
                       </div>
                       <Lock className="w-5 h-5 text-slate-400" />
@@ -783,6 +792,11 @@ export const Settings = () => {
                 {featureList.map((feature) => {
                   const on = Boolean(features[feature.key]);
                   const inPlan = planIncludes(feature.key);
+                  // Which plan on offer includes it (from the plans list); none
+                  // named while this licence's own features aren't known
+                  const otherPlan = licenseInfo && !inPlan && licenseInfo.featuresKnown !== false
+                    ? planForFeature(feature.key, planComparison, { currentPlanCode: licenseInfo.planCode })
+                    : null;
                   return (
                     <div
                       key={feature.key}
@@ -792,7 +806,9 @@ export const Settings = () => {
                         <div className="flex items-center space-x-2">
                           <h4 className="font-medium text-slate-900 dark:text-white">{feature.label}</h4>
                           {licenseInfo && !inPlan && (
-                            <Badge variant="warning" size="sm">Not in your plan</Badge>
+                            <Badge variant="warning" size="sm">
+                              {otherPlan ? `In the ${planTitle(otherPlan.name)}` : 'Not in your plan'}
+                            </Badge>
                           )}
                         </div>
                         <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{feature.description}</p>
@@ -1571,7 +1587,7 @@ export const Settings = () => {
                 Are you sure you want to deactivate your license?
               </p>
               <p className="text-sm text-slate-500 mt-1">
-                Your account will revert to the Basic (free) tier and you'll lose access to premium features.
+                This PC will go back to the free {planTitle(currentFreePlan().name)}, and the features that plan doesn&apos;t include will be switched off.
               </p>
             </div>
           </div>

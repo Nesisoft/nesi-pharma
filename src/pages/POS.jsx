@@ -7,6 +7,7 @@ import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { useFeature } from '@/hooks/useFeature';
+import { useUpgradeHint } from '@/hooks/useUpgradeHint';
 import { FEATURES } from '@/config/features';
 import { generateReceiptData, printReceipt, downloadReceiptPDF } from '@/services/receipt';
 import { holdCart, getHeldCartsCount, cleanupExpiredCarts } from '@/services/heldCarts';
@@ -28,6 +29,7 @@ export const POS = () => {
     const canApplyDiscount = hasPermission('pos.apply_discount');
     const navigate = useNavigate();
     const { isEnabled: barcodeScanningEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.BARCODE_SCANNING);
+    const barcodeHint = useUpgradeHint(FEATURES.MODULES.BARCODE_SCANNING, { active: !featureLoading && !barcodeScanningEnabled });
     const { isEnabled: cartHoldingEnabled } = useFeature(FEATURES.MODULES.CART_HOLDING);
     const [searchTerm, setSearchTerm] = useState('');
     const [products, setProducts] = useState([]);
@@ -174,12 +176,10 @@ export const POS = () => {
         }
     };
 
-    // Handle upgrade message for restricted features
-    const handleUpgradePrompt = (featureName) => {
-        toast.error(
-            `${featureName} is available in Standard, Professional, and Enterprise plans. Please upgrade to access this feature.`,
-            { duration: 5000 }
-        );
+    // Barcode scanning is locked: which plan includes it, or that it is
+    // switched off (from the plans list, never a typed-in plan name)
+    const handleUpgradePrompt = () => {
+        toast.error(barcodeHint.text, { duration: 5000 });
     };
 
     useEffect(() => {
@@ -672,15 +672,18 @@ export const POS = () => {
                         icon={ScanLine}
                         onClick={() => {
                             if (!barcodeScanningEnabled) {
-                                handleUpgradePrompt('Barcode Scanning');
+                                handleUpgradePrompt();
                             } else {
                                 toggleScanner();
                             }
                         }}
-                        disabled={!barcodeScanningEnabled}
+                        // Locked: still clickable, so a click shows which plan has it
+                        // (the common Button doesn't show a title, and a touch screen has no hover)
+                        disabled={featureLoading}
+                        className={!barcodeScanningEnabled ? 'opacity-50' : ''}
                         title={
                             !barcodeScanningEnabled
-                                ? 'Barcode scanning requires Standard plan or higher'
+                                ? barcodeHint.text
                                 : scannerEnabled
                                     ? 'Disable scanner'
                                     : 'Enable scanner'
@@ -693,15 +696,16 @@ export const POS = () => {
                         icon={Scan}
                         onClick={() => {
                             if (!barcodeScanningEnabled) {
-                                handleUpgradePrompt('Barcode Scanning');
+                                handleUpgradePrompt();
                             } else {
                                 setShowManualBarcodeModal(true);
                             }
                         }}
-                        disabled={!barcodeScanningEnabled}
+                        disabled={featureLoading}
+                        className={!barcodeScanningEnabled ? 'opacity-50' : ''}
                         title={
                             !barcodeScanningEnabled
-                                ? 'Barcode scanning requires Standard plan or higher'
+                                ? barcodeHint.text
                                 : 'Enter barcode manually'
                         }
                     >

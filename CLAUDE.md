@@ -137,8 +137,16 @@ changes to backups/restore (they rely on Windows file locking).
 - Plans are data in the admin platform (Tier Configs). Settings > License shows them from
   `GET /api/public/license/plans` (`src/services/plans.js`), keeps the last answer in
   localStorage (`pms_plan_comparison`) for offline use, and falls back to the built-in
-  rows in `src/config/builtinPlans.js` only if the PC never reached the server. The table
+  rows in `src/config/builtinPlans.js` only if the PC never reached the server. Those rows
+  are a recorded answer (`src/config/plansSnapshot.json`): before each release run
+  `npm run plans:check`, and `npm run plans:snapshot` if the live plans changed (never in
+  CI, never by hand). The table
   lists only features this app implements (`APP_FEATURE_KEYS` in `src/config/features.js`).
+  - Never type a plan name into a page ("Standard or higher"): a locked feature's message
+    comes from `useUpgradeHint` / `FeatureLockedHint` / `FeatureUpgradePage`
+    (`src/services/upgradeHints.js`). It names the cheapest plan that includes the feature,
+    says "switched off in Settings > Features" when the plan has it, and names no plan while
+    the pharmacy's plan is unknown. `noHardcodedPlanNames.test.js` fails on a typed-in name.
   What a pharmacy can actually use comes from its licence: activation stores the plan's
   features in `system_settings.feature_config`, which the UI and the backend read.
   - A licence has a legacy `tier` and its real plan `plan_code` (the admin's `tierCode`,

@@ -66,6 +66,19 @@ export const FEATURE_LABELS = {
 export const featureLabel = (key) =>
 	FEATURE_LABELS[key] || String(key).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toUpperCase());
 
+// The features a pharmacy can switch on and off itself, on Settings >
+// Features (in that order, with FEATURE_LABELS as their names). Messages
+// about a feature that is switched off only send users there for these:
+// the others simply follow the plan.
+export const SWITCHABLE_FEATURE_KEYS = Object.freeze([
+	FEATURE_MODULES.CUSTOMERS,
+	FEATURE_MODULES.PRESCRIPTIONS,
+	FEATURE_MODULES.SUPPLIERS,
+	FEATURE_MODULES.BARCODE_SCANNING,
+	FEATURE_MODULES.ADVANCED_REPORTS,
+	FEATURE_MODULES.AUDIT_LOG,
+]);
+
 // The built-in Basic plan of 1.2.0 and earlier, frozen. Only used as the
 // plan "applied before" the first time a PC applies the free plan
 // (applyFreePlanIfUnlicensed in src/services/license.js): features the

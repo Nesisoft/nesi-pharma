@@ -141,7 +141,7 @@ export const Header = ({ onMenuToggle, onProfileClick }) => {
       <div className="flex items-center space-x-4">
         <ThemeToggle size="md" />
 
-        {/* Notifications Dropdown - Only for Standard+ tier */}
+        {/* Notifications Dropdown - only with the Notifications feature */}
         {hasNotifications && (
         <div className="relative" ref={notificationMenuRef}>
           <button

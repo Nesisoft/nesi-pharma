@@ -228,3 +228,80 @@ export function getFreePlan() {
 export function currentFreePlan() {
 	return getFreePlan() || builtinPlan(FREE_PLAN_CODE);
 }
+
+const priceOrLast = (plan) => (typeof plan.price === "number" ? plan.price : Infinity);
+
+/**
+ * Which plan to name for a feature the pharmacy's plan doesn't include
+ * (pure): the cheapest other plan that includes it, preferring one that costs
+ * at least the current plan, so a paying pharmacy is pointed to an upgrade
+ * rather than to a cheaper plan that happens to have the feature. Equal
+ * prices go by the admin platform's order; plans without a price come last.
+ * Plans are data (Tier Configs), not nested tiers, so never say "or higher".
+ *
+ * comparison: { plans } as normalizePlans gives them (getPlanComparisonSync)
+ * currentPlanCode: the pharmacy's plan (getCurrentLicense().planCode)
+ * Returns the plan, or null if no other plan includes the feature.
+ */
+export function planForFeature(featureKey, comparison, { currentPlanCode } = {}) {
+	const plans = Array.isArray(comparison?.plans) ? comparison.plans : [];
+	const currentId = currentPlanCode ? String(currentPlanCode).toLowerCase() : null;
+	const candidates = plans
+		.filter((plan) => plan?.id !== currentId && plan?.features?.[featureKey] === true)
+		.sort((a, b) => priceOrLast(a) - priceOrLast(b) || (a.order ?? 0) - (b.order ?? 0));
+	if (!candidates.length) return null;
+	const current = plans.find((plan) => plan?.id === currentId);
+	if (typeof current?.price === "number") {
+		const upgrade = candidates.find((plan) => typeof plan.price === "number" && plan.price >= current.price);
+		if (upgrade) return upgrade;
+	}
+	return candidates[0];
+}
+
+/**
+ * Why a feature the pharmacy can't use is off (pure):
+ * - "switched_off": its plan includes it, but it is switched off in
+ *   Settings > Features (feature_config)
+ * - "not_in_plan": its plan doesn't include it
+ * - "unknown": the plan's features aren't known (still loading, the licence
+ *   can't be read, or a custom plan this PC has never seen)
+ * entitlement: { features, known } - what the plan includes
+ * (getCurrentLicense().features / featuresKnown), never feature_config
+ */
+export function featureLockReason(featureKey, entitlement) {
+	const features = entitlement?.features;
+	if (entitlement?.known !== true || !features || typeof features !== "object") return "unknown";
+	return features[featureKey] === true ? "switched_off" : "not_in_plan";
+}
+
+// How old this PC's copy of the plans may get before an upgrade message
+// asks the licence server again
+export const STALE_PLANS_MS = 7 * 24 * 60 * 60 * 1000;
+
+let staleRefresh = null;
+
+/**
+ * When an upgrade message is shown and this PC's copy of the plans is missing
+ * or older than 7 days (or dated in the future), ask the licence server for
+ * them again, in the background and at most once per session. The public
+ * plans list needs no sign-in, so any role can. Resolves to the new
+ * comparison, or null if nothing new was fetched.
+ */
+export function refreshStalePlans(now = Date.now()) {
+	if (staleRefresh) return staleRefresh;
+	const cached = readCache();
+	const fetchedAt = cached?.fetchedAt ? new Date(cached.fetchedAt).getTime() : NaN;
+	const age = now - fetchedAt;
+	if (cached?.response && Number.isFinite(age) && age >= 0 && age < STALE_PLANS_MS) {
+		return Promise.resolve(null);
+	}
+	staleRefresh = getPlanComparison()
+		.then((comparison) => (comparison.source === "server" ? comparison : null))
+		.catch(() => null);
+	return staleRefresh;
+}
+
+// Tests only: allow another background refresh
+export function resetStalePlansRefresh() {
+	staleRefresh = null;
+}

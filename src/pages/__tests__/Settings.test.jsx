@@ -70,8 +70,10 @@ import {
   LICENCE_CHECKED_EVENT,
 } from '@/services/license';
 import { Settings } from '../Settings';
-import { clearFeatureCache } from '@/config/features';
-import { normalizePlans } from '@/services/plans';
+import { clearFeatureCache, SWITCHABLE_FEATURE_KEYS, featureLabel } from '@/config/features';
+import { builtinComparison, normalizePlans } from '@/services/plans';
+import { builtinPlan } from '@/config/builtinPlans';
+import { clearPlanEntitlement } from '@/services/upgradeHints';
 
 // The local backend's system_settings, as { key: { value, type } }
 let settings;
@@ -245,6 +247,96 @@ describe('Settings', () => {
 
     await waitFor(() => expect(screen.getByTestId('plan-gold_tier')).toHaveTextContent('Current Plan'));
     expect(screen.getByTestId('plan-basic')).not.toHaveTextContent('Current Plan');
+  });
+
+  describe('plan names come from the plans list', () => {
+    beforeEach(() => {
+      clearPlanEntitlement();
+    });
+
+    it('says which plan includes each feature the licence\'s plan doesn\'t', async () => {
+      license.current = {
+        active: true,
+        tier: 'standard',
+        planCode: 'standard',
+        tierName: 'Standard',
+        features: builtinPlan('STANDARD').features,
+        featuresKnown: true,
+        limits: { users: 3, branches: 1, products: 5000 },
+      };
+      plans.comparison = builtinComparison();
+      useBackend({ feature_config: json(builtinPlan('STANDARD').features) });
+      renderTab('features');
+
+      await waitFor(() => expect(screen.getAllByText('In the Professional plan')).toHaveLength(2));
+      expect(screen.getByRole('checkbox', { name: 'Advanced Reporting' })).toBeDisabled();
+      expect(screen.queryByText('Not in your plan')).not.toBeInTheDocument();
+    });
+
+    it('names no plan for a licence whose own features are not known (a custom plan this PC has never seen)', async () => {
+      license.current = {
+        active: true,
+        tier: 'basic',
+        planCode: 'gold_tier',
+        tierName: 'Gold',
+        // Shown meanwhile: the built-in plan of its legacy tier
+        features: builtinPlan('BASIC').features,
+        featuresKnown: false,
+        limits: { users: 10, branches: 3, products: -1 },
+      };
+      plans.comparison = builtinComparison();
+      useBackend({ feature_config: json(builtinPlan('BASIC').features) });
+      renderTab('features');
+
+      await waitFor(() => expect(screen.getAllByText('Not in your plan').length).toBeGreaterThan(0));
+      expect(screen.queryByText(/^In the .* plan$/)).not.toBeInTheDocument();
+    });
+
+    it('has a switch on the Features tab for every feature a message sends users there to switch on', async () => {
+      useBackend({ feature_config: json({}) });
+      renderTab('features');
+
+      await screen.findByRole('checkbox', { name: 'Customer Management' });
+      expect(screen.getAllByRole('checkbox').map((box) => box.getAttribute('aria-label'))).toEqual(
+        SWITCHABLE_FEATURE_KEYS.map(featureLabel)
+      );
+    });
+
+    it('names the plan with Cash Reconciliation next to the locked cash session setting', async () => {
+      license.current = { ...license.current, features: builtinPlan('BASIC').features, featuresKnown: true };
+      useBackend({});
+      renderTab('system');
+
+      expect(
+        await screen.findByText('Needs Cash Reconciliation. Cash Reconciliation is included in the Standard plan.')
+      ).toBeInTheDocument();
+      expect(screen.getByText('Standard plan')).toBeInTheDocument();
+      expect(screen.queryByText(/Standard\+|Standard tier and above/)).not.toBeInTheDocument();
+    });
+
+    it('names the free plan when deactivating the licence', async () => {
+      useBackend({});
+      license.current = {
+        id: 'l1',
+        active: true,
+        licensed: true,
+        status: 'active',
+        tier: 'basic',
+        planCode: 'gold_tier',
+        tierName: 'Gold',
+        licenseKey: 'GOLD-****-****-DDDD-EEEE',
+        features: { customers: true },
+        limits: { users: 10, branches: 3, products: -1 },
+      };
+      renderTab('license');
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Deactivate' }));
+
+      expect(
+        await screen.findByText('This PC will go back to the free Basic plan, and the features that plan doesn\'t include will be switched off.')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/Basic \(free\) tier/)).not.toBeInTheDocument();
+    });
   });
 
   describe('License tab: the licence check', () => {

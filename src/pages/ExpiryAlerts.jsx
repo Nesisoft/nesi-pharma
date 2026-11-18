@@ -322,7 +322,7 @@ export const ExpiryAlerts = () => {
 
   // Show upgrade page if feature is not enabled
   if (!expiryAlertsEnabled) {
-    return <FeatureUpgradePage featureName="Expiry Alerts" icon={AlertTriangle} />;
+    return <FeatureUpgradePage feature="expiryAlerts" featureName="Expiry Alerts" icon={AlertTriangle} />;
   }
 
   return (

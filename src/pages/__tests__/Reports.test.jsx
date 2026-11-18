@@ -22,14 +22,20 @@ vi.mock('@/hooks/useAuth', () => ({
     hasPermission: (...required) => auth.isAdmin || required.some((p) => auth.permissions.includes(p)),
   }),
 }));
+// The pharmacy's feature switches (all on unless a test says otherwise)
+const features = vi.hoisted(() => ({ current: {} }));
+const ALL_REPORTS = {
+  hasAdvancedReports: true,
+  hasInventoryReports: true,
+  hasPeriodComparison: true,
+  hasSalesAnalytics: true,
+};
 vi.mock('@/hooks/useFeatures', () => ({
-  useFeatures: () => ({
-    hasAdvancedReports: true,
-    hasInventoryReports: true,
-    hasPeriodComparison: true,
-    hasSalesAnalytics: true,
-  }),
+  useFeatures: () => features.current,
 }));
+// What the pharmacy's plan includes, for the locked tabs' messages
+vi.mock('@/services/license', () => ({ getCurrentLicense: vi.fn() }));
+vi.mock('@/services/licenseApi', () => ({ getLicensePlans: vi.fn(async () => { throw new Error('offline'); }) }));
 vi.mock('@/api/client', () => ({ default: {}, api: {} }));
 vi.mock('@/services/receipt', () => ({
   formatCurrency: (amount) => `GHS ${Number(amount).toFixed(2)}`,
@@ -54,6 +60,9 @@ import toast from 'react-hot-toast';
 import * as reports from '@/services/reports';
 import { ROLE_DEFAULT_PERMISSIONS } from '../../../backend/src/constants/permissions.js';
 import { Reports } from '../Reports';
+import { getCurrentLicense } from '@/services/license';
+import { builtinPlan } from '@/config/builtinPlans';
+import { clearPlanEntitlement } from '@/services/upgradeHints';
 
 const periodStats = (label, netRevenue, extra = {}) => ({
   label,
@@ -133,6 +142,7 @@ describe('Reports page', () => {
     auth.isAdmin = false;
     auth.permissions = [];
     auth.branchId = 'b1';
+    features.current = { ...ALL_REPORTS };
     mockReports();
   });
 
@@ -301,5 +311,53 @@ describe('Reports page', () => {
     expect(select).not.toBeNull();
     fireEvent.change(select, { target: { value: '30' } });
     await waitFor(() => expect(reports.getDeadStockReport).toHaveBeenLastCalledWith('b1', 30));
+  });
+
+  describe('on a plan without the report features', () => {
+    beforeEach(() => {
+      clearPlanEntitlement();
+      // A paying Standard pharmacy: on the live plans Standard has none of
+      // the report features, Professional has them all
+      features.current = {
+        hasAdvancedReports: false,
+        hasInventoryReports: false,
+        hasPeriodComparison: false,
+        hasSalesAnalytics: false,
+      };
+      getCurrentLicense.mockResolvedValue({
+        licensed: true,
+        planCode: 'standard',
+        features: builtinPlan('STANDARD').features,
+        featuresKnown: true,
+      });
+    });
+
+    it('names the plan that has each locked tab, never the pharmacy\'s own plan, and links to the plans', async () => {
+      auth.isAdmin = true;
+      renderReports();
+
+      expect(await screen.findByText('Sales Analytics is included in the Professional plan.')).toBeInTheDocument();
+      expect(screen.getByText(/Product Performance is included in the Professional plan\./)).toBeInTheDocument();
+      expect(screen.queryByText(/Standard plan or higher|Standard or Higher/i)).toBeNull();
+      const links = screen.getAllByRole('link', { name: 'See plans' });
+      expect(links.every((link) => link.getAttribute('href') === '/settings?tab=license')).toBe(true);
+
+      fireEvent.click(screen.getByText('Inventory Reports'));
+      expect(await screen.findByText('Inventory Reports is included in the Professional plan.')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Period Comparison'));
+      expect(await screen.findByText('Period Comparison is included in the Professional plan.')).toBeInTheDocument();
+      expect(screen.queryByText(/or higher/i)).toBeNull();
+    });
+
+    it('gives a user who can\'t open Settings no link, only what to ask the administrator', async () => {
+      auth.permissions = ROLE_DEFAULT_PERMISSIONS.accountant.filter((key) => key !== 'settings.view');
+      renderReports();
+
+      expect(
+        await screen.findByText('Sales Analytics is included in the Professional plan. Ask your administrator about the Professional plan.')
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'See plans' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'See plans' })).toBeNull();
+    });
   });
 });
