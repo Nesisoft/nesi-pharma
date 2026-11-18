@@ -24,6 +24,10 @@ const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9
 // Sale refusals that mean the loaded product list (prices, stock, batches) is out of date
 const STALE_PRODUCT_ERRORS = new Set(['PRICE_CHANGED', 'BATCH_EXPIRED', 'INSUFFICIENT_STOCK', 'INVENTORY_ERROR']);
 
+// The till's product search (GET /sales/pos-products)
+const POS_SEARCH_DELAY_MS = 250;
+const POS_SEARCH_RESULTS = 30;
+
 export const POS = () => {
     const { userId, branchId, organizationId, user, hasPermission } = useAuth();
     // The backend refuses discounted sales from users without this permission
@@ -33,8 +37,11 @@ export const POS = () => {
     const barcodeHint = useUpgradeHint(FEATURES.MODULES.BARCODE_SCANNING, { active: !featureLoading && !barcodeScanningEnabled });
     const { isEnabled: cartHoldingEnabled } = useFeature(FEATURES.MODULES.CART_HOLDING);
     const [searchTerm, setSearchTerm] = useState('');
+    // The products shown: the best sellers, or the server's matches for the
+    // search (GET /sales/pos-products; the till never loads the whole catalogue)
     const [products, setProducts] = useState([]);
-    const [filteredProducts, setFilteredProducts] = useState([]);
+    const filteredProducts = products;
+    const productRequest = useRef(0);
     const [cartItems, setCartItems] = useState([]);
     const [showPaymentModal, setShowPaymentModal] = useState(false);
     const [paymentMethod, setPaymentMethod] = useState('Cash');
@@ -87,18 +94,7 @@ export const POS = () => {
             playBeepSound();
         }
 
-        // Find product by barcode
-        const product = products.find(p =>
-            p.barcode === barcode ||
-            p.barcode?.toLowerCase() === barcode.toLowerCase()
-        );
-
-        if (product) {
-            addToCartByBarcode(product);
-        } else {
-            // Try to find in product_barcodes table (alternative barcodes)
-            findProductByAlternativeBarcode(barcode);
-        }
+        addProductByBarcode(barcode, addToCartByBarcode);
     };
 
     // Initialize barcode scanner (only if feature is enabled)
@@ -138,17 +134,15 @@ export const POS = () => {
         }
     };
 
-    // Find product by alternative barcode (not on the loaded product itself)
-    const findProductByAlternativeBarcode = async (barcode) => {
+    // The product with this barcode (its own or an extra one) and sellable
+    // stock here, asked from the server, then add(product)
+    const addProductByBarcode = async (barcode, add) => {
         try {
-            const response = await api.get('/products', { barcode, is_active: 1 });
-            if (response.success && response.data?.length > 0) {
-                // Only sell products loaded for the POS (they carry stock and batches)
-                const matchedProduct = products.find(p => p.id === response.data[0].id);
-                if (matchedProduct) {
-                    addToCartByBarcode(matchedProduct);
-                    return;
-                }
+            const response = await api.get('/sales/pos-products', { barcode });
+            const product = response?.data?.[0];
+            if (product) {
+                add(product);
+                return;
             }
         } catch (error) {
             console.error('Error looking up barcode:', error);
@@ -185,7 +179,6 @@ export const POS = () => {
 
     useEffect(() => {
         if (branchId) {
-            loadProducts();
             loadHeldCartsCount();
             // Cleanup expired carts on load
             cleanupExpiredCarts(branchId);
@@ -303,37 +296,29 @@ export const POS = () => {
         loadHeldCartsCount();
     };
 
+    // The search runs on the server once typing pauses; an empty search
+    // shows the branch's best sellers of the last 30 days
     useEffect(() => {
-        if (searchTerm.trim() === '') {
-        setFilteredProducts(products.slice(0, 20));
-        } else {
-        const filtered = products.filter(p => 
-            p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            p.generic_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            p.barcode?.includes(searchTerm)
-        );
-        setFilteredProducts(filtered.slice(0, 20));
-        }
-    }, [searchTerm, products]);
+        if (!branchId) return undefined;
+        const timer = setTimeout(() => loadProducts(searchTerm), searchTerm.trim() ? POS_SEARCH_DELAY_MS : 0);
+        return () => clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- loadProducts reads only its argument
+    }, [searchTerm, branchId]);
 
-    const loadProducts = async () => {
+    // Ask the server for the products shown (after a sale too: stock and
+    // batches changed). An answer to an older request is ignored.
+    const loadProducts = async (term = searchTerm) => {
+        const id = ++productRequest.current;
+        const search = String(term || '').trim();
         try {
-            // Get all products with inventory from API
-            const response = await api.get('/sales/pos-products');
-
-            if (response.success) {
-                const productsWithStock = response.data || [];
-                setProducts(productsWithStock);
-                setFilteredProducts(productsWithStock.slice(0, 20));
-            } else {
-                setProducts([]);
-                setFilteredProducts([]);
-            }
+            const response = await api.get('/sales/pos-products', search ? { search, limit: POS_SEARCH_RESULTS } : {});
+            if (id !== productRequest.current) return;
+            setProducts(response?.data || []);
         } catch (error) {
+            if (id !== productRequest.current) return;
             console.error('Error loading products:', error);
             toast.error('Failed to load products');
             setProducts([]);
-            setFilteredProducts([]);
         }
     };
 
@@ -665,14 +650,17 @@ export const POS = () => {
                         onChange={(e) => setSearchTerm(e.target.value)}
                         onKeyDown={(e) => {
                             if (e.key === 'Enter' && searchTerm.trim()) {
-                                // Check if search term matches a barcode exactly
-                                const product = products.find(p =>
-                                    p.barcode?.toLowerCase() === searchTerm.trim().toLowerCase()
-                                );
-                                if (product) {
-                                    addToCart(product);
-                                    setSearchTerm('');
-                                }
+                                // A code typed by hand: the product with that barcode, if any
+                                const code = searchTerm.trim();
+                                api.get('/sales/pos-products', { barcode: code })
+                                    .then((response) => {
+                                        const product = response?.data?.[0];
+                                        if (product) {
+                                            addToCart(product);
+                                            setSearchTerm('');
+                                        }
+                                    })
+                                    .catch(() => {});
                             }
                         }}
                         />

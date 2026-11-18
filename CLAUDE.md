@@ -84,7 +84,15 @@ changes to backups/restore (they rely on Windows file locking).
   (`src/hooks/useServerList.js`: debounced search, filters back to page 1, stale answers
   ignored) with `<Pager />`, 50 rows a page. Cards count on the server (`/sales/summary`,
   `/customers/summary`, `/suppliers/summary`, `/users/summary`, `/alerts/stock/summary`,
-  the statistics endpoints), never from the rows on screen. Migration
+  the statistics endpoints), never from the rows on screen.
+- Pickers for long lists (products, suppliers, goods receipts) are `SearchSelect`
+  (`src/components/common/SearchSelect.jsx`, settings in `pickers.js`): server search, 20
+  at a time with "Load more", the label of a saved value read by id; it takes `<Select>`'s
+  props and hands the chosen row back as `e.target.item`. Barcodes are looked up on the
+  server (`findProductByBarcode`; `GET /products?barcode=` also matches
+  `product_barcodes`). The till uses `GET /sales/pos-products`: `?search=`, `?barcode=`,
+  `?ids=`, or nothing for the branch's 20 best sellers of the last 30 days. It never loads
+  the whole catalogue. Migration
   028 indexes the lists; `backend/test/listIndexes.test.js` checks their query plans.
 - Sales History (`backend/src/services/salesHistory.js`): every sale (status filter), search
   by receipt number or customer on the server, cards from `GET /sales/summary` (the reports
