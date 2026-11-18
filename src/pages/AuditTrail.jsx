@@ -337,7 +337,7 @@ export const AuditTrail = () => {
             ))}
           </div>
           <ExportButton
-            data={logs}
+            fetchRows={logList.fetchAll}
             columns={[
               { key: 'created_at', header: 'Timestamp' },
               { key: 'user_name', header: 'User' },

@@ -3,6 +3,7 @@
  * Handles exporting data to CSV and Excel formats
  */
 
+import api from '@/api/client';
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("export");
@@ -10,6 +11,43 @@ const log = createLogger("export");
 /**
  * Convert data array to CSV string
  */
+/**
+ * A text cell a spreadsheet would read as a formula (=, +, -, @, or a tab or
+ * carriage return first) starts with ' instead, so opening an export can't
+ * run anything typed into a name or note. Numbers are left as they are.
+ */
+export const safeCell = (value) => {
+	if (typeof value !== "string") return value;
+	return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+};
+
+// Exports read every matching row from the server, up to this many, and
+// Excel files hold at most EXCEL_MAX_ROWS (CSV has no such limit)
+export const EXPORT_MAX_ROWS = 100000;
+export const EXCEL_MAX_ROWS = 50000;
+const EXPORT_PAGE_SIZE = 1000;
+
+/**
+ * Every row of a server list (GET `path` with the list contract) that
+ * matches `params`, read in pages of 1000 (?export=1). Throws when more than
+ * EXPORT_MAX_ROWS match, before reading them all.
+ */
+export const fetchAllRows = async (path, params = {}, { mapRow } = {}) => {
+	const rows = [];
+	for (let page = 1; ; page += 1) {
+		const response = await api.get(path, { ...params, export: 1, page, limit: EXPORT_PAGE_SIZE });
+		const data = Array.isArray(response?.data) ? response.data : [];
+		const total = Number(response?.total ?? data.length) || 0;
+		if (total > EXPORT_MAX_ROWS) {
+			throw new Error(
+				`${total.toLocaleString()} rows match, more than the ${EXPORT_MAX_ROWS.toLocaleString()} an export can hold. Narrow the search, filters or dates.`
+			);
+		}
+		rows.push(...(mapRow ? data.map(mapRow) : data));
+		if (data.length < EXPORT_PAGE_SIZE || rows.length >= total) return rows;
+	}
+};
+
 export const convertToCSV = (data, columns) => {
 	if (!data || data.length === 0) return "";
 
@@ -40,8 +78,8 @@ export const convertToCSV = (data, columns) => {
 				value = "";
 			}
 
-			// Convert to string and escape quotes
-			value = String(value).replace(/"/g, '""');
+			// Convert to string (never a formula) and escape quotes
+			value = String(safeCell(value)).replace(/"/g, '""');
 
 			// Wrap in quotes if contains comma, newline, or quotes
 			if (value.includes(",") || value.includes("\n") || value.includes('"')) {

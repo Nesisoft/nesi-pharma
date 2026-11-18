@@ -18,6 +18,10 @@
  *
  * Answer: paginatedResponse(rows, total, page, limit) ->
  * { success, data, total, page, limit }.
+ *
+ * Exports (?export=1) read the same list in pages of up to EXPORT_PAGE_SIZE
+ * rows; the desktop app stops at EXPORT_MAX_ROWS. Sales and audit exports
+ * need a date window of at most EXPORT_MAX_DAYS days (assertExportWindow).
  */
 import { ApiError } from './helpers.js';
 import { addDays, localDateKey, localPeriod, PERIODS } from '../services/reportPeriods.js';
@@ -25,6 +29,9 @@ import { addDays, localDateKey, localPeriod, PERIODS } from '../services/reportP
 export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 100;
 export const MAX_SEARCH_LENGTH = 100;
+export const EXPORT_PAGE_SIZE = 1000;
+export const EXPORT_MAX_ROWS = 100000;
+export const EXPORT_MAX_DAYS = 366;
 
 const WHOLE_NUMBER = /^\d+$/;
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -59,9 +66,10 @@ function wholeNumber(value, name, min) {
  * @returns {{ page, limit, offset, search, sort, order }}
  */
 export function parseListQuery(query, { sorts = {}, defaultSort = null, defaultLimit = DEFAULT_PAGE_SIZE } = {}) {
+  const maxLimit = isExport(query) ? EXPORT_PAGE_SIZE : MAX_PAGE_SIZE;
   const limit = queryText(query.limit) === ''
-    ? Math.min(defaultLimit, MAX_PAGE_SIZE)
-    : Math.min(wholeNumber(query.limit, 'limit', 1), MAX_PAGE_SIZE);
+    ? Math.min(defaultLimit, maxLimit)
+    : Math.min(wholeNumber(query.limit, 'limit', 1), maxLimit);
 
   let page = 1;
   if (queryText(query.page) !== '') {
@@ -106,6 +114,25 @@ export function applySort(query, sorts, list) {
     query.orderByRaw(`${column} ${direction}`);
   }
   return query;
+}
+
+// An export reads the list (?export=1): bigger pages
+export function isExport(query) {
+  return queryText(query.export) === '1';
+}
+
+/**
+ * An export of a list that grows every day (sales, the audit log) covers a
+ * window of at most EXPORT_MAX_DAYS days: a 400 otherwise.
+ */
+export function assertExportWindow(window, what = 'rows') {
+  if (!window || !window.start || !window.end) {
+    throw new ApiError(400, 'EXPORT_PERIOD_REQUIRED', `Choose a period of at most ${EXPORT_MAX_DAYS} days to export ${what}.`);
+  }
+  const days = Math.round((window.end - window.start) / 86400000);
+  if (days > EXPORT_MAX_DAYS) {
+    throw new ApiError(400, 'EXPORT_PERIOD_TOO_LONG', `Exports of ${what} cover at most ${EXPORT_MAX_DAYS} days. Choose a shorter period.`);
+  }
 }
 
 // The term with LIKE's wildcards (and the escape character) made literal

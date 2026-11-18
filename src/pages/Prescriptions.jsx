@@ -401,7 +401,7 @@ export const Prescriptions = () => {
         </div>
         <div className="flex gap-3">
           <ExportButton
-            data={prescriptions}
+            fetchRows={prescriptionList.fetchAll}
             columns={[
               { key: 'prescription_number', header: 'Rx Number' },
               { key: 'customer_name', header: 'Patient Name' },

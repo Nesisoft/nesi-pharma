@@ -25,6 +25,8 @@ import {
 	whereInWindow,
 	whereSearch,
 	queryText,
+	isExport,
+	assertExportWindow,
 } from "../utils/listQuery.js";
 import { findTillSession } from "../services/cashSessions.js";
 import { whereCounted } from "../services/salesMetrics.js";
@@ -64,6 +66,7 @@ async function salesListQuery(req, viewer) {
 	const customerId = queryText(req.query.customer_id);
 	const paymentMethod = queryText(req.query.payment_method);
 	const window = parseDateWindow(req.query);
+	if (isExport(req.query)) assertExportWindow(window, "sales");
 	const search = await saleSearch(db, req.query.search, viewer);
 
 	// While searching, the scope columns are written +s.branch_id: the unary

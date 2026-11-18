@@ -92,7 +92,13 @@ changes to backups/restore (they rely on Windows file locking).
   server (`findProductByBarcode`; `GET /products?barcode=` also matches
   `product_barcodes`). The till uses `GET /sales/pos-products`: `?search=`, `?barcode=`,
   `?ids=`, or nothing for the branch's 20 best sellers of the last 30 days. It never loads
-  the whole catalogue. Migration
+  the whole catalogue.
+- Exports export every matching row, not the page on screen: `<ExportButton fetchRows>`
+  with `useServerList().fetchAll` / `fetchAllRows` (`src/services/export.js`) reads the same
+  list with `?export=1` (pages of 1000; at most 100,000 rows; Excel at most 50,000, CSV
+  above that). Sales and audit exports need a period of at most 366 days
+  (`assertExportWindow`). CSV cells that would start a formula get a leading `'`
+  (`safeCell`). Migration
   028 indexes the lists; `backend/test/listIndexes.test.js` checks their query plans.
 - Sales History (`backend/src/services/salesHistory.js`): every sale (status filter), search
   by receipt number or customer on the server, cards from `GET /sales/summary` (the reports
