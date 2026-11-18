@@ -70,8 +70,11 @@ const CLOSE_WAIT_FOR_JOB_MS = 60 * 1000;
 // Free space to leave on the drive besides the copy itself
 const SPACE_MARGIN_BYTES = 512 * 1024 * 1024;
 
-// Pages copied per step of the backup API (4 KB pages: ~8 MB per step)
-const PAGES_PER_STEP = 2000;
+// Pages copied per step of the backup API (4 KB pages: ~8 MB per step).
+// Tests that stop the backend in the middle of a backup make the steps tiny
+// (ADUROFIE_TEST_BACKUP_PAGES_PER_STEP), so the backup is still running on a
+// fast PC when they stop it.
+const PAGES_PER_STEP = Number.parseInt(process.env.ADUROFIE_TEST_BACKUP_PAGES_PER_STEP, 10) || 2000;
 // The journal mode the app runs the live database in (ROADMAP 1.4 may change it)
 const APP_JOURNAL_MODE = 'delete';
 
