@@ -39,7 +39,7 @@ export async function buildLicensedPharmacy(file, options = {}) {
  * Start the backend with its data in dataDir. Returns at once; await
  * backend.ready for { port }.
  */
-export function spawnBackend(dataDir, { logLevel = 'info' } = {}) {
+export function spawnBackend(dataDir, { logLevel = 'info', env: extraEnv = {} } = {}) {
   const clientToken = crypto.randomBytes(16).toString('hex');
   const env = {
     ...process.env,
@@ -50,6 +50,7 @@ export function spawnBackend(dataDir, { logLevel = 'info' } = {}) {
     DB_PATH: path.join(dataDir, 'pharmacy.db'),
     DATA_DIR: dataDir,
     LOG_LEVEL: logLevel,
+    ...extraEnv,
   };
   // Set by node --test for this process: the backend would refuse to start
   // with NODE_ENV=development (src/config/database.js)

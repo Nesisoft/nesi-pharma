@@ -45,7 +45,9 @@ describe('Stopping the backend during the backup at closing', () => {
   const readStatus = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'backup-status.json'), 'utf8'));
 
   it('stops at once, and the next start removes the unfinished file and backs up at its own closing', async () => {
-    backend = spawnBackend(dataDir);
+    // One page per step: the backup is still running when the backend is
+    // stopped, however fast the PC (a CI runner finished it first otherwise)
+    backend = spawnBackend(dataDir, { env: { ADUROFIE_TEST_BACKUP_PAGES_PER_STEP: '1' } });
     await backend.ready;
     const from = backend.messages.length;
 
