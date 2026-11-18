@@ -309,7 +309,7 @@ export const Customers = () => {
         </div>
         <div className="flex gap-3">
           <ExportButton
-            data={customers}
+            fetchRows={customerList.fetchAll}
             columns={[
               { key: 'full_name', header: 'Full Name' },
               { key: 'phone', header: 'Phone' },

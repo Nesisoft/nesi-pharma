@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '@/api/client';
+import { fetchAllRows } from '@/services/export';
 
 // Back-office lists show 50 rows per page (the list endpoints allow up to 100)
 export const LIST_PAGE_SIZE = 50;
@@ -22,7 +23,8 @@ const SEARCH_DELAY_MS = 300;
  * - mapRow: shape each row as the page needs it.
  *
  * Returns { rows, total, page, setPage, pageSize, searchTerm, setSearchTerm,
- * search, loading, error, reload, pagerProps } (pagerProps for <Pager />).
+ * search, loading, error, reload, fetchAll, pagerProps } (pagerProps for
+ * <Pager />; fetchAll for <ExportButton fetchRows={...} />).
  */
 export function useServerList(path, { params = {}, pageSize = LIST_PAGE_SIZE, enabled = true, mapRow } = {}) {
 	const [searchTerm, setSearchTerm] = useState('');
@@ -82,6 +84,12 @@ export function useServerList(path, { params = {}, pageSize = LIST_PAGE_SIZE, en
 		load();
 	}, [load]);
 
+	// Every row matching the current filters and search, for an export
+	const fetchAll = useCallback(
+		() => fetchAllRows(path, { ...JSON.parse(paramsKey), search: search || undefined }, { mapRow: mapRef.current }),
+		[path, paramsKey, search]
+	);
+
 	return {
 		rows,
 		total,
@@ -94,6 +102,7 @@ export function useServerList(path, { params = {}, pageSize = LIST_PAGE_SIZE, en
 		loading,
 		error,
 		reload: load,
+		fetchAll,
 		pagerProps: { page, limit: pageSize, total, onPageChange: setPage, disabled: loading },
 	};
 }

@@ -360,7 +360,7 @@ export const Suppliers = () => {
         </div>
         <div className="flex gap-3">
           <ExportButton
-            data={suppliers}
+            fetchRows={supplierList.fetchAll}
             columns={[
               { key: 'name', header: 'Supplier Name' },
               { key: 'contact_person', header: 'Contact Person' },

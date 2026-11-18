@@ -196,7 +196,7 @@ export const Products = () => {
           </div>
           <div className="flex gap-3">
             <ExportButton
-              data={filteredProducts}
+              fetchRows={productList.fetchAll}
               columns={[
                 { key: 'name', header: 'Product Name' },
                 { key: 'generic_name', header: 'Generic Name' },

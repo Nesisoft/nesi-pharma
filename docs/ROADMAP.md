@@ -70,12 +70,7 @@ These produce wrong numbers or lost data today. Do them before new features.
 
 ## 2. Counter (POS) UX
 
-Now: paging. The list API and every back-office list page (Sales History, Products,
-Inventory, Customers, Suppliers, Users, Audit Trail, Purchase Orders, Goods Receiving,
-Supplier Invoices, Prescriptions), the pickers and the POS search page and search on the
-server. Still to do: the exports still export only the rows on screen.
-
-Next: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
+Now: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
 Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone with
 allergy banner (allergies are currently discarded on save); prescription-only flag
 enforced with pharmacist override; MoMo network + transaction ID and card approval code;

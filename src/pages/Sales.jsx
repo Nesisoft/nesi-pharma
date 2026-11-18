@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, Input, Button, Modal, Badge, Table, ExportButton, Select } from '@/components/common';
 import { Pager } from '@/components/common/Pager';
+import { fetchAllRows } from '@/services/export';
 import { Receipt } from '@/components/features';
 import { Search, Printer, Eye, Calendar, Filter, Download, RotateCcw, AlertTriangle, CheckCircle, TrendingUp, DollarSign, CreditCard, Activity, Lock } from 'lucide-react';
 import api from '@/api/client';
@@ -595,7 +596,13 @@ export const Sales = () => {
                         />
                     </div>
                     <ExportButton
-                        data={sales}
+                        fetchRows={() =>
+                            fetchAllRows('/sales', {
+                                period,
+                                status: statusFilter === 'all' ? undefined : statusFilter,
+                                search: search || undefined,
+                            }, { mapRow: (sale) => ({ ...sale, itemCount: sale.item_count || 0 }) })
+                        }
                         columns={[
                             { key: 'sale_number', header: 'Receipt No.' },
                             { key: 'sale_date', header: 'Date' },

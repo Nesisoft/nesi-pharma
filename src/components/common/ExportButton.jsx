@@ -1,10 +1,17 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Download, FileSpreadsheet, FileText, ChevronDown } from 'lucide-react';
-import { saveCSVNative, saveExcelNative, isNativeSaveAvailable } from '@/services/export';
+import { saveCSVNative, saveExcelNative, isNativeSaveAvailable, EXCEL_MAX_ROWS } from '@/services/export';
 import toast from 'react-hot-toast';
 
+/**
+ * Export rows to CSV or Excel. With fetchRows (async () => rows), the export
+ * reads every matching row from the server when clicked (fetchAllRows in
+ * src/services/export.js), not only the page on screen; data is then only
+ * what is shown.
+ */
 export const ExportButton = ({
   data,
+  fetchRows,
   columns,
   filename = 'export',
   sheetName = 'Data',
@@ -32,7 +39,7 @@ export const ExportButton = ({
   }, []);
 
   const handleExport = async (format) => {
-    if (!data || data.length === 0) {
+    if (!fetchRows && (!data || data.length === 0)) {
       toast.error('No data to export');
       return;
     }
@@ -41,11 +48,29 @@ export const ExportButton = ({
     setIsOpen(false);
 
     try {
+      let rows = data;
+      if (fetchRows) {
+        try {
+          rows = await fetchRows();
+        } catch (error) {
+          toast.error(error.message || 'Could not read the rows to export');
+          return;
+        }
+      }
+      if (!rows || rows.length === 0) {
+        toast.error('No data to export');
+        return;
+      }
+      if (format !== 'csv' && rows.length > EXCEL_MAX_ROWS) {
+        toast.error(`${rows.length.toLocaleString()} rows are too many for Excel (at most ${EXCEL_MAX_ROWS.toLocaleString()}). Export CSV instead.`, { duration: 6000 });
+        return;
+      }
+
       let result;
       if (format === 'csv') {
-        result = await saveCSVNative(data, columns, filename);
+        result = await saveCSVNative(rows, columns, filename);
       } else {
-        result = await saveExcelNative(data, columns, filename, sheetName);
+        result = await saveExcelNative(rows, columns, filename, sheetName);
       }
 
       // Check if user canceled the native save dialog
@@ -57,7 +82,7 @@ export const ExportButton = ({
       if (result.filePath) {
         toast.success(`Saved to: ${result.filePath.split(/[\\/]/).pop()}`);
       } else {
-        toast.success(`Exported ${data.length} records to ${format.toUpperCase()}`);
+        toast.success(`Exported ${rows.length} records to ${format.toUpperCase()}`);
       }
     } catch (error) {
       console.error('Export failed:', error);
@@ -83,7 +108,7 @@ export const ExportButton = ({
     return (
       <button
         onClick={() => handleExport('csv')}
-        disabled={disabled || exporting || !data?.length}
+        disabled={disabled || exporting || (!fetchRows && !data?.length)}
         className={`
           inline-flex items-center rounded-lg font-medium transition-colors
           disabled:opacity-50 disabled:cursor-not-allowed
@@ -101,7 +126,7 @@ export const ExportButton = ({
     <div className="relative" ref={dropdownRef}>
       <button
         onClick={() => setIsOpen(!isOpen)}
-        disabled={disabled || exporting || !data?.length}
+        disabled={disabled || exporting || (!fetchRows && !data?.length)}
         className={`
           inline-flex items-center rounded-lg font-medium transition-colors
           disabled:opacity-50 disabled:cursor-not-allowed

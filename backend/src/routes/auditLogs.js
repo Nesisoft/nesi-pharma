@@ -4,7 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
-import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
+import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText, isExport, assertExportWindow } from '../utils/listQuery.js';
 
 const router = express.Router();
 
@@ -96,7 +96,9 @@ router.get('/', requirePermission('audit.view_logs'), async (req, res, next) => 
       const value = queryText(req.query[filter]);
       if (value) query.where(`al.${filter}`, value);
     }
-    whereInWindow(query, 'al.created_at', parseDateWindow(req.query));
+    const window = parseDateWindow(req.query);
+    if (isExport(req.query)) assertExportWindow(window, 'audit entries');
+    whereInWindow(query, 'al.created_at', window);
     if (list.search) {
       query.where(function matches() {
         whereSearch(this, ['al.description', 'al.entity_type', 'al.action'], list.search).orWhereIn(
