@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 // The common components pull in the theme store, which reads matchMedia at import time
@@ -39,37 +39,56 @@ const batch = (fields) => ({
   ...fields,
 });
 
+// The page's batches: A has a nearly empty batch but 53 in all; B has 6 + 3 = 9, low
+const ROWS = [
+  batch({ product_id: 'a', product_name: 'Amoxicillin', batch_number: 'A1', quantity_in_stock: 3, product_stock: 53, product_stock_status: 'ok' }),
+  batch({ product_id: 'a', product_name: 'Amoxicillin', batch_number: 'A2', quantity_in_stock: 50, product_stock: 53, product_stock_status: 'ok' }),
+  batch({ product_id: 'b', product_name: 'Bisacodyl', batch_number: 'B1', quantity_in_stock: 6, product_stock: 9, product_stock_status: 'low' }),
+  batch({ product_id: 'b', product_name: 'Bisacodyl', batch_number: 'B2', quantity_in_stock: 3, product_stock: 9, product_stock_status: 'low' }),
+];
+
+const inventoryCalls = () => api.get.mock.calls.filter(([path]) => path === '/inventory').map(([, params]) => params);
+
 describe('Inventory page low stock', () => {
   beforeEach(() => {
-    api.get.mockImplementation(async (path) => {
+    api.get.mockReset();
+    // As the server answers: filters, totals over the whole branch, and the
+    // low stock summary counted per product
+    api.get.mockImplementation(async (path, params = {}) => {
+      if (path === '/alerts/stock/summary') {
+        return { success: true, data: { total: { count: 1 }, low: { count: 1 }, critical: { count: 0 }, out_of_stock: { count: 0 } } };
+      }
       if (path === '/inventory') {
-        return {
-          success: true,
-          data: [
-            // A: a nearly empty batch, but 53 in all
-            batch({ product_id: 'a', product_name: 'Amoxicillin', batch_number: 'A1', quantity_in_stock: 3, product_stock: 53, product_stock_status: 'ok' }),
-            batch({ product_id: 'a', product_name: 'Amoxicillin', batch_number: 'A2', quantity_in_stock: 50, product_stock: 53, product_stock_status: 'ok' }),
-            // B: 6 + 3 = 9, low
-            batch({ product_id: 'b', product_name: 'Bisacodyl', batch_number: 'B1', quantity_in_stock: 6, product_stock: 9, product_stock_status: 'low' }),
-            batch({ product_id: 'b', product_name: 'Bisacodyl', batch_number: 'B2', quantity_in_stock: 3, product_stock: 9, product_stock_status: 'low' }),
-          ],
-        };
+        if (params.status === 'expiring') return { success: true, data: [], total: 2 };
+        const rows = params.status === 'low' ? ROWS.filter((row) => row.product_id === 'b') : ROWS;
+        return { success: true, data: rows, total: rows.length };
       }
       return { success: true, data: [] };
     });
   });
 
-  it('counts products, not batches, and judges them on all their batches', async () => {
-    const { container } = render(
+  it("shows the server's counts of products to reorder and batches expiring soon", async () => {
+    render(
       <MemoryRouter>
         <Inventory />
       </MemoryRouter>
     );
 
     expect(await screen.findByText('1 product is at or below the reorder level or out of stock.')).toBeInTheDocument();
+    expect(await screen.findByText('2 items will expire in the next 90 days.')).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Low or Out of Stock (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Expiring Soon (2)' })).toBeInTheDocument();
+    expect(inventoryCalls()).toContainEqual({ status: 'expiring', expiring_within_days: 90, limit: 1 });
+  });
 
-    const amoxicillin = screen.getByText('A1').closest('tr');
+  it("judges a batch on its product's stock in all batches, and filters on the server", async () => {
+    const { container } = render(
+      <MemoryRouter>
+        <Inventory />
+      </MemoryRouter>
+    );
+
+    const amoxicillin = (await screen.findByText('A1')).closest('tr');
     expect(within(amoxicillin).getByText('In Stock')).toBeInTheDocument();
     expect(within(amoxicillin).getByText('53 sellable in all batches')).toBeInTheDocument();
 
@@ -77,8 +96,10 @@ describe('Inventory page low stock', () => {
       [...select.options].some((option) => option.value === 'low-stock')
     );
     fireEvent.change(filter, { target: { value: 'low-stock' } });
-    expect(screen.queryByText('A1')).toBeNull();
+
+    await waitFor(() => expect(screen.queryByText('A1')).toBeNull());
     expect(screen.getByText('B1')).toBeInTheDocument();
     expect(screen.getByText('B2')).toBeInTheDocument();
+    expect(inventoryCalls().at(-1)).toEqual({ status: 'low', search: undefined, page: 1, limit: 50 });
   });
 });

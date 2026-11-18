@@ -16,9 +16,10 @@ import {
 } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
 import {
   createPurchaseOrder,
-  getPurchaseOrders,
   getPurchaseOrder,
   approvePurchaseOrder,
   markPOAsSent,
@@ -33,13 +34,17 @@ import toast from 'react-hot-toast';
 
 export const PurchaseOrders = () => {
   const { userId, branchId, organizationId, user } = useAuth();
-  const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [statistics, setStatistics] = useState(null);
+  // One page of the branch's purchase orders from the server, newest first;
+  // the search (PO number, supplier) and status filter run there
+  const poList = useServerList('/purchase-orders', {
+    params: { status: statusFilter === 'all' ? undefined : statusFilter },
+    enabled: Boolean(organizationId && branchId),
+  });
+  const { rows: filteredOrders, loading, searchTerm, setSearchTerm } = poList;
 
   // Create/Edit Modal state
   const [showModal, setShowModal] = useState(false);
@@ -68,10 +73,8 @@ export const PurchaseOrders = () => {
   }, [organizationId, branchId]);
 
   const loadData = async () => {
-    setLoading(true);
     try {
       await Promise.all([
-        loadPurchaseOrders(),
         loadSuppliers(),
         loadProducts(),
         loadStatistics(),
@@ -79,20 +82,15 @@ export const PurchaseOrders = () => {
     } catch (error) {
       console.error('Error loading data:', error);
       toast.error('Failed to load data');
-    } finally {
-      setLoading(false);
     }
   };
 
-  const loadPurchaseOrders = async () => {
-    try {
-      const orders = await getPurchaseOrders(organizationId, { branchId });
-      setPurchaseOrders(orders);
-    } catch (error) {
-      console.error('Error loading purchase orders:', error);
-      throw error;
-    }
-  };
+  useEffect(() => {
+    if (poList.error) toast.error(poList.error.message || 'Failed to load purchase orders');
+  }, [poList.error]);
+
+  // After creating, editing, approving, sending or cancelling a PO
+  const reloadAfterChange = () => Promise.all([poList.reload(), loadStatistics()]);
 
   const loadSuppliers = async () => {
     try {
@@ -123,25 +121,6 @@ export const PurchaseOrders = () => {
     } catch (error) {
       console.error('Error loading statistics:', error);
     }
-  };
-
-  // Filter purchase orders
-  const getFilteredOrders = () => {
-    let filtered = purchaseOrders;
-
-    if (searchTerm) {
-      const search = searchTerm.toLowerCase();
-      filtered = filtered.filter(po =>
-        po.po_number?.toLowerCase().includes(search) ||
-        po.supplier_name?.toLowerCase().includes(search)
-      );
-    }
-
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(po => po.status === statusFilter);
-    }
-
-    return filtered;
   };
 
   // Open create modal
@@ -259,7 +238,7 @@ export const PurchaseOrders = () => {
       }
 
       setShowModal(false);
-      loadData();
+      reloadAfterChange();
     } catch (error) {
       console.error('Error saving purchase order:', error);
       toast.error(error.message || 'Failed to save purchase order');
@@ -285,7 +264,7 @@ export const PurchaseOrders = () => {
     try {
       await approvePurchaseOrder(poId, userId, branchId);
       toast.success('Purchase order approved');
-      loadData();
+      reloadAfterChange();
       if (viewingPO?.id === poId) {
         viewPO(poId);
       }
@@ -300,7 +279,7 @@ export const PurchaseOrders = () => {
     try {
       await markPOAsSent(poId, userId, branchId);
       toast.success('Purchase order marked as sent to supplier');
-      loadData();
+      reloadAfterChange();
       if (viewingPO?.id === poId) {
         viewPO(poId);
       }
@@ -326,7 +305,7 @@ export const PurchaseOrders = () => {
       toast.success('Purchase order cancelled');
       setShowCancelModal(false);
       setCancellingPO(null);
-      loadData();
+      reloadAfterChange();
       if (viewingPO?.id === cancellingPO.id) {
         setShowViewModal(false);
       }
@@ -440,8 +419,6 @@ export const PurchaseOrders = () => {
     },
   ];
 
-  const filteredOrders = getFilteredOrders();
-
   return (
     <div>
       <div className="mb-6">
@@ -534,6 +511,7 @@ export const PurchaseOrders = () => {
         </div>
 
         <Table columns={columns} data={filteredOrders} loading={loading} />
+        <Pager {...poList.pagerProps} />
       </Card>
 
       {/* Create/Edit PO Modal */}

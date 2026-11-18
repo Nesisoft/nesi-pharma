@@ -4,6 +4,8 @@ import { ProductImport, CategoryManager } from '@/components/features';
 import { Plus, Search, Edit2, Trash2, Package, Upload, Tag, Loader2 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useDataService } from '@/hooks/useDataAccess';
+import { useServerList } from '@/hooks/useServerList';
+import { Pager } from '@/components/common/Pager';
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { ValidationRules } from '@/utils/validation';
 import toast from 'react-hot-toast';
@@ -14,14 +16,15 @@ export const Products = () => {
   const productsService = useDataService('products');
   const categoriesService = useDataService('productCategories');
 
-  const [products, setProducts] = useState([]);
+  // One page of products from the server (search, paging and name order
+  // there; deleted products are never listed)
+  const productList = useServerList('/products', { params: { sort: 'name' }, enabled: Boolean(organizationId) });
+  const { rows: products, searchTerm, setSearchTerm, loading: isLoading, reload: loadProducts } = productList;
   const [categories, setCategories] = useState([]);
-  const [searchTerm, setSearchTerm] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
 
   // Product form validation
   const productValidation = useFormValidation(
@@ -73,33 +76,8 @@ export const Products = () => {
   );
 
   useEffect(() => {
-    if (organizationId && productsService && categoriesService) {
-      loadProducts();
-      loadCategories();
-    }
-  }, [organizationId, productsService, categoriesService]);
-
-  /**
-   * Load products from API (tier-aware via dataService)
-   * Note: organization_id is derived from JWT on backend
-   */
-  const loadProducts = async () => {
-    if (!productsService) return;
-
-    setIsLoading(true);
-    try {
-      // No need to send organization_id - backend derives from JWT
-      const allProducts = await productsService.list();
-      // Filter out deleted products
-      setProducts(allProducts.filter(p => !p.deleted_at));
-    } catch (error) {
-      console.error('Error loading products:', error);
-      toast.error('Failed to load products');
-      setProducts([]);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+    if (productList.error) toast.error(productList.error.message || 'Failed to load products');
+  }, [productList.error]);
 
   /**
    * Load categories from API (tier-aware via dataService)
@@ -117,6 +95,13 @@ export const Products = () => {
       setCategories([]);
     }
   };
+
+  useEffect(() => {
+    if (organizationId && categoriesService) {
+      loadCategories();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadCategories is redefined every render
+  }, [organizationId, categoriesService]);
 
   const handleEdit = (product) => {
     setEditingProduct(product);
@@ -155,11 +140,8 @@ export const Products = () => {
     loadCategories();
   };
 
-  const filteredProducts = products.filter(p =>
-    p.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.generic_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.barcode?.includes(searchTerm)
-  );
+  // The server searched name, generic name, brand and barcode
+  const filteredProducts = products;
 
   const columns = [
     { header: 'Product Name', accessor: 'name' },
@@ -264,10 +246,13 @@ export const Products = () => {
             <span className="ml-2 text-slate-600 dark:text-slate-400">Loading products...</span>
           </div>
         ) : (
-          <Table
-            columns={columns}
-            data={filteredProducts}
-          />
+          <>
+            <Table
+              columns={columns}
+              data={filteredProducts}
+            />
+            <Pager {...productList.pagerProps} />
+          </>
         )}
       </Card>
 

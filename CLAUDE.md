@@ -79,8 +79,12 @@ changes to backups/restore (they rely on Windows file locking).
   unique column (`applySort`, unknown sort = 400; names with `COLLATE NOCASE`),
   `parseDateWindow` / `whereInWindow` (local days, the reports' half-open windows), then
   `paginatedResponse` -> `{ success, data, total, page, limit }`. Reads use the reports'
-  branch rule (`reportScope`). A page must page or search on the server
-  (`src/components/common/Pager.jsx`), never load "everything" (it gets 100 rows). Migration
+  branch rule (`reportScope`). A page must page or search on the server, never load
+  "everything" (it gets 100 rows): back-office lists use `useServerList`
+  (`src/hooks/useServerList.js`: debounced search, filters back to page 1, stale answers
+  ignored) with `<Pager />`, 50 rows a page. Cards count on the server (`/sales/summary`,
+  `/customers/summary`, `/suppliers/summary`, `/users/summary`, `/alerts/stock/summary`,
+  the statistics endpoints), never from the rows on screen. Migration
   028 indexes the lists; `backend/test/listIndexes.test.js` checks their query plans.
 - Sales History (`backend/src/services/salesHistory.js`): every sale (status filter), search
   by receipt number or customer on the server, cards from `GET /sales/summary` (the reports
