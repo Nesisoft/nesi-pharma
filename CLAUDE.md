@@ -84,7 +84,8 @@ changes to backups/restore (they rely on Windows file locking).
   (`src/hooks/useServerList.js`: debounced search, filters back to page 1, stale answers
   ignored) with `<Pager />`, 50 rows a page. Cards count on the server (`/sales/summary`,
   `/customers/summary`, `/suppliers/summary`, `/users/summary`, `/alerts/stock/summary`,
-  the statistics endpoints), never from the rows on screen.
+  the statistics endpoints), never from the rows on screen. Migration 028 indexes the lists;
+  `backend/test/listIndexes.test.js` checks their query plans.
 - Pickers for long lists (products, suppliers, goods receipts) are `SearchSelect`
   (`src/components/common/SearchSelect.jsx`, settings in `pickers.js`): server search, 20
   at a time with "Load more", the label of a saved value read by id; it takes `<Select>`'s
@@ -98,8 +99,7 @@ changes to backups/restore (they rely on Windows file locking).
   list with `?export=1` (pages of 1000; at most 100,000 rows; Excel at most 50,000, CSV
   above that). Sales and audit exports need a period of at most 366 days
   (`assertExportWindow`). CSV cells that would start a formula get a leading `'`
-  (`safeCell`). Migration
-  028 indexes the lists; `backend/test/listIndexes.test.js` checks their query plans.
+  (`safeCell`).
 - Sales History (`backend/src/services/salesHistory.js`): every sale (status filter), search
   by receipt number or customer on the server, cards from `GET /sales/summary` (the reports
   rules, at most 92 days; users without `sales.view_all` get their own sales and refunds).
@@ -148,6 +148,10 @@ changes to backups/restore (they rely on Windows file locking).
   `%LOCALAPPDATA%\electron\Cache\<hash>\` - it doesn't use the zip electron-builder caches.
 - electron-builder never copies the top-level `node_modules` of an `extraResources`
   folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
+- Keep `public/icon.png` (and `build/icons/*.png`) at the size their names say, 512 px for
+  the app icon: it is every window's icon and the logo on every page. A 10804 px copy made
+  each new window block the main process for ~5 s (closing took 8 s) and costs ~467 MB of
+  memory when the page decodes it.
 - Keep electron-builder at 26.12.0 or newer. Older versions' per-user NSIS template
   (`multiUser.nsh`) over-reads a string and crashes the installer (`System.dll`,
   0xC0000005) on a PC's first install, silent or interactive (5 of 5 fresh installs on a

@@ -50,6 +50,18 @@ describe('SearchSelect', () => {
     expect(onChange).toHaveBeenCalledWith({ target: { name: 'supplier_id', value: 's44', item: SUPPLIERS[44] } });
   });
 
+  it('opens again on a click after a choice, while the field still has focus', async () => {
+    render(<SearchSelect path="/suppliers" value="" onChange={() => {}} />);
+    const field = screen.getByRole('combobox');
+    fireEvent.focus(field);
+    fireEvent.click(await screen.findByRole('option', { name: 'Supplier 00' }));
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+
+    fireEvent.click(field);
+
+    expect(await screen.findByRole('listbox')).toBeInTheDocument();
+  });
+
   it('shows the label of a value set elsewhere, read by id', async () => {
     render(<SearchSelect path="/suppliers" value="s41" onChange={() => {}} />);
 
