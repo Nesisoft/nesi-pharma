@@ -5,6 +5,7 @@ import { ProfileModal } from '../ProfileModal';
 import { NotificationBanner } from '../NotificationBanner';
 import { BackupHealthBanner } from '../backup/BackupHealthBanner';
 import { LicenceNoticeBanner } from '../license/LicenceNoticeBanner';
+import { UpdateBar } from './UpdateBar';
 import { ForcedPasswordChangeModal } from '../ForcedPasswordChange';
 import { SectionErrorBoundary } from '../SectionErrorBoundary';
 import { useIdleTimer } from '@/hooks/useIdleTimer';
@@ -46,6 +47,9 @@ export const MainLayout = ({ children }) => {
       <Sidebar isOpen={sidebarOpen} />
 
       <div className={`flex-1 transition-all duration-300 ${sidebarOpen ? 'ml-64' : 'ml-20'}`}>
+        {/* An app update downloading, ready or failed */}
+        <UpdateBar />
+
         {/* Notification Permission Banner - only with the Notifications feature */}
         {hasNotifications && <NotificationBanner />}
 
