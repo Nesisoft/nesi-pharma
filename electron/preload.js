@@ -50,9 +50,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
   installUpdate: () => ipcRenderer.invoke('updater:install'),
+  // Returns a function that stops listening
   onUpdaterEvent: (callback) => {
-    ipcRenderer.on('updater:event', (event, data) => callback(data));
+    const listener = (event, data) => callback(data);
+    ipcRenderer.on('updater:event', listener);
+    return () => ipcRenderer.removeListener('updater:event', listener);
   },
+  // Where the update is: { phase: 'idle' | 'downloading' | 'downloaded' | 'failed', version, percent, message }
+  getUpdateState: () => ipcRenderer.invoke('updater:state'),
 
   // Native notifications
   showNotification: (options) => ipcRenderer.invoke('notification:show', options),

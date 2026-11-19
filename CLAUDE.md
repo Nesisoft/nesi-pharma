@@ -166,6 +166,15 @@ changes to backups/restore (they rely on Windows file locking).
   (`build.publish`, drafts; `npm run release:win` with `GH_TOKEN`), not this private one.
   The admin platform's landing page and the app's auto-update read its latest published
   release. Installers outside that repository get no updates.
+- Updates (`electron/updater.js`): the steps after a check are `electron/updateFlow.js` (pure,
+  tested in `src/config/__tests__/updateFlow.test.js`): one Download question, one download per
+  update, and "Restart Now" again at a later check once downloaded. Never call
+  `autoUpdater.downloadUpdate()` outside it: a second download empties electron-updater's
+  `pending` folder under the first, and its Restart Now fails with "The specified path does not
+  exist" (1.1.0 did this when someone checked again while it downloaded). The window shows the
+  download in `UpdateBar` (the preload's `onUpdaterEvent` / `getUpdateState`). Apps up to 1.2.0
+  still have the old updater, so their next update can show that error once; checking again
+  installs it.
 - Plans are data in the admin platform (Tier Configs). Settings > License shows them from
   `GET /api/public/license/plans` (`src/services/plans.js`), keeps the last answer in
   localStorage (`pms_plan_comparison`) for offline use, and falls back to the built-in

@@ -9,6 +9,7 @@ import pkg from 'electron-updater';
 const { autoUpdater } = pkg;
 import { dialog, ipcMain } from 'electron';
 import { installUpdateWhenSafe, liveWindow } from './updateInstall.js';
+import { createUpdateFlow } from './updateFlow.js';
 
 // The main window, asked for each time: it is gone once the app has closed
 // it, while a download may still be running
@@ -22,6 +23,8 @@ let hooks = {
   onInstall: () => {},
 };
 let isManualCheck = false;
+// Ask, download once, ask to restart (electron/updateFlow.js)
+let flow = null;
 
 function currentWindow() {
   return liveWindow(getWindow);
@@ -59,6 +62,33 @@ export function initUpdater(windowGetter, options = {}) {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
 
+  flow = createUpdateFlow({
+    askDownload: (version) =>
+      showMessage({
+        type: 'info',
+        title: 'Update Available',
+        message: `A new version (${version}) is available.`,
+        detail:
+          'Would you like to download it now? It downloads in the background: you can keep working, and the bar at the top of the window shows how far it has got.',
+        buttons: ['Download', 'Later'],
+        defaultId: 0,
+      }).then(({ response }) => response === 0),
+    askInstall: (version) =>
+      showMessage({
+        type: 'info',
+        title: 'Update Ready',
+        message: `Version ${version} has been downloaded.`,
+        detail: 'The application will restart to apply the update.',
+        buttons: ['Restart Now', 'Later'],
+        defaultId: 0,
+      }).then(({ response }) => response === 0),
+    download: () => autoUpdater.downloadUpdate(),
+    install: () => installUpdate(),
+    tell: (message) => showMessage({ type: 'info', title: 'Update Downloading', message, buttons: ['OK'] }),
+    // The window's update bar mirrors this (src/components/layout/UpdateBar.jsx)
+    notify: (state) => sendEventToWindow('updater:event', { type: 'state', ...state }),
+  });
+
   // Event handlers
   autoUpdater.on('checking-for-update', () => {
     sendStatusToWindow('Checking for updates...');
@@ -74,22 +104,10 @@ export function initUpdater(windowGetter, options = {}) {
       releaseNotes: info.releaseNotes,
     });
 
-    // No questions while the app is closing (it would ask again at next start)
-    if (hooks.isClosing()) {
-      return;
-    }
-    showMessage({
-      type: 'info',
-      title: 'Update Available',
-      message: `A new version (${info.version}) is available.`,
-      detail: 'Would you like to download it now?',
-      buttons: ['Download', 'Later'],
-      defaultId: 0,
-    }).then(({ response }) => {
-      if (response === 0) {
-        autoUpdater.downloadUpdate();
-      }
-    });
+    // One question and one download per update; no questions while the app
+    // is closing (it asks again at the next start)
+    flow.available(info.version, { manual: isManualCheck, ask: !hooks.isClosing() });
+    isManualCheck = false;
   });
 
   autoUpdater.on('update-not-available', (info) => {
@@ -120,6 +138,8 @@ export function initUpdater(windowGetter, options = {}) {
       type: 'error',
       message: friendlyMessage,
     });
+    // A download that failed can be started again
+    flow.failed(friendlyMessage);
   });
 
   autoUpdater.on('download-progress', (progressObj) => {
@@ -133,8 +153,9 @@ export function initUpdater(windowGetter, options = {}) {
       total: progressObj.total,
     });
 
-    // Update window progress bar
+    // The taskbar button's progress, and the window's update bar
     currentWindow()?.setProgressBar(progressObj.percent / 100);
+    flow.progress(progressObj.percent);
   });
 
   autoUpdater.on('update-downloaded', (info) => {
@@ -148,28 +169,15 @@ export function initUpdater(windowGetter, options = {}) {
     });
 
     // Closing: autoInstallOnAppQuit installs it as the app quits
-    if (hooks.isClosing()) {
-      return;
-    }
-    showMessage({
-      type: 'info',
-      title: 'Update Ready',
-      message: `Version ${info.version} has been downloaded.`,
-      detail: 'The application will restart to apply the update.',
-      buttons: ['Restart Now', 'Later'],
-      defaultId: 0,
-    }).then(({ response }) => {
-      if (response === 0) {
-        installUpdate();
-      }
-    });
+    flow.downloaded(info.version, { ask: !hooks.isClosing() });
   });
 
   // IPC handlers for renderer-triggered update actions
-  ipcMain.handle('updater:download', () => {
-    autoUpdater.downloadUpdate();
-    return { success: true };
-  });
+  // The update bar's "Try again": never a second download at once
+  ipcMain.handle('updater:download', () => ({ success: flow.startDownload() }));
+
+  // The update bar asks where the update is when the window (re)loads
+  ipcMain.handle('updater:state', () => flow.getState());
 
   ipcMain.handle('updater:install', async () => {
     const result = await installUpdate();
