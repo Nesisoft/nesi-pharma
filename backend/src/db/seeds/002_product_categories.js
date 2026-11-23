@@ -3,7 +3,7 @@
  *
  * Default pharmacy product categories for initial setup
  */
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'node:crypto';
 
 export async function seed(knex) {
   const now = new Date().toISOString();
