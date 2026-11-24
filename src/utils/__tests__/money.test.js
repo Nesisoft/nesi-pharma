@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { roundMoney, compareMoney, sumMoney, changeDue, MONEY_TOLERANCE } from '../money';
+import { roundMoney, compareMoney, sumMoney, changeDue, discountedPrice, MONEY_TOLERANCE } from '../money';
 
 describe('roundMoney', () => {
   it('removes float noise from totals', () => {
@@ -68,5 +68,24 @@ describe('changeDue', () => {
     expect(changeDue('', 3.3)).toBeNull();
     expect(changeDue(undefined, 3.3)).toBeNull();
     expect(changeDue('abc', 3.3)).toBeNull();
+  });
+});
+
+describe('discountedPrice', () => {
+  it('takes a percentage off to the pesewa, the discount rounding half away from zero', () => {
+    expect(discountedPrice(12.5, 30)).toBe(8.75);
+    // 2.5% of 9.99 is 0.24975: the discount is 0.25
+    expect(discountedPrice(9.99, 2.5)).toBe(9.74);
+    // 1.15 less 50%: 0.575 off rounds to 0.58
+    expect(discountedPrice(1.15, 50)).toBe(0.57);
+    expect(discountedPrice('20.00', 0)).toBe(20);
+    expect(discountedPrice('abc', 10)).toBe(0);
+  });
+
+  it('never gives more than 2 decimals, so the server accepts it', () => {
+    for (let percent = 1; percent <= 90; percent += 1) {
+      const price = discountedPrice(13.37, percent);
+      expect(Math.round(price * 100) / 100).toBe(price);
+    }
   });
 });

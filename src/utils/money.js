@@ -6,20 +6,34 @@
  * 1.10 * 3 is 3.3000000000000003 in JavaScript, which used to reject exact cash.
  */
 
-/** Half a pesewa: two amounts closer than this are the same amount of money. */
-export const MONEY_TOLERANCE = 0.005;
+import { roundMoney, toPesewas, fromPesewas, percentOf } from '../../backend/src/constants/money.js';
+
+// The rules are shared with the backend (backend/src/constants/money.js):
+// round to the pesewa, half away from zero (1.005 -> 1.01, -2.345 -> -2.35)
+export { roundMoney };
+export {
+    toPesewas,
+    fromPesewas,
+    formatMoney,
+    formatPlain,
+    parseMoney,
+    allocate,
+    multiply,
+    percentOf,
+} from '../../backend/src/constants/money.js';
 
 /**
- * Round to 2 decimal places (whole pesewas), half away from zero.
- * Non-numeric input becomes 0.
+ * A price less a percentage, to the pesewa (the discount rounds half away
+ * from zero): 12.50 less 30% is 8.75, 9.99 less 2.5% is 9.74.
  */
-export function roundMoney(value) {
-    const amount = Number(value);
-    if (!Number.isFinite(amount)) return 0;
-    // toPrecision strips the binary noise first, so 1.005 rounds to 1.01, not 1.00
-    const pesewas = Number((Math.abs(amount) * 100).toPrecision(12));
-    return (Math.sign(amount) * Math.round(pesewas)) / 100 || 0;
+export function discountedPrice(price, percent) {
+    const pesewas = toPesewas(price);
+    if (!Number.isFinite(pesewas)) return 0;
+    return fromPesewas(pesewas - percentOf(pesewas, percent));
 }
+
+/** Half a pesewa: two amounts closer than this are the same amount of money. */
+export const MONEY_TOLERANCE = 0.005;
 
 /** Compare two amounts to the pesewa: -1 if a < b, 0 if equal, 1 if a > b. */
 export function compareMoney(a, b) {
