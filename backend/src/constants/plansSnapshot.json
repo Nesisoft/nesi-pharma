@@ -212,6 +212,7 @@
         "name": "Role Management"
       }
     ],
+    "freePlanToken": "v1.eyJ0eXAiOiJmcmVlX3BsYW4iLCJraWQiOiI2ZDgzZjc4N2JiYzQzNjJjIiwicGxhbiI6eyJjb2RlIjoiQkFTSUMiLCJsaW1pdHMiOnsibWF4VXNlcnMiOjEsIm1heEJyYW5jaGVzIjoxLCJtYXhQcm9kdWN0cyI6NTB9LCJmZWF0dXJlcyI6eyJhcGlBY2Nlc3MiOmZhbHNlLCJicmFuY2hUcmFuc2ZlcnMiOmZhbHNlLCJtdWx0aUJyYW5jaCI6ZmFsc2UsImV4cGlyeUFsZXJ0cyI6ZmFsc2UsImV4cGlyeVRyYWNraW5nIjpmYWxzZSwiZmVmb1JlY29tbWVuZGF0aW9ucyI6ZmFsc2UsImdvb2RzUmVjZWl2aW5nIjpmYWxzZSwibG93U3RvY2tBbGVydHMiOmZhbHNlLCJwdXJjaGFzZU9yZGVycyI6ZmFsc2UsInN0b2NrQWRqdXN0bWVudHMiOnRydWUsInN1cHBsaWVySW52b2ljaW5nIjpmYWxzZSwic3VwcGxpZXJzIjpmYWxzZSwicHJlc2NyaXB0aW9ucyI6ZmFsc2UsImFkdmFuY2VkUmVwb3J0aW5nIjpmYWxzZSwiY3VzdG9tUmVwb3J0cyI6ZmFsc2UsImRhc2hib2FyZEFuYWx5dGljcyI6ZmFsc2UsImRhdGFFeHBvcnQiOmZhbHNlLCJpbnZlbnRvcnlSZXBvcnRzIjpmYWxzZSwicGVyaW9kQ29tcGFyaXNvbiI6ZmFsc2UsInNhbGVzQW5hbHl0aWNzIjpmYWxzZSwiYmFyY29kZVNjYW5uaW5nIjpmYWxzZSwiY2FydEhvbGRpbmciOmZhbHNlLCJjYXNoUmVjb25jaWxpYXRpb24iOmZhbHNlLCJjcmVkaXRTYWxlcyI6ZmFsc2UsImN1c3RvbWVycyI6ZmFsc2UsImRpc2NvdW50cyI6ZmFsc2UsIm11bHRpUGF5bWVudCI6ZmFsc2UsInNhbGVzUmVmdW5kIjpmYWxzZSwic2FsZXNSZXR1cm5zIjpmYWxzZSwicHJpb3JpdHlTdXBwb3J0IjpmYWxzZSwiYXVkaXRMb2ciOmZhbHNlLCJiYWNrdXBSZXN0b3JlIjpmYWxzZSwibXVsdGlVc2VyIjpmYWxzZSwibm90aWZpY2F0aW9ucyI6ZmFsc2UsInJvbGVNYW5hZ2VtZW50IjpmYWxzZX19LCJpYXQiOiIyMDI2LTExLTI0VDIxOjEyOjMzLjY1OVoifQ.rGmX5QzcCdjF19UbIPvEdyhqxNzhBFhJqb5L7lm5bPbQoJx653GIF4KW9qx-XnAlothgYMBm46ewtVHE_mlyCQ",
     "plans": [
       {
         "code": "BASIC",
@@ -419,6 +420,6 @@
       }
     ]
   },
-  "recordedAt": "2026-11-24T07:01:26.160Z",
+  "recordedAt": "2026-11-24T21:12:33.771Z",
   "source": "https://pharma.nesisoft.com/api/public/license/plans"
 }
