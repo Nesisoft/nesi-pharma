@@ -48,6 +48,17 @@ export async function startTestServer({
   const { toDb, fromDb, toApi, MONEY_COLUMNS } = await import('../src/utils/moneyDb.js');
   const { toPesewas } = await import('../src/constants/money.js');
   const { default: bcrypt } = await import('bcryptjs');
+  // Signed licences (1.4.0): this process's test key is the licence server's
+  const { trustLicencePublicKeysForTests } = await import('../src/services/licenceToken.js');
+  const { getDeviceId, resetDeviceIdCache } = await import('../src/services/deviceId.js');
+  const signing = await import('./licenceSigning.js');
+  trustLicencePublicKeysForTests({ [signing.TEST_KID]: signing.TEST_PUBLIC_KEY });
+  resetDeviceIdCache();
+  const deviceId = getDeviceId();
+  // A licence token for this PC (options: see licenceSigning.licenceToken)
+  const licenceToken = (options = {}) => signing.licenceToken({ deviceId, ...options });
+  // The body POST /licenses/store takes after an activation
+  const storeBody = ({ licenseKey, ...options }) => ({ license_key: licenseKey, licence_token: licenceToken({ licenseKey, ...options }) });
 
   // Money in tests is written in cedis: stored(12.5) is what the database
   // holds for 12.50 (whole pesewas), cedis(row.total_amount) reads it back
@@ -268,6 +279,9 @@ export async function startTestServer({
 
   return {
     db,
+    deviceId,
+    licenceToken,
+    storeBody,
     stored,
     cedis,
     storedMoney,

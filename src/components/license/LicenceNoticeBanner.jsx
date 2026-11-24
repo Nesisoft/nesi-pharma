@@ -69,7 +69,8 @@ export function LicenceNoticeBanner() {
         if (cancelled) return;
         setNotice(latestNotice);
         setWarning(isAdmin ? licenceWarnings(licence)[0] || null : null);
-        setDowngraded(licence?.downgraded === true);
+        // On the free plan: enforcement, or not confirmed for this PC
+        setDowngraded(licence?.onFreePlan === true || licence?.downgraded === true);
       } catch {
         // A hint only; Settings > License shows the details
       }

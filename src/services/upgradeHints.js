@@ -165,7 +165,8 @@ export function getPlanEntitlement() {
 				planCode: info?.planCode || null,
 				features: info?.features || null,
 				known: info?.featuresKnown === true,
-				downgraded: info?.downgraded === true,
+				// On the free plan (enforcement, or not confirmed for this PC)
+				downgraded: info?.onFreePlan === true || info?.downgraded === true,
 			}))
 			.catch(() => ({ planCode: null, features: null, known: false, downgraded: false }))
 			.then((entitlement) => {

@@ -322,6 +322,8 @@ export const activateLicense = async (licenseKey, pharmacy = null, options = {})
 		success: true,
 		activation: response.activation || null,
 		license: response.license || null,
+		// The licence signed for this PC (admin platforms with signing, desktop 1.4.0+)
+		token: typeof response.token === "string" ? response.token : null,
 		message: response.message || "License activated successfully",
 	};
 

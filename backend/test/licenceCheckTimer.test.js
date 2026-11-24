@@ -40,7 +40,7 @@ describe('Licence check timer', () => {
     // After the harness: the service must open the test database
     service = await import('../src/services/licenceCheck.js');
     const stored = await t.request('POST', '/licenses/store', {
-      body: { license_key: 'GOLD-AAAA-BBBB-CCCC-DDDD', tier: 'basic', features: JSON.stringify({ customers: true }) },
+      body: t.storeBody({ licenseKey: 'GOLD-AAAA-BBBB-CCCC-DDDD', features: { customers: true, maxUsers: 5, maxBranches: 1, maxProducts: -1 } }),
     });
     assert.equal(stored.status, 201);
   });
@@ -77,6 +77,8 @@ describe('Licence check timer', () => {
     assert.match(id, /^[0-9a-f-]{36}$/);
     assert.equal(calls[0].deviceId, id);
     assert.equal(calls[0].licenseKey, 'GOLD-AAAA-BBBB-CCCC-DDDD');
+    // Asks for a signed licence for this PC (1.4.0)
+    assert.equal(calls[0].tokenVersion, 1);
 
     // It keeps looking, but the last check is not 12 hours old yet
     await sleep(150);

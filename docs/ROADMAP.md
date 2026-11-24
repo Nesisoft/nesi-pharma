@@ -54,9 +54,6 @@ These produce wrong numbers or lost data today. Do them before new features.
    the branch for the opening stock (today: the importing user's branch); update existing
    products from a file (today they are left as they are and only new batches are added);
    read .xlsx directly.
-5. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
-   DB. Have the admin server return a signed licence (Ed25519/JWS) and verify it with an
-   embedded public key.
 
 ## 2. Counter (POS) UX
 
@@ -147,19 +144,23 @@ supplier returns with credit notes, reorder-to-PO.
 ## 7. Admin platform and licensing
 
 - Commit Prisma migrations (currently gitignored; production uses `db push`).
-- Signed licence tokens (see 1.6), device fingerprint stronger than localStorage +
-  user agent, offline grace period, renewals and expiry reminders.
-- Licence enforcement shipped in 1.3.0 (strikes, 14-day countdown, free plan, restore on a
-  valid answer; see CLAUDE.md). Still open:
-  - A made-up key: installed apps have no developer tools any more (`electron/devTools.js`),
-    but someone at the PC can still edit `pharmacy.db` (it is not encrypted), start the
-    app with `--remote-debugging-port` or `--inspect`, or run it as Node
-    (`ELECTRON_RUN_AS_NODE`; the Electron fuses are left at their defaults, and turning
-    them off needs a full installer and update test), and not_found answers are warnings only.
-    Only signed licence tokens (see 1.6) close this; until then, consider having
-    `/licenses/store` ask the licence server itself.
-  - Device binding: verify checks the activation id, not the device, so a restored copy
-    verifies on any PC; activation-inactive answers are warnings only until it lands.
+- Renewals and expiry reminders.
+- Licence enforcement (1.3.0) and signed licences bound to the PC with a 60-day lease
+  (1.4.0) shipped; see CLAUDE.md. Editing `pharmacy.db` no longer switches anything on.
+  Still open:
+  - The device id is a random file in the data folder (`device-id.json`): someone who
+    copies the whole data folder, not just a backup, takes the PC's id along. A hardware
+    id (Windows MachineGuid) would stop that, at the cost of a re-activation after
+    reinstalling Windows.
+  - The backend is plain JavaScript in `resources/backend`, so someone can still edit
+    it, start the app with `--remote-debugging-port` or `--inspect`, run it as Node
+    (`ELECTRON_RUN_AS_NODE`; the Electron fuses are left at their defaults, and turning them
+    off needs a full installer and update test), or start an installed app with
+    `NODE_ENV=development` and `BACKEND_URL` (`isDev` in `electron/main.js` reads
+    `NODE_ENV`, so it then uses a backend of their own). Client-side licensing can't stop
+    code changes; fuses, `isDev` by `app.isPackaged` only, and code signing raise the bar.
+  - A PC clock set back keeps a lease running (it never counts from before the licence
+    was issued, and a check online ends the trick).
   - Limits (users, branches, products) aren't checked (see section 4); a downgraded
     pharmacy keeps what it has over the free plan's limits.
 - The free plan is applied only when a session with `settings.edit_general` signs in, so

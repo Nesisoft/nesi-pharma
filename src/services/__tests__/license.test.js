@@ -40,6 +40,17 @@ import {
 } from '@/config/features';
 import { builtinPlan } from '@/config/builtinPlans';
 
+// A licence token as the licence server signs one ("v1.<payload>.<signature>";
+// the app only passes it on, the backend checks the signature)
+const fakeToken = (claims) => `v1.${btoa(JSON.stringify({ typ: 'licence', ...claims }))}.signature`;
+const readFakeToken = (token) => {
+  try {
+    return JSON.parse(atob(String(token).split('.')[1]));
+  } catch {
+    return null;
+  }
+};
+
 // Every feature switched on (a paid plan that has them all)
 const ALL_FEATURES = Object.fromEntries(APP_FEATURE_KEYS.map((key) => [key, true]));
 
@@ -90,12 +101,23 @@ function useBackend({ license = null, savedFeatures = null, role = 'admin', canS
     if (path === '/licenses/store') {
       if (backend.storeFails) throw Object.assign(new Error('Network down'), { status: 500 });
       if (backend.role !== 'admin') throw Object.assign(new Error('Forbidden'), { status: 403 });
-      backend.license = { id: 'l-new', status: 'active', ...body, license_key: body.license_key };
-      // Only a whole plan (features and the three limits) changes the features
-      const limits = body.limits ? JSON.parse(body.limits) : null;
-      if (body.features && ['users', 'branches', 'products'].every((key) => typeof limits?.[key] === 'number')) {
-        backend.savedFeatures = toAppFeatures(JSON.parse(body.features));
-      }
+      // The plan comes from the signed licence (the real backend checks its
+      // signature; this fake only reads it)
+      const signed = readFakeToken(body.licence_token);
+      if (!signed) throw Object.assign(new Error('The licence server did not send a signed licence for this PC.'), { status: 400 });
+      const plan = signed.features;
+      backend.license = {
+        id: 'l-new',
+        status: 'active',
+        license_key: body.license_key,
+        tier: String(signed.tier).toLowerCase(),
+        plan_code: signed.plan ? String(signed.plan).toLowerCase() : null,
+        activation_id: signed.aid,
+        expires_at: signed.exp,
+        features: JSON.stringify(toAppFeatures(plan)),
+        limits: JSON.stringify({ users: plan.maxUsers, branches: plan.maxBranches, products: plan.maxProducts }),
+      };
+      backend.savedFeatures = toAppFeatures(plan);
       return { success: true, data: backend.license };
     }
     if (path === '/licenses/clear') {
@@ -177,7 +199,7 @@ describe('License service', () => {
     // The Gold plan as the licence server sends it: the limits come with the
     // features (-1 = unlimited)
     const GOLD_PLAN = { customers: true, backupRestore: true, apiAccess: true, maxUsers: 10, maxBranches: 3, maxProducts: -1 };
-    const goldActivation = (features = GOLD_PLAN) => ({
+    const goldActivation = (features = GOLD_PLAN, { token = fakeToken({ tier: 'BASIC', plan: 'GOLD_TIER', features, aid: 'act-1', exp: '2027-11-10T08:00:00Z' }) } = {}) => ({
       success: true,
       activation: { id: 'act-1', activatedAt: '2026-11-10T08:00:00Z' },
       license: {
@@ -187,6 +209,8 @@ describe('License service', () => {
         features,
         expiresAt: '2027-11-10T08:00:00Z',
       },
+      // The licence signed for this PC
+      token,
     });
     const goldVerification = (features = GOLD_PLAN) => ({
       valid: true,
@@ -201,12 +225,15 @@ describe('License service', () => {
 
       const result = await activateLicense('gold-aaaa-bbbb-cccc-dddd');
 
+      // The backend gets the key and the signed licence; the plan is the signed one
       const stored = backend.writes.find(([path]) => path === '/licenses/store')[1];
       expect(stored.license_key).toBe('GOLD-AAAA-BBBB-CCCC-DDDD');
-      expect(stored.tier).toBe('basic');
-      expect(stored.plan_code).toBe('gold_tier');
-      expect(JSON.parse(stored.limits)).toEqual({ users: 10, branches: 3, products: -1 });
-      const features = JSON.parse(stored.features);
+      expect(stored.licence_token).toBe(goldActivation().token);
+      expect(stored.features).toBeUndefined();
+      expect(stored.plan_code).toBeUndefined();
+      expect(backend.license.plan_code).toBe('gold_tier');
+      expect(JSON.parse(backend.license.limits)).toEqual({ users: 10, branches: 3, products: -1 });
+      const features = JSON.parse(backend.license.features);
       expect(Object.keys(features).sort()).toEqual([...APP_FEATURE_KEYS].sort());
       expect(features).toMatchObject({ customers: true, backupRestore: true, auditLog: false });
       // The backend saved the plan's features with the licence; this session uses them
@@ -234,56 +261,39 @@ describe('License service', () => {
       expect(backend.savedFeatures).toEqual({ customers: true, backupRestore: true });
     });
 
-    it('activates with this PC\'s device id: an earlier activation\'s, else the backend\'s', async () => {
+    it('activates with the backend\'s device id, the one its signed licence is checked against', async () => {
       await reachServer();
       licenseApi.verifyLicense.mockResolvedValue(goldVerification());
       licenseApi.activateLicense.mockResolvedValue(goldActivation());
-
-      await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
-      // The id the backend's licence checks send (kept in the data folder)
-      expect(licenseApi.activateLicense.mock.calls[0][2]).toEqual({ deviceId: 'backend-device-id' });
-
-      // A PC activated before keeps its id, so the server gives it its seat back
-      useBackend();
+      // An id an earlier version kept in the browser is no longer used
       store.pms_device_id = 'earlier-device-id';
+
       await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
-      expect(licenseApi.activateLicense.mock.calls[1][2]).toEqual({ deviceId: 'earlier-device-id' });
+      expect(licenseApi.activateLicense.mock.calls[0][2]).toEqual({ deviceId: 'backend-device-id' });
     });
 
-    it('uses the plan sent with the verification when the activation answer lacks it', async () => {
+    it('does not activate when the backend can\'t say which PC this is', async () => {
+      await reachServer();
       licenseApi.verifyLicense.mockResolvedValue(goldVerification());
-      // The server's plan lookup failed during the activation
-      licenseApi.activateLicense.mockResolvedValue(goldActivation({}));
+      const get = api.get.getMockImplementation();
+      api.get.mockImplementation(async (path, ...rest) => {
+        if (path === '/licenses/device') throw Object.assign(new Error('Service unavailable'), { status: 503 });
+        return get(path, ...rest);
+      });
 
-      await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
-
-      const stored = backend.writes.find(([path]) => path === '/licenses/store')[1];
-      expect(JSON.parse(stored.features)).toMatchObject({ customers: true, backupRestore: true, auditLog: false });
-      expect(JSON.parse(stored.limits)).toEqual({ users: 10, branches: 3, products: -1 });
-      expect(backend.savedFeatures.customers).toBe(true);
+      await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow(/Could not read this PC's id/);
+      expect(licenseApi.activateLicense).not.toHaveBeenCalled();
     });
 
-    it('saves the licence without a plan when no answer has it, keeps the features and checks the licence', async () => {
-      useBackend({ savedFeatures: { stockAdjustments: true, customers: false } });
-      backend.check = {
-        start: () => ({ checking: false, runId: 1, result: { id: 1, ran: true, outcome: 'valid', changed: false }, licence: null }),
-      };
-      // The server could not be reached to verify (only the key's format
-      // was checked), then could not read the plan during the activation
-      licenseApi.verifyLicense.mockRejectedValue(networkError());
-      licenseApi.activateLicense.mockResolvedValue(goldActivation({}));
+    it('stores nothing when the licence server sends no signed licence', async () => {
+      useBackend({ savedFeatures: { stockAdjustments: true } });
+      licenseApi.verifyLicense.mockResolvedValue(goldVerification());
+      licenseApi.activateLicense.mockResolvedValue(goldActivation(GOLD_PLAN, { token: null }));
 
-      const result = await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
-
-      expect(result.success).toBe(true);
-      const stored = backend.writes.find(([path]) => path === '/licenses/store')[1];
-      expect(stored.features).toBeNull();
-      expect(stored.limits).toBeNull();
-      expect(stored.plan_code).toBe('gold_tier');
-      // Nothing switched off
-      expect(backend.savedFeatures).toEqual({ stockAdjustments: true, customers: false });
-      // The licence check brings the plan
-      await vi.waitFor(() => expect(backend.writes).toContainEqual(['/licenses/check', {}]));
+      await expect(activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD')).rejects.toThrow(/sent no signed licence/);
+      expect(backend.writes.find(([path]) => path === '/licenses/store')).toBeUndefined();
+      expect(backend.savedFeatures).toEqual({ stockAdjustments: true });
+      expect(store.pms_pending_licence_store).toBeUndefined();
     });
 
     it('refuses a user who is not an admin before contacting the licence server', async () => {
@@ -443,6 +453,34 @@ describe('License service', () => {
       });
     });
 
+    it('gives the free plan while the licence server hasn\'t confirmed the licence for this PC (signed licences)', async () => {
+      await reachServer();
+      const trust = { state: 'other_device', until: '2027-01-01T00:00:00.000Z' };
+      useBackend({
+        license: goldRow({
+          entitlement: { features: { stockAdjustments: true, backupRestore: true }, source: 'unconfirmed', planCode: 'basic', trust },
+        }),
+      });
+
+      expect(await getCurrentLicense()).toMatchObject({
+        planCode: 'gold_tier',
+        downgraded: false,
+        unconfirmed: true,
+        onFreePlan: true,
+        trust,
+        features: { stockAdjustments: true, backupRestore: true },
+        limits: { users: 1, branches: 1, products: 500 },
+      });
+    });
+
+    it('keeps the plan of a licence signed for this PC', async () => {
+      await reachServer();
+      const trust = { state: 'signed', until: '2027-01-01T00:00:00.000Z' };
+      useBackend({ license: goldRow({ entitlement: { features: { customers: true }, source: 'licence', planCode: 'gold_tier', trust } }) });
+
+      expect(await getCurrentLicense()).toMatchObject({ unconfirmed: false, onFreePlan: false, trust });
+    });
+
     it('keeps the licence\'s plan during the countdown', async () => {
       await reachServer();
       const enforcement = { state: 'warning', kind: 'revoked', since: '2026-11-10T08:00:00.000Z', downgradeOn: '2026-11-24T08:00:00.000Z' };
@@ -531,6 +569,46 @@ describe('License service', () => {
   describe('licenceWarnings', () => {
     const now = new Date('2026-11-11T12:00:00.000Z');
     const licensed = (extra = {}) => ({ licensed: true, activatedAt: '2026-11-01T00:00:00.000Z', lastVerifiedAt: '2026-11-10T00:00:00.000Z', ...extra });
+
+    describe('signed licences', () => {
+      const trusted = (state, until) => licensed({ checkStatus: 'valid', trust: { state, until } });
+
+      it('says nothing while a signed licence has more than 14 days left, then counts down', () => {
+        expect(licenceWarnings(trusted('signed', '2026-12-31T12:00:00.000Z'), now)).toEqual([]);
+        const [soon] = licenceWarnings(trusted('signed', '2026-11-21T12:00:00.000Z'), now);
+        expect(soon).toMatchObject({ kind: 'licence_lease_ending', severity: 'warning', daysLeft: 10, dismissible: true });
+        expect(soon.message).toMatch(/Connect it to the internet before .* \(in 10 days\)/);
+        const [last] = licenceWarnings(trusted('signed', '2026-11-13T12:00:00.000Z'), now);
+        expect(last).toMatchObject({ daysLeft: 2, dismissible: false });
+      });
+
+      it.each([
+        ['unsigned', 'licence_unconfirmed', /hasn't confirmed this licence for this PC yet/],
+        ['other_device', 'licence_other_device', /activated on another PC/],
+        ['lease_ended', 'licence_lease_ended', /hasn't reached the licence server since/],
+        ['invalid', 'licence_invalid', /could not be checked/],
+      ])('%s: an error that stays on screen', (state, kind, text) => {
+        const [warning] = licenceWarnings(trusted(state, '2026-11-01T00:00:00.000Z'), now);
+        expect(warning).toMatchObject({ kind, severity: 'error', dismissible: false });
+        expect(warning.message).toMatch(text);
+        expect(warning.message).toMatch(/Features outside the free plan are switched off on this PC/);
+      });
+
+      it('says nothing more about it while enforcement has the licence on the free plan', () => {
+        const info = { ...trusted('unsigned'), downgraded: true, enforcement: { state: 'downgraded', kind: 'revoked', since: '2026-11-10T22:00:00.000Z' } };
+        expect(licenceWarnings(info, now).map((warning) => warning.kind)).toEqual(['downgraded']);
+      });
+
+      it('says only that the licence is not confirmed here, not that the features still work', () => {
+        const info = { ...trusted('other_device', '2027-01-01T00:00:00.000Z'), checkStatus: 'activation_other_device' };
+        expect(licenceWarnings(info, now).map((warning) => warning.kind)).toEqual(['licence_other_device']);
+      });
+
+      it('"activated on another PC" from the licence server says to activate it here', () => {
+        const [warning] = licenceWarnings(licensed({ checkStatus: 'activation_other_device' }), now);
+        expect(warning.message).toMatch(/activated on another PC\. Your features still work\. Activate it on this PC in Settings > License\./);
+      });
+    });
 
     it('has nothing to say about a licence verified recently, or a PC without one', () => {
       expect(licenceWarnings(licensed({ checkStatus: 'valid' }), now)).toEqual([]);

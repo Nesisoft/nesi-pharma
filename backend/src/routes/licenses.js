@@ -11,7 +11,8 @@ import {
   successResponse,
   errorResponse,
 } from '../utils/helpers.js';
-import { isCompletePlan, toAppFeatures } from '../constants/features.js';
+import { isCompletePlan, planLimits, toAppFeatures } from '../constants/features.js';
+import { checkLicenceToken } from '../services/licenceToken.js';
 import { maskLicenseKey } from '../utils/licenceKey.js';
 import {
   FEATURE_CONFIG_KEY,
@@ -27,7 +28,7 @@ import {
   startLicenceCheck,
   writeSetting,
 } from '../services/licenceCheck.js';
-import { entitlement } from '../services/entitlement.js';
+import { entitlement, effectiveFeatures } from '../services/entitlement.js';
 import { getDeviceId } from '../services/deviceId.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -53,6 +54,14 @@ const isAdmin = (req) => req.user?.role === 'admin';
 // Licences that still count: a new activation or a deactivation retires them
 const LIVE_STATUSES = ['active', 'suspended'];
 
+// Why /licenses/store refused a licence (checkLicenceToken's reasons)
+const NOT_SIGNED_TEXTS = {
+  missing: 'The licence server did not send a signed licence for this PC. Try activating again later.',
+  other_device: 'The signed licence is for another PC. Activate the licence on this PC.',
+  lease_ended: 'The signed licence has run out. Activate the licence again.',
+  invalid: 'The signed licence from the licence server could not be checked. Try activating again.',
+};
+
 function parseJsonField(value) {
   if (!value || typeof value !== 'string') return value;
   try {
@@ -64,7 +73,8 @@ function parseJsonField(value) {
 
 // The full key and activation id only for admins (deactivation needs them)
 function forViewer(req, license) {
-  const result = { ...license, features: parseJsonField(license.features), limits: parseJsonField(license.limits) };
+  const { licence_token: _signed, ...row } = license;
+  const result = { ...row, features: parseJsonField(row.features), limits: parseJsonField(row.limits) };
   if (!isAdmin(req)) {
     result.license_key = maskLicenseKey(result.license_key);
     result.activation_id = null;
@@ -113,8 +123,9 @@ router.get('/current', async (req, res, next) => {
 });
 
 // GET /api/v1/licenses/features
-// The pharmacy's feature switches (system_settings.feature_config), for
-// every signed-in role: the till needs the real flags too
+// The pharmacy's feature switches (system_settings.feature_config) within
+// what its licence lets it use (services/entitlement.js), for every
+// signed-in role: the till needs the real flags too
 router.get('/features', async (req, res, next) => {
   try {
     const row = await db('system_settings')
@@ -130,7 +141,10 @@ router.get('/features', async (req, res, next) => {
         features = null;
       }
     }
-    res.json(successResponse({ features, updatedAt: row?.updated_at || null }));
+    res.json(successResponse({
+      features: await effectiveFeatures(db, req.organizationId, features),
+      updatedAt: row?.updated_at || null,
+    }));
   } catch (error) {
     next(error);
   }
@@ -138,64 +152,48 @@ router.get('/features', async (req, res, next) => {
 
 // POST /api/v1/licenses/store
 // Stores a licence that was just activated on the licence server, and gives
-// the pharmacy its plan's features, in one transaction. features: the plan's
-// app features; limits: { users, branches, products }. Without all of them
-// the licence is stored without a plan and the features stay as they are.
+// the pharmacy its plan's features, in one transaction. Body: license_key and
+// licence_token, the licence the server signed for this PC (activation's
+// answer; services/licenceToken.js), and optionally activated_at, valid_from
+// and duration. The plan, tier, expiry and activation come from the signed
+// licence only: anything else in the body is not used.
 router.post('/store', requireAdmin, async (req, res, next) => {
   try {
-    const {
-      license_key,
-      tier,
-      status,
-      activation_id,
-      activated_at,
-      valid_from,
-      expires_at,
-      duration,
-      features,
-      limits,
-      plan_code
-    } = req.body;
+    const { license_key, licence_token, activated_at, valid_from, duration } = req.body;
 
-    if (!license_key) {
+    if (!license_key || typeof license_key !== 'string') {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'License key is required'));
     }
-    if (plan_code !== undefined && plan_code !== null && (typeof plan_code !== 'string' || plan_code.length > 100)) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'plan_code must be text of up to 100 characters'));
+    const signed = checkLicenceToken(licence_token, { licenseKey: license_key, deviceId: getDeviceId() });
+    if (!signed.valid) {
+      return res.status(400).json(errorResponse('LICENCE_NOT_SIGNED', NOT_SIGNED_TEXTS[signed.reason] || NOT_SIGNED_TEXTS.invalid));
     }
+    const { claims } = signed;
 
     // The plan is applied only when it is whole: its features and all three
-    // limits. The licence server answers with features {} when it could not
-    // read the plan, which would switch every feature off; then the licence
-    // is stored without a plan and the first licence check brings it.
-    const planFeatures = featuresFromBody(features);
-    const planLimits = featuresFromBody(limits);
-    const planComplete =
-      Boolean(planFeatures) &&
-      isCompletePlan({
-        maxUsers: planLimits?.users,
-        maxBranches: planLimits?.branches,
-        maxProducts: planLimits?.products,
-      });
+    // limits (the licence server signs only whole plans)
+    const planComplete = isCompletePlan(claims.features);
+    const planFeatures = planComplete ? toAppFeatures(claims.features) : null;
+    const limits = planComplete ? planLimits(claims.features) : null;
+    const planCode = typeof claims.plan === 'string' && claims.plan ? claims.plan.slice(0, 100).toLowerCase() : null;
 
     const at = now();
     const license = {
       id: generateId(),
       organization_id: req.organizationId,
       license_key,
-      tier: tier || 'basic',
+      tier: typeof claims.tier === 'string' && claims.tier ? claims.tier.toLowerCase() : 'basic',
       // The real plan (custom plans have a legacy tier of 'basic')
-      plan_code: plan_code ? plan_code.toLowerCase() : null,
-      status: status || 'active',
-      activation_id: activation_id || null,
+      plan_code: planCode,
+      status: 'active',
+      activation_id: claims.aid || null,
       duration: duration || null,
       valid_from: valid_from || at,
       activated_at: activated_at || at,
-      expires_at: expires_at || null,
+      expires_at: claims.exp || null,
       features: planComplete ? JSON.stringify(planFeatures) : '{}',
-      limits: planComplete
-        ? JSON.stringify({ users: planLimits.users, branches: planLimits.branches, products: planLimits.products })
-        : '{}',
+      limits: planComplete ? JSON.stringify(limits) : '{}',
+      licence_token,
       created_at: at,
       updated_at: at
     };
@@ -229,9 +227,9 @@ router.post('/store', requireAdmin, async (req, res, next) => {
         .where('id', req.organizationId)
         .update({ subscription_tier: license.tier, license_key: null, updated_at: at });
 
-      if (license.status === 'active' && planComplete && !license.enforced_at) {
+      if (planComplete && !license.enforced_at) {
         // A new licence starts from its plan as it is
-        const plan = toAppFeatures(planFeatures);
+        const plan = planFeatures;
         await writeSetting(trx, req.organizationId, FEATURE_CONFIG_KEY, plan, at);
         await writeSetting(trx, req.organizationId, PLAN_RECORD_KEY, {
           source: 'licence',

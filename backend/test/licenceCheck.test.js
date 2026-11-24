@@ -10,12 +10,26 @@ import {
   PLAN_RECORD_KEY,
   NOTICE_KEY,
 } from '../src/services/licenceCheck.js';
-import { mergePlanFeatures, featuresSwitchedOff, isCompletePlan, APP_FEATURE_KEYS } from '../src/constants/features.js';
+import { mergePlanFeatures, featuresSwitchedOff, isCompletePlan, toAppFeatures, APP_FEATURE_KEYS } from '../src/constants/features.js';
 import { isBackupLicensed } from '../src/services/backups.js';
 
 const KEY = 'GOLD-AAAA-BBBB-CCCC-DDDD';
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const validAnswer = (license) => json(200, { success: true, message: 'License is valid', data: { valid: true, license, pharmacy: null } });
+// A valid answer, with the licence signed for this PC as the licence server
+// signs it (for the key asked about; only a whole plan is signed)
+let askedKey = null;
+const validAnswer = (license) => json(200, {
+  success: true,
+  message: 'License is valid',
+  data: {
+    valid: true,
+    license,
+    pharmacy: null,
+    token: isCompletePlan(license.features)
+      ? t.licenceToken({ licenseKey: askedKey || KEY, features: license.features, plan: license.tierCode ?? null, tier: license.tier, exp: license.expiresAt ?? null, aid: 'act-1' })
+      : null,
+  },
+});
 const rejection = (status, error) => json(status, { success: false, error });
 
 // The plan as the admin platform has it now (Gold changed since activation:
@@ -43,7 +57,11 @@ const GOLD_AT_ACTIVATION = { customers: true, barcodeScanning: true, backupResto
 // A fake licence server
 const server = { calls: [], answer: () => validAnswer(GOLD_NOW) };
 async function fakeFetch(url, init) {
-  server.calls.push({ url, body: JSON.parse(init.body), hasTimeout: Boolean(init.signal) });
+  // The free plan (GET /plans): not this server's business here
+  if (!init.body) return json(404, { success: false, error: 'Not found' });
+  const body = JSON.parse(init.body);
+  askedKey = body?.licenseKey || null;
+  server.calls.push({ url, body, hasTimeout: Boolean(init.signal) });
   return server.answer(url, init);
 }
 
@@ -165,17 +183,16 @@ describe('Licence check against the licence server', () => {
 
   // Activation as the app does it (a licence stored before plan codes:
   // tier basic, no plan_code)
-  async function activate({ key = KEY, features = GOLD_AT_ACTIVATION, extra = {} } = {}) {
+  async function activate({ key = KEY, features = GOLD_AT_ACTIVATION } = {}) {
     const stored = await t.request('POST', '/licenses/store', {
-      body: {
-        license_key: key,
+      body: t.storeBody({
+        licenseKey: key,
         tier: 'basic',
-        activation_id: 'act-1',
-        expires_at: '2027-01-01T00:00:00.000Z',
-        features: JSON.stringify(features),
-        limits: JSON.stringify({ users: 10, branches: 3, products: -1 }),
-        ...extra,
-      },
+        plan: null,
+        aid: 'act-1',
+        exp: '2027-01-01T00:00:00.000Z',
+        features: { ...features, maxUsers: 10, maxBranches: 3, maxProducts: -1 },
+      }),
     });
     assert.equal(stored.status, 201, JSON.stringify(stored.body));
     return stored.body.data;
@@ -320,7 +337,8 @@ describe('Licence check against the licence server', () => {
       const row = await activeRow();
       assert.equal(row.plan_code, 'gold_tier');
       assert.equal(row.expires_at, '2027-06-30T00:00:00.000Z');
-      assert.deepEqual(JSON.parse(row.features), GOLD_AT_ACTIVATION);
+      // The plan stored at activation (every app feature, as signed)
+      assert.deepEqual(JSON.parse(row.features), toAppFeatures(GOLD_AT_ACTIVATION));
       assert.deepEqual(JSON.parse(row.limits), { users: 10, branches: 3, products: -1 });
       assert.deepEqual(await setting(FEATURE_CONFIG_KEY), before);
     }
@@ -506,18 +524,11 @@ describe('Licence check against the licence server', () => {
 
 describe('Licence routes', () => {
 
-  const store = (body = {}, as = 'admin') =>
+  // Activation's store, signed for this PC (features: the server's, limits included)
+  const store = ({ key = KEY, tier = 'basic', features = { ...GOLD_AT_ACTIVATION, maxUsers: 10, maxBranches: 3, maxProducts: -1 } } = {}, as = 'admin') =>
     t.request('POST', '/licenses/store', {
       as,
-      body: {
-        license_key: KEY,
-        tier: 'basic',
-        plan_code: 'GOLD_TIER',
-        activation_id: 'act-9',
-        features: JSON.stringify(GOLD_AT_ACTIVATION),
-        limits: JSON.stringify({ users: 10, branches: 3, products: -1 }),
-        ...body,
-      },
+      body: t.storeBody({ licenseKey: key, tier, plan: 'GOLD_TIER', aid: 'act-9', features }),
     });
 
   async function setting(key) {
@@ -586,9 +597,9 @@ describe('Licence routes', () => {
     await t.db.raw("CREATE TRIGGER fail_licence_insert BEFORE INSERT ON licenses BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
     try {
       const failed = await store({
-        license_key: 'NEWK-AAAA-BBBB-CCCC-DDDD',
+        key: 'NEWK-AAAA-BBBB-CCCC-DDDD',
         tier: 'professional',
-        features: JSON.stringify({ auditLog: true }),
+        features: { auditLog: true, maxUsers: 1, maxBranches: 1, maxProducts: 1 },
       });
       assert.equal(failed.status, 500);
     } finally {
@@ -612,17 +623,15 @@ describe('Licence routes', () => {
       .update({ setting_value: JSON.stringify(mine) });
     const recordBefore = await setting(PLAN_RECORD_KEY);
 
-    // The licence server could not read the plan (it answers features {}),
-    // or the limits are missing
+    // A signed plan without features, or without all three limits
     const incomplete = [
-      { features: null, limits: null },
-      { features: JSON.stringify({}), limits: JSON.stringify({}) },
-      { features: JSON.stringify({}), limits: undefined },
-      { features: JSON.stringify(GOLD_AT_ACTIVATION), limits: JSON.stringify({ users: 10, branches: 3 }) },
+      {},
+      { ...GOLD_AT_ACTIVATION },
+      { ...GOLD_AT_ACTIVATION, maxUsers: 10, maxBranches: 3 },
     ];
-    for (const [index, body] of incomplete.entries()) {
+    for (const [index, features] of incomplete.entries()) {
       const key = `NEW${index}-AAAA-BBBB-CCCC-DDDD`;
-      const stored = await store({ license_key: key, ...body });
+      const stored = await store({ key, features });
       assert.equal(stored.status, 201, JSON.stringify(stored.body));
 
       const row = await t.db('licenses').where({ license_key: key }).first();
@@ -638,7 +647,7 @@ describe('Licence routes', () => {
     server.answer = () => validAnswer(GOLD_NOW);
     const result = await checkLicence({ force: true });
     assert.equal(result.outcome, 'valid');
-    const row = await t.db('licenses').where({ license_key: 'NEW3-AAAA-BBBB-CCCC-DDDD' }).first();
+    const row = await t.db('licenses').where({ license_key: 'NEW2-AAAA-BBBB-CCCC-DDDD' }).first();
     assert.deepEqual(JSON.parse(row.limits), { users: 20, branches: 3, products: -1 });
     const features = await setting(FEATURE_CONFIG_KEY);
     assert.equal(features.prescriptions, true);
@@ -681,7 +690,7 @@ describe('Licence routes', () => {
   it('deactivation retires the licence and puts the pharmacy on the free plan', async () => {
     await store();
     await t.db('licenses').where({ status: 'active' }).update({ status: 'suspended' });
-    await store({ license_key: 'NEWK-AAAA-BBBB-CCCC-DDDD' });
+    await store({ key: 'NEWK-AAAA-BBBB-CCCC-DDDD' });
     assert.equal(await t.count('licenses', { status: 'suspended' }), 0, 'a new activation retires a suspended licence too');
 
     const { body } = await t.request('POST', '/licenses/clear', {

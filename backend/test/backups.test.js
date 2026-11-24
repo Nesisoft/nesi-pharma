@@ -29,7 +29,7 @@ describe('Backups', () => {
     fs.mkdirSync(dataDir);
     dbFile = path.join(dataDir, 'pharmacy.db');
     t = await startTestServer({ dbFile, dataDir });
-    await setBackupLicence(t.db, t.organization.id, true);
+    await setBackupLicence(t.db, t.organization.id, true, { deviceId: t.deviceId });
   });
 
   after(async () => {
@@ -123,7 +123,7 @@ describe('Backups', () => {
     });
 
     it('is a paid-tier feature, but the status still answers', async () => {
-      await setBackupLicence(t.db, t.organization.id, false);
+      await setBackupLicence(t.db, t.organization.id, false, { deviceId: t.deviceId });
       try {
         const backup = await backupNow();
         const status = await t.request('GET', '/backups/status');
@@ -134,7 +134,7 @@ describe('Backups', () => {
         assert.equal(status.body.data.licensed, false);
         assert.equal(status.body.data.nextDueAt, null);
       } finally {
-        await setBackupLicence(t.db, t.organization.id, true);
+        await setBackupLicence(t.db, t.organization.id, true, { deviceId: t.deviceId });
       }
     });
 

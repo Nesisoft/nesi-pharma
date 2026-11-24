@@ -10,9 +10,10 @@
 import { spawn } from 'child_process';
 import crypto from 'crypto';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import knex from 'knex';
-import { buildPharmacyDatabase, setBackupLicence } from './backupFixtures.js';
+import { buildPharmacyDatabase, deviceIdOf, setBackupLicence } from './backupFixtures.js';
+import { TEST_KEY_ENV } from './licenceSigning.js';
 
 const BACKEND_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -22,13 +23,13 @@ process.env.LOG_LEVEL = 'silent';
 
 /**
  * A pharmacy database whose plan includes backups (as buildPharmacyDatabase,
- * plus feature_config.backupRestore)
+ * plus a licence signed for the PC of the data folder the file is in)
  */
 export async function buildLicensedPharmacy(file, options = {}) {
   const owner = await buildPharmacyDatabase(file, options);
   const connection = knex({ client: 'better-sqlite3', connection: { filename: file }, useNullAsDefault: true });
   try {
-    await setBackupLicence(connection, owner.organizationId, true);
+    await setBackupLicence(connection, owner.organizationId, true, { deviceId: deviceIdOf(path.dirname(file)) });
   } finally {
     await connection.destroy();
   }
@@ -50,6 +51,8 @@ export function spawnBackend(dataDir, { logLevel = 'info', env: extraEnv = {} } 
     DB_PATH: path.join(dataDir, 'pharmacy.db'),
     DATA_DIR: dataDir,
     LOG_LEVEL: logLevel,
+    // Trust this test process's licence signing key (the preload below)
+    ...TEST_KEY_ENV,
     ...extraEnv,
   };
   // Set by node --test for this process: the backend would refuse to start
@@ -59,7 +62,8 @@ export function spawnBackend(dataDir, { logLevel = 'info', env: extraEnv = {} } 
   // No licence server: no network calls from the test
   delete env.LICENSE_API_URL;
 
-  const child = spawn(process.execPath, [path.join('src', 'index.js')], {
+  const preload = pathToFileURL(path.join(BACKEND_DIR, 'test', 'trustTestLicenceKey.js')).href;
+  const child = spawn(process.execPath, ['--import', preload, path.join('src', 'index.js')], {
     cwd: BACKEND_DIR,
     env,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

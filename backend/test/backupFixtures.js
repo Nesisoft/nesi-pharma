@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import knex from 'knex';
 import bcrypt from 'bcryptjs';
 import Database from 'better-sqlite3';
+import { FULL_PLAN, licenceToken } from './licenceSigning.js';
 
 export const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'db', 'migrations');
 
@@ -113,12 +114,58 @@ export async function buildUnupgradableBackup(file, options = {}) {
   return owner;
 }
 
+export const BACKUP_LICENCE_KEY = 'TEST-BACK-UPS0-0001';
+
 /**
- * Turn the paid backupRestore feature on or off (the licence's feature_config)
+ * The device id a backend with this data folder uses (device-id.json, made
+ * here if missing, as services/deviceId.js would)
  */
-export async function setBackupLicence(db, organizationId, enabled) {
-  await db('system_settings').where('setting_key', 'feature_config').delete();
+export function deviceIdOf(dataDir) {
+  const file = path.join(dataDir, 'device-id.json');
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (typeof saved?.id === 'string') return saved.id;
+  } catch {
+    // made below
+  }
+  const id = crypto.randomUUID();
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ id, createdAt: new Date().toISOString() }));
+  return id;
+}
+
+/**
+ * Turn the paid backupRestore feature on or off: on, a licence signed for
+ * this PC (deviceId) whose plan includes everything, and feature_config with
+ * backups on; off, no licence and backups off. From 1.4.0 the backend trusts
+ * only a signed licence (services/entitlement.js).
+ */
+export async function setBackupLicence(db, organizationId, enabled, { deviceId } = {}) {
   const now = new Date().toISOString();
+  await db('system_settings').where('setting_key', 'feature_config').delete();
+  await db('licenses').where('organization_id', organizationId).delete();
+  if (enabled) {
+    if (!deviceId) throw new Error('setBackupLicence needs the device id of the backend that will read it');
+    // A database from before 1.4.0 has no licence_token column yet: its
+    // licence is unsigned (backups stay on, as its plan had them)
+    const signed = await db.schema.hasColumn('licenses', 'licence_token');
+    await db('licenses').insert({
+      id: crypto.randomUUID(),
+      organization_id: organizationId,
+      license_key: BACKUP_LICENCE_KEY,
+      tier: 'standard',
+      plan_code: 'standard',
+      status: 'active',
+      activation_id: 'activation-test',
+      valid_from: now,
+      activated_at: now,
+      features: JSON.stringify(FULL_PLAN),
+      limits: JSON.stringify({ users: -1, branches: -1, products: -1 }),
+      ...(signed ? { licence_token: licenceToken({ licenseKey: BACKUP_LICENCE_KEY, deviceId }) } : {}),
+      created_at: now,
+      updated_at: now,
+    });
+  }
   await db('system_settings').insert({
     id: crypto.randomUUID(),
     organization_id: organizationId,

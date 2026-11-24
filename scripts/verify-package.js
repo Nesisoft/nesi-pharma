@@ -13,6 +13,14 @@
  *   npm run verify:package [-- <unpacked app dir>]   (default: release/win-unpacked etc.)
  * The same checks on the source tree (this Node.js and backend/):
  *   npm run verify:package -- --source
+ *
+ * Backups are a paid feature, and from 1.4.0 the app trusts only licences the
+ * licence server signed (backend/src/services/licenceToken.js). So the check
+ * signs its test licence (for an hour, for the check's own PC id) with the
+ * licence signing key: ADUROFIE_LICENCE_SIGNING_KEY_FILE, by default
+ * %USERPROFILE%\.adurofie\licence-signing-key.pem (made by
+ * `npm run licence:keygen` in nesi-pharma-admin/server). Without it the check
+ * stops and says so: build installers on the PC that has the key.
  */
 
 import { execFileSync, spawn } from 'child_process';
@@ -23,6 +31,41 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
+
+const SIGNING_KEY_FILE =
+  process.env.ADUROFIE_LICENCE_SIGNING_KEY_FILE || path.join(os.homedir(), '.adurofie', 'licence-signing-key.pem');
+
+/**
+ * A licence token for the check's licence, as the licence server signs one
+ * (admin platform: server/src/utils/licenceToken.ts), valid for an hour
+ */
+function signCheckLicence({ licenseKey, deviceId, features }) {
+  if (!fs.existsSync(SIGNING_KEY_FILE)) {
+    throw new Error(
+      `The licence signing key is not on this PC (${SIGNING_KEY_FILE}). The packaging check signs its test licence with it, since the app trusts only signed licences. Build on the PC that has the key, or set ADUROFIE_LICENCE_SIGNING_KEY_FILE.`
+    );
+  }
+  const privateKey = crypto.createPrivateKey(fs.readFileSync(SIGNING_KEY_FILE, 'utf8'));
+  const publicDer = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+  const now = new Date();
+  const claims = {
+    typ: 'licence',
+    kid: crypto.createHash('sha256').update(publicDer).digest('hex').slice(0, 16),
+    lid: 'package-check',
+    khash: crypto.createHash('sha256').update(licenseKey.trim().toUpperCase()).digest('hex'),
+    aid: 'package-check',
+    dev: deviceId,
+    plan: 'standard',
+    tier: 'STANDARD',
+    features,
+    exp: null,
+    iat: now.toISOString(),
+    until: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+  };
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const signature = crypto.sign(null, Buffer.from(`v1.${payload}`), privateKey).toString('base64url');
+  return `v1.${payload}.${signature}`;
+}
 const __dirname = path.dirname(__filename);
 
 const BACKEND_START_TIMEOUT_MS = 60000;
@@ -283,13 +326,18 @@ async function checkBackupAndRestore(nodeExecutable, backendDir) {
       // A licence whose plan includes backups, stored as activation stores it
       // (it switches the plan's features on). Settings can't switch on what
       // the plan doesn't include, so the free plan's pharmacy can't back up.
+      // Signed for this backend's PC id, as the licence server would.
+      const { deviceId } = await pharmacy.request('GET', '/licenses/device', { token });
+      const licenseKey = 'PACK-AGE0-CHEC-K000-0001';
       await pharmacy.request('POST', '/licenses/store', {
         token,
         body: {
-          license_key: 'PACK-AGE0-CHEC-K000-0001',
-          tier: 'standard',
-          features: { backupRestore: true },
-          limits: { users: -1, branches: -1, products: -1 },
+          license_key: licenseKey,
+          licence_token: signCheckLicence({
+            licenseKey,
+            deviceId,
+            features: { backupRestore: true, maxUsers: -1, maxBranches: -1, maxProducts: -1 },
+          }),
         },
       });
       const { backup } = await pharmacy.request('POST', '/backups', { token });

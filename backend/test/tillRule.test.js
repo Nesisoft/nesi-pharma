@@ -26,12 +26,12 @@ after(async () => {
 // only switch on what the licence allows
 async function storeLicence() {
   const { status, body } = await t.request('POST', '/licenses/store', {
-    body: {
-      license_key: 'PLAN-CASH-UP-TEST-0001',
-      tier: 'standard',
-      features: { cashReconciliation: true, salesRefund: true },
-      limits: { users: -1, branches: -1, products: -1 },
-    },
+    // Signed for this PC, as activation answers it
+    body: t.storeBody({
+      licenseKey: 'PLAN-CASH-UP-TEST-0001',
+      plan: 'standard',
+      features: { cashReconciliation: true, salesRefund: true, maxUsers: -1, maxBranches: -1, maxProducts: -1 },
+    }),
   });
   assert.equal(status, 201, JSON.stringify(body));
 }

@@ -11,7 +11,9 @@
  *   (POST /api/v1/licenses/check).
  *
  * What an answer does:
- * - valid: the licence row gets the plan as the server has it now (plan code,
+ * - valid: the licence row gets the signed licence for this PC (1.4.0:
+ *   services/licenceToken.js; what the pharmacy may use comes only from it,
+ *   and its 60-day lease starts again) and the plan as the server has it now (plan code,
  *   expiry, and - when the answer has the whole plan, limits included - its
  *   features and limits). The pharmacy's feature_config is brought up to date
  *   with mergePlanFeatures(): features outside the plan are switched off,
@@ -27,7 +29,9 @@
  *   keep working. The licence row stays active, so checks go on, and the
  *   first valid answer puts everything back (restore).
  * - key not found (404/400), the pharmacy's account pending, this PC's
- *   activation not found or freed: recorded as a warning only.
+ *   activation not found, freed or belonging to another PC: recorded as a
+ *   warning only (a licence without a good signed copy is on the free plan
+ *   anyway: services/entitlement.js).
  * - anything else (no network, timeout, 429, 5xx, an unexpected answer):
  *   nothing changes except when it was last tried. The licence keeps working;
  *   Settings shows when it was last verified. A licence past its expiry
@@ -49,7 +53,8 @@ import { isInMaintenance } from '../middleware/maintenance.js';
 import { getCurrentJob } from './backups.js';
 import { licenceRequest } from './licenceTransport.js';
 import { getDeviceId } from './deviceId.js';
-import { freePlanFrom, isFreePlanStale, readFreePlan, saveFreePlan } from './freePlan.js';
+import { TOKEN_VERSION, checkLicenceToken } from './licenceToken.js';
+import { isFreePlanStale, readFreePlan, saveFreePlan, signedFreePlanFrom } from './freePlan.js';
 import {
   featuresSwitchedOff,
   isCompletePlan,
@@ -104,10 +109,11 @@ const REJECTION_CODES = {
   PHARMACY_NOT_ACTIVE: 'pharmacy_inactive',
   ACTIVATION_NOT_FOUND: 'activation_inactive',
   ACTIVATION_INACTIVE: 'activation_inactive',
+  ACTIVATION_OTHER_DEVICE: 'activation_other_device',
 };
 export const SERVER_ANSWERS = [
   'valid', 'revoked', 'suspended', 'expired', 'pharmacy_suspended', 'pharmacy_deactivated',
-  'pharmacy_pending', 'pharmacy_inactive', 'activation_inactive', 'not_found',
+  'pharmacy_pending', 'pharmacy_inactive', 'activation_inactive', 'activation_other_device', 'not_found',
 ];
 
 // Licence enforcement (owner's decisions, 1.3.0). Answers that count as
@@ -227,7 +233,12 @@ export function classifyVerifyAnswer({ status, body, error } = {}) {
 
   if (status === 200) {
     if (json?.success === true && json.data?.valid === true) {
-      return { kind: 'valid', license: isObject(json.data.license) ? json.data.license : {} };
+      return {
+        kind: 'valid',
+        license: isObject(json.data.license) ? json.data.license : {},
+        // The signed licence for this PC (servers before 1.4.0 send none)
+        token: typeof json.data.token === 'string' ? json.data.token : null,
+      };
     }
     return { kind: 'unreachable', reason: 'The licence server sent an answer this app does not understand' };
   }
@@ -362,7 +373,8 @@ async function noteServerTime(conn, serverTime) {
 
 function askLicenceServer({ apiUrl, licenseKey, deviceId, activationId }) {
   const url = `${apiUrl.replace(/\/+$/, '')}/api/public/license/verify`;
-  const json = { licenseKey };
+  // tokenVersion: answer a signed licence for this PC (and refuse another PC)
+  const json = { licenseKey, tokenVersion: TOKEN_VERSION };
   if (deviceId) json.deviceId = deviceId;
   if (activationId) json.activationId = activationId;
   return licenceRequest(url, { method: 'POST', json, timeoutMs: settings.requestTimeoutMs }, { fetchImpl: settings.fetchImpl });
@@ -376,7 +388,8 @@ async function refreshFreePlan(apiUrl, organizationId) {
     const url = `${apiUrl.replace(/\/+$/, '')}/api/public/license/plans`;
     const answer = await licenceRequest(url, { timeoutMs: settings.requestTimeoutMs }, { fetchImpl: settings.fetchImpl });
     if (answer.status !== 200 || answer.body?.success !== true) return;
-    const plan = freePlanFrom(answer.body.data, { fetchedAt: settings.clock().toISOString() });
+    // Only the plan the server signed (an older server sends none: the built-in one stays)
+    const plan = signedFreePlanFrom(answer.body.data, { fetchedAt: settings.clock().toISOString() });
     if (plan) await saveFreePlan(db, organizationId, plan, nowIso());
   } catch (error) {
     log.warn({ err: error }, 'Could not refresh the free plan');
@@ -543,12 +556,24 @@ async function applyVerdict(row, verdict, at, serverTime = null) {
     }
 
     update.last_verified_at = stamp;
+    // The signed licence: kept when it is good for this licence on this PC
+    // (a new lease). The plan it signed is the one applied.
+    const signed = verdict.token
+      ? checkLicenceToken(verdict.token, { licenseKey: current.license_key, deviceId: getDeviceId(), now: at })
+      : null;
+    if (signed?.valid) {
+      update.licence_token = verdict.token;
+    } else if (verdict.token) {
+      log.warn({ reason: signed?.reason }, 'The licence server sent a signed licence this PC cannot use');
+    }
     // A valid answer ends any strikes
     update.rejected_since = null;
     update.last_rejected_at = null;
     update.rejection_count = 0;
     update.rejection_kind = null;
-    const license = verdict.license || {};
+    const license = signed?.valid
+      ? { ...verdict.license, features: signed.claims.features }
+      : verdict.license || {};
     if (typeof license.tier === 'string' && license.tier) {
       update.tier = license.tier.toLowerCase();
     }

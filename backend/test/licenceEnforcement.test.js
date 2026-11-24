@@ -8,6 +8,7 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { startTestServer } from './harness.js';
+import { freePlanToken } from './licenceSigning.js';
 
 const KEY = 'GOLD-ENFO-RCE1-2345-6789';
 const DAY = 24 * 60 * 60 * 1000;
@@ -28,12 +29,22 @@ const json = (status, body) =>
     status,
     headers: { 'content-type': 'application/json', ...(server.serverDate ? { date: server.serverDate.toUTCString() } : {}) },
   });
-const valid = (features = { ...PLAN, ...LIMITS }) => json(200, { success: true, data: { valid: true, license: { tier: 'PROFESSIONAL', tierCode: 'GOLD', features, expiresAt: '2027-12-31T00:00:00.000Z' } } });
+// A valid answer with the licence signed for this PC (issued at the test's clock)
+const valid = (features = { ...PLAN, ...LIMITS }) => json(200, {
+  success: true,
+  data: {
+    valid: true,
+    license: { tier: 'PROFESSIONAL', tierCode: 'GOLD', features, expiresAt: '2027-12-31T00:00:00.000Z' },
+    token: t.licenceToken({ licenseKey: KEY, tier: 'PROFESSIONAL', plan: 'GOLD', features, exp: '2027-12-31T00:00:00.000Z', aid: 'act-1', iat: localNow }),
+  },
+});
 const refused = (code, error = 'License has been revoked') => json(403, { success: false, code, error });
 
 async function fakeFetch(url, init = {}) {
   server.calls.push({ url, body: init.body ? JSON.parse(init.body) : null });
-  if (url.endsWith('/plans')) return json(200, { success: true, data: { plans: [FREE] } });
+  if (url.endsWith('/plans')) {
+    return json(200, { success: true, data: { plans: [FREE], freePlanToken: freePlanToken({ code: FREE.code, limits: FREE.limits, features: FREE.features }) } });
+  }
   return server.verify();
 }
 
@@ -59,7 +70,7 @@ async function checkAt(serverDate, answer, localAt = serverDate) {
 
 async function storeLicence(key = KEY) {
   const { status, body } = await t.request('POST', '/licenses/store', {
-    body: { license_key: key, tier: 'professional', plan_code: 'gold', features: PLAN, limits: { users: 10, branches: 3, products: -1 }, activation_id: 'act-1', expires_at: '2027-12-31T00:00:00.000Z' },
+    body: t.storeBody({ licenseKey: key, tier: 'professional', plan: 'gold', features: { ...PLAN, ...LIMITS }, aid: 'act-1', exp: '2027-12-31T00:00:00.000Z', iat: localNow }),
   });
   assert.equal(status, 201, JSON.stringify(body));
 }
