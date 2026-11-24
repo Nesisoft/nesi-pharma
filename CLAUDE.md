@@ -321,6 +321,13 @@ changes to backups/restore (they rely on Windows file locking).
   `inventory.edit_prices`. The refund dialog shows the server's amounts
   (`POST /returns/preview`). A customer's total purchases are worked out from their sales
   when read (the stored column is no longer updated).
+- What each sale line was paid is stored: `sale_items.paid_amount`, the sale total (cart
+  discount included) split over the lines by `allocate()` when sold (migration 030 filled
+  older sales with the same rule in SQL). Refunds give back a line's share of it for the
+  units returned so far, less what the line refunded before (never more than it was paid);
+  a refund is the sum of its lines. Product and category reports add up `paid_amount` and
+  refund lines, so they equal the sales totals. Receipts (screen, printed, text) all use
+  `receiptView()` in `src/services/receipt.js`.
 - Backups (`backend/src/services/backups.js`, routes `/api/v1/backups`, first-run restore
   under `/api/v1/setup/restore`): complete `.db` copies made with better-sqlite3
   `backup()` on the app's own connection, checked (quick_check + row counts) and rotated.
