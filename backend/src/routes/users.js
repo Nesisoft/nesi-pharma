@@ -15,8 +15,33 @@ import {
 } from '../constants/permissions.js';
 import { clearPermissionCache, loadPermissions, hasPermission } from '../middleware/permissions.js';
 import { isOrganizationBranch } from '../services/branchWrites.js';
+import { temporaryPassword } from '../services/temporaryPassword.js';
+import { CLEAR_LOCKOUT } from '../services/signInLockout.js';
+import { COUNTED_SALE_STATUSES } from '../services/salesMetrics.js';
+import { fromDbSum, toApi } from '../utils/moneyDb.js';
+import { divRound } from '../constants/money.js';
 
 const router = express.Router();
+
+// The setup owner account (is_deletable = 0) can't be demoted or deactivated
+const isOwnerAccount = (user) => user.is_deletable === 0 || user.is_deletable === false;
+
+// What an audit entry may record of a user update: never a password hash
+const auditableUserChanges = (changes) => {
+  const { password_hash: _hash, ...rest } = changes;
+  return rest;
+};
+
+const requestMeta = (req) => ({
+  ipAddress: req.ip || req.connection?.remoteAddress,
+  userAgent: req.headers['user-agent']
+});
+
+// A user of the caller's organization, or null
+const findOrganizationUser = (req, id) => db('users')
+  .where('id', id)
+  .where('organization_id', req.organizationId)
+  .first();
 
 const UNKNOWN_BRANCH = 'Choose one of your pharmacy\'s branches for this user';
 
@@ -263,8 +288,11 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
     // the pharmacy can never be locked out of its own system
     const changesAccess = (role !== undefined && role !== existing.role) ||
       (is_active !== undefined && !is_active);
-    if (changesAccess && (existing.is_deletable === 0 || existing.is_deletable === false)) {
+    if (changesAccess && isOwnerAccount(existing)) {
       return res.status(403).json(errorResponse('FORBIDDEN', 'The owner account cannot be demoted or deactivated'));
+    }
+    if (is_active !== undefined && !is_active && id === req.user.id) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'You cannot deactivate your own account'));
     }
 
     const updates = { updated_at: now() };
@@ -276,13 +304,23 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
 
     if (password) {
+      if (typeof password !== 'string' || password.length < 6) {
+        return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Password must be at least 6 characters'));
+      }
       updates.password_hash = await bcrypt.hash(password, 10);
       updates.password_reset_required = true;
+      Object.assign(updates, CLEAR_LOCKOUT);
     }
 
     await db('users').where('id', id).update(updates);
     if (changesAccess) {
       clearPermissionCache(id);
+    }
+    // A deactivated user, or one whose password was changed for them, is
+    // signed out everywhere (not the administrator's own session)
+    const signsOut = (is_active !== undefined && !is_active) || Boolean(password);
+    if (signsOut && id !== req.user.id) {
+      await db('sessions').where('user_id', id).delete();
     }
 
     const user = await db('users')
@@ -300,14 +338,153 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
       action: 'update',
       description: `Updated user ${existing.username}`,
       oldValues: { role: existing.role, is_active: existing.is_active },
-      newValues: updates,
-      ipAddress: req.ip || req.connection?.remoteAddress,
-      userAgent: req.headers['user-agent']
+      newValues: auditableUserChanges(updates),
+      ...requestMeta(req)
     });
 
     res.json(successResponse(user));
   } catch (error) {
     next(error);
+  }
+});
+
+const USER_COLUMNS = ['id', 'organization_id', 'branch_id', 'username', 'email', 'full_name', 'phone', 'role', 'is_active', 'last_login_at', 'created_at', 'updated_at'];
+
+// POST /api/v1/users/:id/reset-password - a temporary password for a user
+// who forgot theirs. The administrator sees it once in the answer (it isn't
+// kept or logged anywhere); the user must choose their own password when
+// they next sign in. Their sessions end and a sign-in lock is lifted.
+router.post('/:id/reset-password', requireRole('admin'), async (req, res, next) => {
+  try {
+    const existing = await findOrganizationUser(req, req.params.id);
+    if (!existing) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+    if (existing.id === req.user.id) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Change your own password in My Profile'));
+    }
+
+    const password = temporaryPassword();
+    await db('users').where('id', existing.id).update({
+      password_hash: await bcrypt.hash(password, 10),
+      password_reset_required: true,
+      password_reset_at: now(),
+      ...CLEAR_LOCKOUT,
+      updated_at: now()
+    });
+    await db('sessions').where('user_id', existing.id).delete();
+
+    await createAuditLog(db, {
+      organizationId: req.organizationId,
+      userId: req.user.id,
+      branchId: req.branchId,
+      entityType: 'user',
+      entityId: existing.id,
+      action: 'password_reset',
+      description: `Reset the password of ${existing.username}`,
+      ...requestMeta(req)
+    });
+
+    res.json(successResponse({ temporaryPassword: password }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// PUT /api/v1/users/:id/activate and /deactivate. A deactivated user can't
+// sign in and is signed out everywhere; nobody can deactivate themselves
+// or the setup owner account.
+async function setUserActive(req, res, next, active) {
+  try {
+    const existing = await findOrganizationUser(req, req.params.id);
+    if (!existing) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+    if (!active && existing.id === req.user.id) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'You cannot deactivate your own account'));
+    }
+    if (!active && isOwnerAccount(existing)) {
+      return res.status(403).json(errorResponse('FORBIDDEN', 'The owner account cannot be demoted or deactivated'));
+    }
+
+    if (Number(existing.is_active) !== (active ? 1 : 0)) {
+      await db('users').where('id', existing.id).update({ is_active: active ? 1 : 0, updated_at: now() });
+      clearPermissionCache(existing.id);
+      if (!active) {
+        await db('sessions').where('user_id', existing.id).delete();
+      }
+      await createAuditLog(db, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: req.branchId,
+        entityType: 'user',
+        entityId: existing.id,
+        action: active ? 'activate' : 'deactivate',
+        description: `${active ? 'Activated' : 'Deactivated'} user ${existing.username}`,
+        oldValues: { is_active: Number(existing.is_active) },
+        newValues: { is_active: active ? 1 : 0 },
+        ...requestMeta(req)
+      });
+    }
+
+    res.json(successResponse(await db('users').where('id', existing.id).first(USER_COLUMNS)));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+}
+
+router.put('/:id/activate', requireRole('admin'), (req, res, next) => setUserActive(req, res, next, true));
+router.put('/:id/deactivate', requireRole('admin'), (req, res, next) => setUserActive(req, res, next, false));
+
+export const USER_STATS_DAYS = 30;
+
+// GET /api/v1/users/:id/stats - the sales a user made over the last 30 days
+// (today included) and today, in this PC's days: how many and their total
+// (the reports' counted statuses, before refunds). Read through the
+// (branch_id, created_by, sale_date) index, so a busy till isn't held up.
+router.get('/:id/stats', async (req, res, next) => {
+  if (!canViewUser(req, req.params.id)) {
+    return res.status(403).json(errorResponse('FORBIDDEN', 'Insufficient permissions. Required: users.view'));
+  }
+  try {
+    const user = await findOrganizationUser(req, req.params.id);
+    if (!user) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const from = new Date(today);
+    from.setDate(from.getDate() - (USER_STATS_DAYS - 1));
+    const todayKey = today.toISOString();
+
+    const branches = await db('branches').where('organization_id', req.organizationId).pluck('id');
+    const row = branches.length
+      ? await db('sales')
+        .whereIn('branch_id', branches)
+        .where('created_by', user.id)
+        .where('sale_date', '>=', from.toISOString())
+        .whereIn('status', COUNTED_SALE_STATUSES)
+        .first(
+          db.raw('COUNT(*) AS sales'),
+          db.raw('SUM(total_amount) AS total'),
+          db.raw('SUM(CASE WHEN sale_date >= ? THEN 1 ELSE 0 END) AS today_sales', [todayKey]),
+          db.raw('SUM(CASE WHEN sale_date >= ? THEN total_amount ELSE 0 END) AS today_total', [todayKey])
+        )
+      : null;
+
+    const salesCount = Number(row?.sales) || 0;
+    const salesTotal = fromDbSum(row?.total);
+    res.json(successResponse({
+      days: USER_STATS_DAYS,
+      salesCount,
+      salesTotal: toApi(salesTotal),
+      averageSale: toApi(salesCount ? divRound(salesTotal, salesCount) : 0),
+      todayCount: Number(row?.today_sales) || 0,
+      todayTotal: toApi(fromDbSum(row?.today_total)),
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
   }
 });
 

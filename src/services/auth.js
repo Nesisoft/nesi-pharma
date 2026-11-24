@@ -12,6 +12,16 @@ import { clearRuntimeSettingsCache } from "./runtimeSettings";
 const log = createLogger("auth");
 
 /**
+ * Must this user choose a new password before using the app? Set for new
+ * users and after an administrator reset the password. The backend sends a
+ * boolean; older backends sent SQLite's 1.
+ */
+export const mustChangePassword = (user) => {
+	const flag = user?.password_reset_required;
+	return flag === true || flag === 1 || flag === "1";
+};
+
+/**
  * Login user via API
  */
 export async function login(username, password) {
@@ -32,7 +42,7 @@ export async function login(username, password) {
 			token,
 			organization,
 			branch,
-			passwordResetRequired: user.password_reset_required === true,
+			passwordResetRequired: mustChangePassword(user),
 		};
 	} catch (error) {
 		log.error("Login error:", error);
@@ -98,7 +108,7 @@ export async function changePassword(userId, oldPassword, newPassword) {
 }
 
 /**
- * Admin-initiated password reset
+ * Admin-initiated password reset: resolves to { temporaryPassword }
  */
 export async function resetUserPassword(adminUserId, targetUserId) {
 	try {
@@ -116,7 +126,7 @@ export async function resetUserPassword(adminUserId, targetUserId) {
 export async function requiresPasswordChange(userId) {
 	try {
 		const response = await api.auth.me();
-		return response.data?.user?.password_reset_required === true;
+		return mustChangePassword(response.data?.user);
 	} catch (error) {
 		log.error("Error checking password change requirement:", error);
 		return false;
@@ -124,7 +134,8 @@ export async function requiresPasswordChange(userId) {
 }
 
 /**
- * Complete password reset (after admin reset)
+ * Choose a new password after an administrator set or reset it. The user
+ * signed in with that password just now, so the backend doesn't ask for it.
  */
 export async function completePasswordReset(userId, newPassword) {
 	try {

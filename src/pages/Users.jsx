@@ -18,6 +18,7 @@ import {
   DollarSign,
   RefreshCw,
   Settings,
+  Copy,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
@@ -28,7 +29,7 @@ import {
   createUser,
   updateUser,
   deleteUser,
-  toggleUserStatus,
+  setUserActive,
   getUserStats,
   USER_ROLES,
   ROLE_LABELS,
@@ -153,9 +154,8 @@ export const Users = () => {
     }
   );
 
-  // Password reset state
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  // The temporary password of the last reset, shown once in the reset dialog
+  const [temporaryPassword, setTemporaryPassword] = useState('');
 
   // The cards count every user on the server
   const loadSummary = async () => {
@@ -196,13 +196,14 @@ export const Users = () => {
   };
 
   const handleToggleStatus = async (user) => {
+    const activate = Number(user.is_active) !== 1;
     try {
-      const newStatus = await toggleUserStatus(user.id, userId);
-      toast.success(`User ${newStatus === 1 ? 'activated' : 'deactivated'} successfully`);
+      await setUserActive(user.id, activate);
+      toast.success(`${user.full_name || user.username} ${activate ? 'activated' : 'deactivated'}`);
       loadUsers();
     } catch (error) {
-      console.error('Error toggling user status:', error);
-      toast.error('Failed to update user status');
+      console.error('Error changing user status:', error);
+      toast.error(error.message || 'Failed to update user status');
     }
   };
 
@@ -210,29 +211,28 @@ export const Users = () => {
     setSaving(true);
     try {
       const result = await adminResetPassword(userId, selectedUser.id);
-
-      // Show temporary password to admin
-      toast.success(
-        <div className="space-y-2">
-          <div className="font-bold">Password Reset Successfully</div>
-          <div className="font-mono bg-slate-100 dark:bg-slate-700 px-2 py-1 rounded">
-            Temporary Password: {result.temporaryPassword}
-          </div>
-          <div className="text-sm">User must change this password on next login</div>
-        </div>,
-        { duration: 10000 }
-      );
-
-      setShowResetPasswordModal(false);
-      setNewPassword('');
-      setConfirmNewPassword('');
-      setSelectedUser(null);
-      loadUsers(); // Reload to show updated status
+      setTemporaryPassword(result?.temporaryPassword || '');
+      loadUsers();
     } catch (error) {
       console.error('Error resetting password:', error);
       toast.error(error.message || 'Failed to reset password');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const closeResetPasswordModal = () => {
+    setShowResetPasswordModal(false);
+    setTemporaryPassword('');
+    setSelectedUser(null);
+  };
+
+  const copyTemporaryPassword = async () => {
+    try {
+      await navigator.clipboard.writeText(temporaryPassword);
+      toast.success('Password copied');
+    } catch {
+      toast.error('Could not copy it: write it down instead');
     }
   };
 
@@ -264,7 +264,7 @@ export const Users = () => {
 
     try {
       const [stats, permissions] = await Promise.all([
-        getUserStats(user.id, branchId),
+        getUserStats(user.id),
         getUserPermissions(user.id),
       ]);
       setUserStats(stats);
@@ -283,8 +283,7 @@ export const Users = () => {
 
   const openResetPasswordModal = (user) => {
     setSelectedUser(user);
-    setNewPassword('');
-    setConfirmNewPassword('');
+    setTemporaryPassword('');
     setShowResetPasswordModal(true);
   };
 
@@ -385,8 +384,8 @@ export const Users = () => {
             variant="ghost"
             icon={Key}
             onClick={() => openResetPasswordModal(row)}
-            title="Reset Password"
-            disabled={!isAdmin && row.id !== currentUser.id}
+            title={row.id === currentUser.id ? 'Change your own password in My Profile' : 'Reset Password'}
+            disabled={!isAdmin || row.id === currentUser.id}
           />
           {row.is_active === 1 ? (
             <Button
@@ -892,21 +891,21 @@ export const Users = () => {
             {userStats && (
               <div className="grid grid-cols-3 gap-4">
                 <div className="text-center p-3 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                  <p className="text-xs text-green-600 dark:text-green-400">Total Sales</p>
-                  <p className="text-lg font-bold text-green-900 dark:text-green-100">
-                    {userStats.totalSales}
+                  <p className="text-xs text-green-600 dark:text-green-400">Sales, last {userStats.days} days</p>
+                  <p className="text-lg font-bold text-green-900 dark:text-green-100" data-testid="user-stats-count">
+                    {userStats.salesCount}
                   </p>
                 </div>
                 <div className="text-center p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                  <p className="text-xs text-blue-600 dark:text-blue-400">Total Revenue</p>
-                  <p className="text-lg font-bold text-blue-900 dark:text-blue-100">
-                    {formatCurrency(userStats.totalRevenue)}
+                  <p className="text-xs text-blue-600 dark:text-blue-400">Sold, last {userStats.days} days</p>
+                  <p className="text-lg font-bold text-blue-900 dark:text-blue-100" data-testid="user-stats-total">
+                    {formatCurrency(userStats.salesTotal)}
                   </p>
                 </div>
                 <div className="text-center p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-                  <p className="text-xs text-purple-600 dark:text-purple-400">Today's Sales</p>
-                  <p className="text-lg font-bold text-purple-900 dark:text-purple-100">
-                    {userStats.todaySales}
+                  <p className="text-xs text-purple-600 dark:text-purple-400">Sales today</p>
+                  <p className="text-lg font-bold text-purple-900 dark:text-purple-100" data-testid="user-stats-today">
+                    {userStats.todayCount} ({formatCurrency(userStats.todayTotal)})
                   </p>
                 </div>
               </div>
@@ -980,53 +979,67 @@ export const Users = () => {
       {/* Reset Password Modal */}
       <Modal
         isOpen={showResetPasswordModal}
-        onClose={() => {
-          setShowResetPasswordModal(false);
-          setSelectedUser(null);
-        }}
+        onClose={closeResetPasswordModal}
         title="Reset Password"
         size="sm"
       >
-        <div className="space-y-4">
-          <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
-            <div className="flex items-start gap-3">
-              <Key className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-              <div>
-                <p className="font-medium text-amber-900 dark:text-amber-100">
-                  Reset password for {selectedUser?.full_name || selectedUser?.username}?
-                </p>
-                <p className="text-sm text-amber-700 dark:text-amber-300 mt-1">
-                  This will generate a temporary password that the user must change on next login.
-                </p>
-              </div>
+        {temporaryPassword ? (
+          <div className="space-y-4" data-testid="temporary-password-result">
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Give this password to {selectedUser?.full_name || selectedUser?.username}. They will
+              choose their own password when they sign in with it. It is not shown again.
+            </p>
+            <div className="flex items-center gap-2">
+              <code
+                className="flex-1 text-center text-xl font-mono tracking-wider bg-slate-100 dark:bg-slate-700 text-slate-900 dark:text-slate-100 px-3 py-2 rounded-lg select-all"
+                data-testid="temporary-password"
+              >
+                {temporaryPassword}
+              </code>
+              <Button variant="ghost" icon={Copy} onClick={copyTemporaryPassword} title="Copy" />
+            </div>
+            <div className="flex justify-end pt-4 border-t dark:border-slate-700">
+              <Button variant="primary" onClick={closeResetPasswordModal}>
+                Done
+              </Button>
             </div>
           </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+              <div className="flex items-start gap-3">
+                <Key className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-medium text-amber-900 dark:text-amber-100">
+                    Reset password for {selectedUser?.full_name || selectedUser?.username}?
+                  </p>
+                  <p className="text-sm text-amber-700 dark:text-amber-300 mt-1">
+                    Their current password stops working and they are signed out.
+                  </p>
+                </div>
+              </div>
+            </div>
 
-          <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-2">
-            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">What happens next:</p>
-            <ul className="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
-              <li>A random 8-character temporary password will be generated</li>
-              <li>You'll see the password (copy it to share with the user)</li>
-              <li>User must change the password on their next login</li>
-              <li>This action will be logged in the audit trail</li>
-            </ul>
-          </div>
+            <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-2">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">What happens next:</p>
+              <ul className="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
+                <li>You get a temporary password to give them</li>
+                <li>They choose their own password when they next sign in</li>
+                <li>If they were locked out after wrong passwords, they can sign in again</li>
+                <li>The reset is recorded in the audit trail</li>
+              </ul>
+            </div>
 
-          <div className="flex justify-end gap-3 pt-4 border-t dark:border-slate-700">
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setShowResetPasswordModal(false);
-                setSelectedUser(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={handleResetPassword} disabled={saving}>
-              {saving ? 'Resetting...' : 'Generate New Password'}
-            </Button>
+            <div className="flex justify-end gap-3 pt-4 border-t dark:border-slate-700">
+              <Button variant="ghost" onClick={closeResetPasswordModal}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={handleResetPassword} disabled={saving}>
+                {saving ? 'Resetting...' : 'Reset Password'}
+              </Button>
+            </div>
           </div>
-        </div>
+        )}
       </Modal>
     </div>
   );

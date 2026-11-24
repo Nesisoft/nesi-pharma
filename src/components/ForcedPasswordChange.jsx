@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { Modal, Input, Button } from '@/components/common';
 import { Lock, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { completePasswordReset } from '@/services/auth';
+import { useAuth } from '@/hooks/useAuth';
 import toast from 'react-hot-toast';
 
 export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
+  const { logout } = useAuth();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -79,7 +81,7 @@ export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
     <Modal
       isOpen={isOpen}
       onClose={() => {}} // Prevent closing - user must change password
-      title="Password Change Required"
+      title="Choose Your Password"
       size="md"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -89,10 +91,10 @@ export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
             <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
             <div>
               <p className="font-medium text-amber-900 dark:text-amber-100">
-                Your password has been reset
+                Your administrator set the password you signed in with
               </p>
               <p className="text-sm text-amber-700 dark:text-amber-300 mt-1">
-                For security reasons, you must create a new password before continuing.
+                Choose your own password before you continue. Nobody else should know it.
               </p>
             </div>
           </div>
@@ -190,7 +192,14 @@ export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
         </Button>
 
         <p className="text-xs text-center text-slate-500 dark:text-slate-400">
-          You cannot skip this step. A secure password is required.
+          You cannot skip this step.{' '}
+          <button
+            type="button"
+            className="underline hover:text-slate-700 dark:hover:text-slate-200"
+            onClick={() => logout()}
+          >
+            Sign out
+          </button>
         </p>
       </form>
     </Modal>

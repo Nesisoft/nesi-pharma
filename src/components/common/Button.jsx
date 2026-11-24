@@ -10,7 +10,9 @@ export const Button = ({
   disabled, 
   onClick, 
   type = 'button',
-  className = '' 
+  className = '',
+  // The tooltip, and the button's name for an icon-only button
+  title,
 }) => {
   const baseStyles = 'inline-flex items-center justify-center font-medium rounded-lg transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2';
   
@@ -34,6 +36,8 @@ export const Button = ({
       type={type}
       onClick={onClick}
       disabled={disabled}
+      title={title}
+      aria-label={children ? undefined : title}
       className={`
         ${baseStyles}
         ${variants[variant]}

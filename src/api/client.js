@@ -126,6 +126,10 @@ export const api = {
 		create: (data) => api.post("/users", data),
 		update: (id, data) => api.put(`/users/${id}`, data),
 		delete: (id) => api.delete(`/users/${id}`),
+		resetPassword: (id) => api.post(`/users/${id}/reset-password`, {}),
+		activate: (id) => api.put(`/users/${id}/activate`, {}),
+		deactivate: (id) => api.put(`/users/${id}/deactivate`, {}),
+		stats: (id) => api.get(`/users/${id}/stats`),
 	},
 
 	// Product Categories

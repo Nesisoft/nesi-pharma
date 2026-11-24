@@ -86,10 +86,13 @@ const chooseMethod = (method) => fireEvent.click(screen.getByDisplayValue(method
 // POST /returns/preview for the one line: the whole 30.00 back
 const fullPreview = { totalRefundAmount: 30, isFullRefund: true, lineAmounts: { 'line-1': 30 } };
 
+// The refund dialog's button (each row's icon button is also named Process Refund)
+const processRefundButton = () => screen.getAllByRole('button', { name: /Process Refund/ }).find((button) => button.textContent.includes('Process Refund'));
+
 // Choose a reason and refund, once the server's amount is in
 const refund = async () => {
   fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
-  const button = screen.getByRole('button', { name: /Process Refund/ });
+  const button = processRefundButton();
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
 };
@@ -243,7 +246,7 @@ describe('Sales: the refund dialog shows what the server will refund', () => {
     await openRefundDialog();
     await waitFor(() => expect(screen.getByTestId('refund-total')).toHaveTextContent('GHS 27.00'));
     fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
-    const button = screen.getByRole('button', { name: /Process Refund/ });
+    const button = processRefundButton();
     expect(button).toBeEnabled();
 
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '1' } });
@@ -271,10 +274,10 @@ describe('Sales: the refund dialog shows what the server will refund', () => {
     expect(await screen.findByText(/Cannot return more than was sold/)).toBeInTheDocument();
     expect(screen.getByTestId('refund-total')).toHaveTextContent('—');
     fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
-    expect(screen.getByRole('button', { name: /Process Refund/ })).toBeDisabled();
+    expect(processRefundButton()).toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(screen.getByTestId('refund-total')).toHaveTextContent('GHS 27.00'));
-    expect(screen.getByRole('button', { name: /Process Refund/ })).toBeEnabled();
+    expect(processRefundButton()).toBeEnabled();
   });
 });
