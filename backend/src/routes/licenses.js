@@ -20,12 +20,25 @@ import {
   applyPlanToFeatureConfig,
   deleteSetting,
   getCheckState,
+  getEnforcement,
   getLicenceCheckSummary,
   getRouteWaitMs,
   readSetting,
   startLicenceCheck,
   writeSetting,
 } from '../services/licenceCheck.js';
+import { entitlement } from '../services/entitlement.js';
+import { getDeviceId } from '../services/deviceId.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('licenses');
+
+// What licence enforcement keeps on a licence row: carried over when the
+// same key is stored again (a re-activation must not reset a downgrade)
+const ENFORCEMENT_COLUMNS = [
+  'rejected_since', 'last_rejected_at', 'rejection_count', 'rejection_kind',
+  'unreachable_since', 'unreachable_count', 'enforced_at', 'enforcement_reason', 'features_before_enforcement',
+];
 
 const router = express.Router();
 
@@ -87,7 +100,13 @@ router.get('/current', async (req, res, next) => {
       return res.json(successResponse(null));
     }
 
-    res.json(successResponse(forViewer(req, license)));
+    res.json(successResponse({
+      ...forViewer(req, license),
+      // Licence enforcement: { state: ok | warning | due | downgraded, kind, since, downgradeOn }
+      enforcement: await getEnforcement(db, license),
+      // What Settings > Features may switch on (null: not known)
+      entitlement: await entitlement(db, req.organizationId),
+    }));
   } catch (error) {
     next(error);
   }
@@ -181,7 +200,21 @@ router.post('/store', requireAdmin, async (req, res, next) => {
       updated_at: at
     };
 
-    await db.transaction(async (trx) => {
+    const carried = await db.transaction(async (trx) => {
+      // The same key stored again (a re-activation) keeps its strikes and
+      // any downgrade: only a valid answer from the licence server ends them
+      const sameKey = await trx('licenses')
+        .where('organization_id', req.organizationId)
+        .whereIn('status', LIVE_STATUSES)
+        .where('license_key', license_key)
+        .orderBy('activated_at', 'desc')
+        .first();
+      if (sameKey) {
+        for (const column of ENFORCEMENT_COLUMNS) {
+          if (sameKey[column] !== undefined && sameKey[column] !== null) license[column] = sameKey[column];
+        }
+      }
+
       // Retire the licence this one replaces
       await trx('licenses')
         .where('organization_id', req.organizationId)
@@ -196,7 +229,7 @@ router.post('/store', requireAdmin, async (req, res, next) => {
         .where('id', req.organizationId)
         .update({ subscription_tier: license.tier, license_key: null, updated_at: at });
 
-      if (license.status === 'active' && planComplete) {
+      if (license.status === 'active' && planComplete && !license.enforced_at) {
         // A new licence starts from its plan as it is
         const plan = toAppFeatures(planFeatures);
         await writeSetting(trx, req.organizationId, FEATURE_CONFIG_KEY, plan, at);
@@ -208,7 +241,14 @@ router.post('/store', requireAdmin, async (req, res, next) => {
           appliedAt: at,
         }, at);
       }
+      return Boolean(sameKey && (license.enforced_at || license.rejected_since));
     });
+
+    // A licence carrying enforcement: ask the server now (a valid answer
+    // puts everything back)
+    if (carried) {
+      startLicenceCheck({ force: true }).promise.catch((error) => log.warn({ err: error }, 'Licence check after storing failed'));
+    }
 
     res.status(201).json(successResponse(forViewer(req, license)));
   } catch (error) {
@@ -353,6 +393,18 @@ router.get('/check', async (req, res, next) => {
   try {
     const state = getCheckState();
     res.json(successResponse({ ...state, licence: await getLicenceCheckSummary(db, req.organizationId) }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/licenses/device
+// This PC's device id (services/deviceId.js), sent with an activation so
+// the licence server knows this PC by the id its checks send. Admins only,
+// like activation itself.
+router.get('/device', requireAdmin, async (req, res, next) => {
+  try {
+    res.json(successResponse({ deviceId: getDeviceId() }));
   } catch (error) {
     next(error);
   }

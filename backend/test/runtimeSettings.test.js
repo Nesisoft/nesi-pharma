@@ -20,11 +20,26 @@ before(async () => {
   ({ ROLE_DEFAULT_PERMISSIONS } = await import('../src/constants/permissions.js'));
   t = await startTestServer({ roles: ['admin', 'pharmacist', 'technician', 'cashier', 'accountant', 'inventory_manager'] });
   helpers = await import('../src/utils/helpers.js');
+  await storeLicence();
 });
 
 after(async () => {
   await t?.close();
 });
+
+// A licence whose plan includes cash-up and refunds: Settings > Features can
+// only switch on what the licence allows
+async function storeLicence() {
+  const { status, body } = await t.request('POST', '/licenses/store', {
+    body: {
+      license_key: 'PLAN-CASH-UP-TEST-0001',
+      tier: 'standard',
+      features: { cashReconciliation: true, salesRefund: true },
+      limits: { users: -1, branches: -1, products: -1 },
+    },
+  });
+  assert.equal(status, 201, JSON.stringify(body));
+}
 
 // Save a setting the way Settings does (POST /system-settings as an admin)
 async function saveSetting(key, value, type = 'string') {

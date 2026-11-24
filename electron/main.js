@@ -16,6 +16,7 @@ import {
   Notification,
   screen,
   autoUpdater as nativeAutoUpdater,
+  net as electronNet,
 } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
@@ -27,6 +28,7 @@ import { createMenu } from './menu.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 import { loadWindowState, trackWindowState } from './windowState.js';
 import { licenceServerUrl } from './licenceServer.js';
+import { relayLicenceRequest } from './licenceRelay.js';
 import { createCloseFlow, closingWindowText } from './closeFlow.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -308,6 +310,10 @@ function spawnBackend(nodeExecutable, port) {
       // (backend/src/services/licenceCheck.js): the address the renderer
       // was built with
       LICENSE_API_URL: licenceServerUrl({ isPackaged: app.isPackaged, env: process.env }),
+      // The backend's licence requests come back here to be sent with
+      // Electron's network stack, so Windows' proxy settings apply
+      // (electron/licenceRelay.js)
+      ADUROFIE_NET_RELAY: '1',
       // Trust the Windows certificate store too, as the renderer does: antivirus
       // HTTPS scanning, common on pharmacy PCs, signs with its own certificate,
       // which Node's built-in list doesn't have
@@ -385,6 +391,15 @@ function spawnBackend(nodeExecutable, port) {
     });
 
     child.on('message', async (message) => {
+      if (message?.type === 'licence-fetch') {
+        // A licence check or the free plan: sent with net.fetch (proxy-aware)
+        const result = await relayLicenceRequest(message, {
+          licenceServer: licenceServerUrl({ isPackaged: app.isPackaged, env: process.env }),
+          fetchImpl: (...args) => electronNet.fetch(...args),
+        });
+        if (child.connected) child.send(result);
+        return;
+      }
       if (message?.type === 'progress') {
         // A long migration at start-up (backend/src/db/migrations): keep
         // waiting while it reports, and show how far it is

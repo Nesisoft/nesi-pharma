@@ -4,8 +4,21 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
+import { entitlement, clampToEntitlement } from '../services/entitlement.js';
+import { FREE_PLAN_KEY } from '../services/freePlan.js';
 
 const router = express.Router();
+
+// Kept by the licence check and activation, never edited from Settings:
+// what plan was applied, the licence notice, the cached free plan
+const RESERVED_KEYS = new Set(['plan_features_applied', 'licence_notice', FREE_PLAN_KEY]);
+const FEATURE_CONFIG_KEY = 'feature_config';
+
+function reserved(res, key) {
+  return res
+    .status(403)
+    .json(errorResponse('RESERVED_SETTING', `The ${key} setting is kept by the licence and can't be changed here.`));
+}
 
 router.use(authenticate);
 router.use(tenantIsolation);
@@ -74,6 +87,26 @@ router.post('/', requirePermission('settings.edit_general'), async (req, res, ne
     if (!setting_key) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Setting key is required'));
     }
+    if (RESERVED_KEYS.has(setting_key)) return reserved(res, setting_key);
+
+    // Feature switches: on only within what the licence allows (a feature
+    // outside the plan, or switched off by licence enforcement, stays off)
+    let value = setting_value;
+    if (setting_key === FEATURE_CONFIG_KEY) {
+      let parsed = value;
+      if (typeof parsed === 'string') {
+        try {
+          parsed = JSON.parse(parsed);
+        } catch {
+          return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Feature settings must be a JSON object'));
+        }
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Feature settings must be a JSON object'));
+      }
+      const { features: entitled } = await entitlement(db, req.organizationId);
+      value = clampToEntitlement(parsed, entitled);
+    }
 
     // Check if setting exists
     const existing = await db('system_settings')
@@ -81,9 +114,9 @@ router.post('/', requirePermission('settings.edit_general'), async (req, res, ne
       .where('setting_key', setting_key)
       .first();
 
-    const valueToStore = typeof setting_value === 'object'
-      ? JSON.stringify(setting_value)
-      : setting_value;
+    const valueToStore = typeof value === 'object'
+      ? JSON.stringify(value)
+      : value;
 
     if (existing) {
       // Update existing setting
@@ -122,6 +155,7 @@ router.post('/', requirePermission('settings.edit_general'), async (req, res, ne
 router.delete('/:key', requirePermission('settings.edit_general'), async (req, res, next) => {
   try {
     const { key } = req.params;
+    if (RESERVED_KEYS.has(key)) return reserved(res, key);
 
     const deleted = await db('system_settings')
       .where('organization_id', req.organizationId)
