@@ -26,6 +26,7 @@ import { spawn, execSync } from 'child_process';
 import fs from 'fs';
 import { createMenu } from './menu.js';
 import { withDevTools } from './devTools.js';
+import { isDevelopmentRun, externalBackendUrl } from './runMode.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 import { loadWindowState, trackWindowState } from './windowState.js';
 import { licenceServerUrl } from './licenceServer.js';
@@ -44,8 +45,8 @@ let closingView = null;
 let backendProcess = null;
 let tray = null;
 
-// Environment detection
-const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+// A development run, not an installed app (never decided by NODE_ENV: runMode.js)
+const isDev = isDevelopmentRun({ isPackaged: app.isPackaged });
 const FRONTEND_PORT = process.env.FRONTEND_PORT || 5173;
 
 /**
@@ -97,9 +98,10 @@ const updatesEnabled = !isDev && !USER_DATA_OVERRIDE;
  */
 const BACKEND_HOST = '127.0.0.1';
 const PREFERRED_BACKEND_PORT = parsePort(process.env.BACKEND_PORT, 0);
-// Development only: use a backend you started yourself (e.g. `npm run dev`
-// in backend/) instead of spawning one, e.g. BACKEND_URL=http://127.0.0.1:3001
-const EXTERNAL_BACKEND_URL = isDev ? process.env.BACKEND_URL : undefined;
+// Development runs only: use a backend you started yourself (e.g. `npm run dev`
+// in backend/) instead of spawning one, e.g. BACKEND_URL=http://127.0.0.1:3001.
+// An installed app ignores it (runMode.js).
+const EXTERNAL_BACKEND_URL = externalBackendUrl({ isPackaged: app.isPackaged, env: process.env });
 const BACKEND_INSTANCE_ID = crypto.randomUUID();
 const BACKEND_CLIENT_TOKEN = crypto.randomBytes(32).toString('hex');
 const BACKEND_READY_TIMEOUT_MS = 60000;
