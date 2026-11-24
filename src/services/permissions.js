@@ -50,6 +50,7 @@ export const PERMISSION_LABELS = {
 	"inventory.adjust_stock": "Adjust Stock Levels",
 	"inventory.view_cost_prices": "View Cost Prices",
 	"inventory.manage_batches": "Manage Batches & Expiry",
+	"inventory.edit_prices": "Change Selling Prices",
 
 	// Suppliers
 	"suppliers.view": "View Suppliers",
@@ -141,6 +142,7 @@ export const PERMISSION_GROUPS = {
 		"inventory.adjust_stock",
 		"inventory.view_cost_prices",
 		"inventory.manage_batches",
+		"inventory.edit_prices",
 	],
 	Suppliers: [
 		"suppliers.view",

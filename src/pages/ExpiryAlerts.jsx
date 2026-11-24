@@ -13,9 +13,11 @@ import {
 } from '@/services/expiryAlerts';
 import { api } from '@/api/client';
 import toast from 'react-hot-toast';
+import { discountedPrice } from '@/utils/money';
 
 export const ExpiryAlerts = () => {
-  const { branchId, user } = useAuth();
+  const { branchId, user, hasPermission } = useAuth();
+  const canEditPrices = hasPermission('inventory.edit_prices');
   const { isEnabled: expiryAlertsEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.EXPIRY_ALERTS);
 
   const [alerts, setAlerts] = useState([]);
@@ -131,9 +133,8 @@ export const ExpiryAlerts = () => {
 
     setIsApplyingDiscount(true);
     try {
-      const newPrice = selectedItem.selling_price * (1 - discountPercent / 100);
       await api.patch(`/inventory/${selectedItem.id}`, {
-        selling_price: newPrice.toFixed(2),
+        selling_price: discountedPrice(selectedItem.selling_price, discountPercent),
         notes: `Discounted ${discountPercent}% due to approaching expiry (${selectedItem.expiry_date_formatted})`
       });
       toast.success(`${discountPercent}% discount applied to ${selectedItem.product_name}`);
@@ -142,7 +143,7 @@ export const ExpiryAlerts = () => {
       loadData();
     } catch (error) {
       console.error('Error applying discount:', error);
-      toast.error('Failed to apply discount');
+      toast.error(error.message || 'Failed to apply discount');
     } finally {
       setIsApplyingDiscount(false);
     }
@@ -270,13 +271,15 @@ export const ExpiryAlerts = () => {
                 ) : (
                   // Not expired yet - show all options
                   <>
-                    <button
-                      onClick={() => openDiscountModal(row)}
-                      className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
-                    >
-                      <Tag className="w-4 h-4" />
-                      Apply Discount
-                    </button>
+                    {canEditPrices && (
+                      <button
+                        onClick={() => openDiscountModal(row)}
+                        className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
+                      >
+                        <Tag className="w-4 h-4" />
+                        Apply Discount
+                      </button>
+                    )}
                     <button
                       onClick={() => openReturnModal(row)}
                       className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
@@ -590,8 +593,8 @@ export const ExpiryAlerts = () => {
                 </span>
               </div>
               <div className="flex justify-between text-sm text-slate-600 dark:text-slate-400">
-                <span>New Price: {formatCurrency(selectedItem.selling_price * (1 - discountPercent / 100))}</span>
-                <span>Save: {formatCurrency(selectedItem.selling_price * discountPercent / 100)}</span>
+                <span>New Price: {formatCurrency(discountedPrice(selectedItem.selling_price, discountPercent))}</span>
+                <span>Save: {formatCurrency(selectedItem.selling_price - discountedPrice(selectedItem.selling_price, discountPercent))}</span>
               </div>
             </div>
 

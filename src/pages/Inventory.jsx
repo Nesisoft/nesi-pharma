@@ -61,8 +61,9 @@ export const Inventory = () => {
       product_id: [ValidationRules.required],
       batch_number: [ValidationRules.required],
       quantity: [ValidationRules.required, ValidationRules.positive, ValidationRules.integer],
-      cost_price: [ValidationRules.required, ValidationRules.positive],
-      selling_price: [ValidationRules.required, ValidationRules.positive],
+      // Whole pesewas, as the server requires
+      cost_price: [ValidationRules.required, ValidationRules.positive, ValidationRules.decimalPlaces(2)],
+      selling_price: [ValidationRules.required, ValidationRules.positive, ValidationRules.decimalPlaces(2)],
       expiry_date: [ValidationRules.date, ValidationRules.futureDate],
       date_received: [ValidationRules.required, ValidationRules.date],
     },
