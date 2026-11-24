@@ -25,6 +25,7 @@ import crypto from 'crypto';
 import { spawn, execSync } from 'child_process';
 import fs from 'fs';
 import { createMenu } from './menu.js';
+import { withDevTools } from './devTools.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 import { loadWindowState, trackWindowState } from './windowState.js';
 import { licenceServerUrl } from './licenceServer.js';
@@ -747,11 +748,11 @@ function createSplashWindow() {
     center: true,
     skipTaskbar: false,
     alwaysOnTop: true,
-    webPreferences: {
+    webPreferences: withDevTools({
       preload: path.join(__dirname, 'splashPreload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-    },
+    }, { isPackaged: app.isPackaged }),
     icon: path.join(__dirname, '..', 'public', 'icon.png'),
   });
 
@@ -801,12 +802,12 @@ function showClosingWindow(view) {
     show: false,
     title: closingView.windowTitle,
     backgroundColor: '#1e40af',
-    webPreferences: {
+    webPreferences: withDevTools({
       preload: path.join(__dirname, 'closingPreload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-    },
+    }, { isPackaged: app.isPackaged }),
     icon: path.join(__dirname, '..', 'public', 'icon.png'),
   });
   const win = closingWindow;
@@ -940,12 +941,13 @@ function createWindow() {
     y,
     minWidth: 1024,
     minHeight: 768,
-    webPreferences: {
+    // No developer tools in an installed app (electron/devTools.js)
+    webPreferences: withDevTools({
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-    },
+    }, { isPackaged: app.isPackaged }),
     icon: path.join(__dirname, '..', 'public', 'icon.png'),
     show: false, // Don't show until ready
     titleBarStyle: 'default',
@@ -1119,10 +1121,10 @@ function setupIpcHandlers() {
       // Create a hidden window for printing
       const printWindow = new BrowserWindow({
         show: false,
-        webPreferences: {
+        webPreferences: withDevTools({
           nodeIntegration: false,
           contextIsolation: true,
-        },
+        }, { isPackaged: app.isPackaged }),
       });
 
       // Load the HTML content

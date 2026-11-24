@@ -178,10 +178,13 @@ supplier returns with credit notes, reorder-to-PO.
   user agent, offline grace period, renewals and expiry reminders.
 - Licence enforcement shipped in 1.3.0 (strikes, 14-day countdown, free plan, restore on a
   valid answer; see CLAUDE.md). Still open:
-  - Packaged builds keep View > Toggle Developer Tools: an admin can call the local API and
-    store any key (not_found answers are warnings only, so a made-up key keeps its
-    features). Remove DevTools from packaged builds, or have `/licenses/store` ask the
-    licence server itself.
+  - A made-up key: installed apps have no developer tools any more (`electron/devTools.js`),
+    but someone at the PC can still edit `pharmacy.db` (it is not encrypted), start the
+    app with `--remote-debugging-port` or `--inspect`, or run it as Node
+    (`ELECTRON_RUN_AS_NODE`; the Electron fuses are left at their defaults, and turning
+    them off needs a full installer and update test), and not_found answers are warnings only.
+    Only signed licence tokens (see 1.6) close this; until then, consider having
+    `/licenses/store` ask the licence server itself.
   - Device binding: verify checks the activation id, not the device, so a restored copy
     verifies on any PC; activation-inactive answers are warnings only until it lands.
   - Limits (users, branches, products) are checked only in the UI; a downgraded pharmacy
