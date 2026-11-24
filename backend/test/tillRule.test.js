@@ -15,11 +15,26 @@ let helpers;
 before(async () => {
   t = await startTestServer();
   helpers = await import('../src/utils/helpers.js');
+  await storeLicence();
 });
 
 after(async () => {
   await t?.close();
 });
+
+// A licence whose plan includes cash-up and refunds: Settings > Features can
+// only switch on what the licence allows
+async function storeLicence() {
+  const { status, body } = await t.request('POST', '/licenses/store', {
+    body: {
+      license_key: 'PLAN-CASH-UP-TEST-0001',
+      tier: 'standard',
+      features: { cashReconciliation: true, salesRefund: true },
+      limits: { users: -1, branches: -1, products: -1 },
+    },
+  });
+  assert.equal(status, 201, JSON.stringify(body));
+}
 
 async function saveSetting(key, value, type) {
   const { status, body } = await t.request('POST', '/system-settings', {

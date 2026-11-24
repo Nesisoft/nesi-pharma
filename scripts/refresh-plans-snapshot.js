@@ -1,5 +1,5 @@
 /**
- * Check or refresh the built-in plans (src/config/plansSnapshot.json): the
+ * Check or refresh the built-in plans (backend/src/constants/plansSnapshot.json): the
  * plans a PC shows and uses before it has ever reached the licence server.
  * Run it before every release:
  *
@@ -29,7 +29,7 @@ import {
 } from '../src/config/planSnapshotTools.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SNAPSHOT_FILE = path.resolve(__dirname, '../src/config/plansSnapshot.json');
+const SNAPSHOT_FILE = path.resolve(__dirname, '../backend/src/constants/plansSnapshot.json');
 
 // The licence server on Render sleeps when idle and takes up to a minute to
 // wake; meanwhile its proxy answers 502/503/504, so those are asked again
@@ -41,8 +41,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function usage() {
   console.log('Usage: node scripts/refresh-plans-snapshot.js --check | --write');
-  console.log('  --check  compare src/config/plansSnapshot.json with the live plans');
-  console.log('  --write  record the live plans in src/config/plansSnapshot.json');
+  console.log('  --check  compare backend/src/constants/plansSnapshot.json with the live plans');
+  console.log('  --write  record the live plans in backend/src/constants/plansSnapshot.json');
 }
 
 function plansUrl() {
@@ -127,7 +127,7 @@ async function main() {
     }
     console.log(`The live plans differ from the built-in plans (recorded ${current?.recordedAt || 'never'}):`);
     for (const line of changes) console.log(`  - ${line}`);
-    console.log('Run `npm run plans:snapshot` to record them, then review and commit src/config/plansSnapshot.json.');
+    console.log('Run `npm run plans:snapshot` to record them, then review and commit backend/src/constants/plansSnapshot.json.');
     return 1;
   }
 

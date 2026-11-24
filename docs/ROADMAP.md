@@ -176,23 +176,26 @@ supplier returns with credit notes, reorder-to-PO.
 - Commit Prisma migrations (currently gitignored; production uses `db push`).
 - Signed licence tokens (see 1.6), device fingerprint stronger than localStorage +
   user agent, offline grace period, renewals and expiry reminders.
-- Licence enforcement (next step after 1.2.0's re-check, which only warns about revoked,
-  suspended, expired and pharmacy-inactive answers): decide the downgrade (two answers
-  some time apart, free plan via `mergePlanFeatures`, whether backups stay on every plan),
-  and first add a renew/extend action in the admin platform (activation renews `expiresAt`
-  on every new activation; an expired licence can't be extended).
-- Admin platform: verify ignores the device (a restored copy verifies on any PC); send a
-  machine `code` with verify errors; answer 500 instead of valid with `features: {}` when
-  the plan can't be read; refuse SUSPENDED at activation.
-- The licence check uses Node's fetch, which ignores the Windows proxy/PAC: a pharmacy
-  behind a proxy never verifies. Fallback: Electron `net.fetch` in the main process.
+- Licence enforcement shipped in 1.3.0 (strikes, 14-day countdown, free plan, restore on a
+  valid answer; see CLAUDE.md). Still open:
+  - Packaged builds keep View > Toggle Developer Tools: an admin can call the local API and
+    store any key (not_found answers are warnings only, so a made-up key keeps its
+    features). Remove DevTools from packaged builds, or have `/licenses/store` ask the
+    licence server itself.
+  - Device binding: verify checks the activation id, not the device, so a restored copy
+    verifies on any PC; activation-inactive answers are warnings only until it lands.
+  - Limits (users, branches, products) are checked only in the UI; a downgraded pharmacy
+    keeps what it has over the free plan's limits.
+- Admin platform: answer 500 instead of valid with `features: {}` when the plan can't be
+  read; refuse SUSPENDED at activation.
 - The free plan is applied only when a session with `settings.edit_general` signs in, so
   an unlicensed PC where only cashiers sign in never gets free-plan changes; move it to
   the backend. Sign-in checks are limited to one an hour per PC (consider longer, or
   pruning LicenseVerification rows on the admin platform).
 - Databases from 1.1.0 still hold the full key in `organizations.license_key` (masked in
   responses, never read): clear or drop it in a later migration.
-- Apart from `backupRestore`, plan features are enforced only in the UI, not by the backend.
+- Apart from `backupRestore` and the Settings clamp (`feature_config` can't go past the
+  entitlement), plan features are enforced only in the UI, not by the routes.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
 - Business features: Paystack / mobile-money subscription billing, install heartbeat and

@@ -77,12 +77,12 @@ describe('Locked feature messages', () => {
     });
 
     it('tells a free-plan pharmacy that a free feature is switched off instead of asking it to buy a plan', async () => {
-      // Expiry alerts are in the free plan; the page only shows when they are off
+      // Stock adjustments are in the free plan; the page only shows when they are off
       getCurrentLicense.mockResolvedValue(freePlan());
-      renderLocked(<FeatureUpgradePage feature="expiryAlerts" featureName="Expiry Alerts" />);
+      renderLocked(<FeatureUpgradePage feature="stockAdjustments" featureName="Stock Adjustments" />);
 
       expect(
-        await screen.findByText('Expiry Alerts is included in your plan but is switched off on this PC.')
+        await screen.findByText('Stock Adjustments is included in your plan but is switched off on this PC.')
       ).toBeInTheDocument();
       expect(screen.queryByText(/Standard|Professional|upgrade/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /see plans|switch it on/i })).not.toBeInTheDocument();

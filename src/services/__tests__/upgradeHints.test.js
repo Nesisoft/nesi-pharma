@@ -14,7 +14,7 @@ import {
 import { builtinComparison, normalizePlans } from '../plans';
 import { FEATURES_CHANGED_EVENT } from '@/config/features';
 
-// The plans recorded from the licence server (src/config/plansSnapshot.json):
+// The plans recorded from the licence server (backend/src/constants/plansSnapshot.json):
 // Standard has no sales analytics, Professional has everything
 const comparison = builtinComparison();
 const standard = { planCode: 'standard', known: true, features: { salesRefund: true, dashboardAnalytics: true, expiryAlerts: true, auditLog: false } };
@@ -41,10 +41,10 @@ describe('Upgrade messages', () => {
     it('tells a user who can\'t open Settings what to ask, with no link', () => {
       const hint = upgradeHint('dashboardAnalytics', { entitlement: { ...standard, planCode: 'basic', features: {} }, comparison, ...cashier });
 
-      expect(hint.message).toBe('Dashboard Analytics is included in the Standard plan.');
+      expect(hint.message).toBe('Dashboard Analytics is included in the Professional plan.');
       expect(hint.action).toBeNull();
-      expect(hint.note).toBe('Ask your administrator about the Standard plan.');
-      expect(hint.text).toBe('Dashboard Analytics is included in the Standard plan. Ask your administrator about the Standard plan.');
+      expect(hint.note).toBe('Ask your administrator about the Professional plan.');
+      expect(hint.text).toBe('Dashboard Analytics is included in the Professional plan. Ask your administrator about the Professional plan.');
     });
 
     it('uses the plans table\'s name for the feature, and the page\'s name when it has its own', () => {
@@ -54,6 +54,19 @@ describe('Upgrade messages', () => {
       expect(
         upgradeHint('advancedReporting', { entitlement: standard, comparison, ...admin, subject: 'Product Performance' }).message
       ).toBe('Product Performance is included in the Professional plan.');
+    });
+
+    it('blames the licence, not the plan, while licence enforcement has the pharmacy on the free plan', () => {
+      const downgraded = { planCode: 'professional', known: true, downgraded: true, features: { stockAdjustments: true } };
+
+      const hint = upgradeHint('salesAnalytics', { entitlement: downgraded, comparison, ...admin });
+      expect(hint).toMatchObject({
+        reason: 'not_in_plan',
+        message: 'Sales Analytics is switched off while this pharmacy\'s licence is on the free plan.',
+        action: { label: 'Open licence settings', to: PLANS_LINK },
+        note: null,
+      });
+      expect(upgradeHint('salesAnalytics', { entitlement: downgraded, comparison, ...cashier }).note).toBe('Ask your administrator about the licence.');
     });
 
     it('says "a higher plan" when no plan on offer includes it', () => {
@@ -163,7 +176,7 @@ describe('The pharmacy\'s plan for the messages', () => {
   it('is read once per session from the licence, and again after the features change', async () => {
     getCurrentLicense.mockResolvedValue({ planCode: 'standard', features: { salesRefund: true }, featuresKnown: true });
 
-    expect(await getPlanEntitlement()).toEqual({ planCode: 'standard', features: { salesRefund: true }, known: true });
+    expect(await getPlanEntitlement()).toEqual({ planCode: 'standard', features: { salesRefund: true }, known: true, downgraded: false });
     await getPlanEntitlement();
     expect(getCurrentLicense).toHaveBeenCalledTimes(1);
 
@@ -187,6 +200,6 @@ describe('The pharmacy\'s plan for the messages', () => {
   it('is not known, without throwing, when the licence can\'t be read', async () => {
     getCurrentLicense.mockRejectedValue(new Error('Backend not ready'));
 
-    expect(await getPlanEntitlement()).toEqual({ planCode: null, features: null, known: false });
+    expect(await getPlanEntitlement()).toEqual({ planCode: null, features: null, known: false, downgraded: false });
   });
 });

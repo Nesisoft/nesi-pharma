@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -28,8 +28,13 @@ vi.mock('@/hooks/useAuth', () => ({
       auth.user?.role === 'admin' || required.some((permission) => auth.permissions.includes(permission)),
   }),
 }));
+// Cash Reconciliation is on unless a test switches it off
+const feature = vi.hoisted(() => ({ enabled: true }));
 vi.mock('@/hooks/useFeature', () => ({
-  useFeature: () => ({ isEnabled: true, loading: false }),
+  useFeature: () => ({ isEnabled: feature.enabled, loading: false }),
+}));
+vi.mock('@/components/common/FeatureUpgradePage', () => ({
+  FeatureUpgradePage: ({ featureName }) => <div>Upgrade page: {featureName}</div>,
 }));
 vi.mock('@/services/cashReconciliation', () => ({
   openCashSession: vi.fn(),
@@ -376,6 +381,63 @@ describe('Cash Reconciliation page', () => {
       expect(
         screen.getByText(/2 cash refunds in this branch today \(GHS 42\.00\) were paid out while no cash session was open\. They are not taken off any cash-up\./)
       ).toBeInTheDocument();
+    });
+  });
+
+  // Switched off (the plan, licence enforcement or Settings > Features)
+  // while tills were open
+  describe('with Cash Reconciliation switched off', () => {
+    beforeEach(() => {
+      feature.enabled = false;
+    });
+    afterEach(() => {
+      feature.enabled = true;
+    });
+
+    it('lets a cashier count and close the session left open, and nothing else', async () => {
+      signIn('cashier', ['pos.access', 'pos.process_sale']);
+      getCurrentSession.mockResolvedValue(CASHIER_TILL);
+      history({ open: [CASHIER_TILL] });
+      await renderPage();
+
+      expect(screen.getByText(/Cash Reconciliation is switched off for this pharmacy, but a cash session is still open\./)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open Session Now' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Session History')).not.toBeInTheDocument();
+      expect(screen.getByText('You')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 110.00');
+      fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
+      getCurrentSession.mockResolvedValue(null);
+      history();
+      const dialog = screen.getByText('End Cash Session').closest('.relative');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
+
+      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 110, notes: '' }));
+      // Nothing left open: the page a switched-off feature shows
+      expect(await screen.findByText('Upgrade page: Cash Reconciliation')).toBeInTheDocument();
+    });
+
+    it('lets a user who closes other tills close the ones left open', async () => {
+      signIn('admin');
+      history({ open: [CASHIER_TILL] });
+      await renderPage();
+
+      expect(screen.getByText(USERS.cashier.full_name)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(await screen.findByText(`Close ${USERS.cashier.full_name}'s Cash Session`)).toBeInTheDocument();
+    });
+
+    it('shows the switched-off page when no till is open', async () => {
+      signIn('cashier', ['pos.access', 'pos.process_sale']);
+      render(
+        <MemoryRouter>
+          <CashReconciliation />
+        </MemoryRouter>
+      );
+
+      expect(await screen.findByText('Upgrade page: Cash Reconciliation')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
     });
   });
 });

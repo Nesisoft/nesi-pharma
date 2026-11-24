@@ -1,5 +1,5 @@
 /**
- * The built-in plans (src/config/plansSnapshot.json) are a recorded answer of
+ * The built-in plans (backend/src/constants/plansSnapshot.json) are a recorded answer of
  * the licence server's GET /api/public/license/plans. These helpers check,
  * write and compare that answer. They are pure (no network, no files), so the
  * refresh script (scripts/refresh-plans-snapshot.js, `npm run plans:check` /

@@ -172,7 +172,7 @@ describe('Dashboard', () => {
     renderDashboard();
 
     expect(
-      await screen.findByText('Dashboard Analytics is included in the Standard plan. Ask your administrator about the Standard plan.')
+      await screen.findByText('Dashboard Analytics is included in the Professional plan. Ask your administrator about the Professional plan.')
     ).toBeInTheDocument();
     // A cashier can't open Settings: no link to it
     expect(screen.queryByRole('link', { name: /see plans|upgrade/i })).toBeNull();

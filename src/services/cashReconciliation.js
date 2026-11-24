@@ -178,6 +178,18 @@ export const getVarianceStatus = (absVariance) => {
 /**
  * Get session history
  */
+/**
+ * Is there a till this user should close (their own open session, or, for
+ * a user who closes other tills, any open session in the branch)? Used to
+ * keep Cash Reconciliation reachable while the feature is switched off.
+ */
+export const hasTillToClose = async ({ branchId, userId, canUseTill, canCloseOthers }) => {
+	if (canUseTill && (await getCurrentSession(branchId, userId))) return true;
+	if (!canCloseOthers) return false;
+	const open = await getSessionHistory(branchId, { status: "open", limit: 1 });
+	return open.length > 0;
+};
+
 export const getSessionHistory = async (branchId, options = {}) => {
 	try {
 		if (!branchId) {

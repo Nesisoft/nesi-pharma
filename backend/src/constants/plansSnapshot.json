@@ -234,12 +234,12 @@
           "dashboardAnalytics": false,
           "dataExport": false,
           "discounts": false,
-          "expiryAlerts": true,
-          "expiryTracking": true,
+          "expiryAlerts": false,
+          "expiryTracking": false,
           "fefoRecommendations": false,
           "goodsReceiving": false,
           "inventoryReports": false,
-          "lowStockAlerts": true,
+          "lowStockAlerts": false,
           "multiBranch": false,
           "multiPayment": false,
           "multiUser": false,
@@ -258,7 +258,7 @@
         },
         "limits": {
           "maxBranches": 1,
-          "maxProducts": 500,
+          "maxProducts": 50,
           "maxUsers": 1
         },
         "name": "Basic",
@@ -277,14 +277,14 @@
           "backupRestore": true,
           "barcodeScanning": true,
           "branchTransfers": false,
-          "cartHolding": true,
+          "cartHolding": false,
           "cashReconciliation": true,
-          "creditSales": true,
+          "creditSales": false,
           "customReports": false,
-          "customers": true,
-          "dashboardAnalytics": true,
+          "customers": false,
+          "dashboardAnalytics": false,
           "dataExport": false,
-          "discounts": true,
+          "discounts": false,
           "expiryAlerts": true,
           "expiryTracking": true,
           "fefoRecommendations": false,
@@ -292,25 +292,25 @@
           "inventoryReports": false,
           "lowStockAlerts": true,
           "multiBranch": false,
-          "multiPayment": true,
+          "multiPayment": false,
           "multiUser": true,
           "notifications": false,
           "periodComparison": false,
-          "prescriptions": true,
+          "prescriptions": false,
           "prioritySupport": false,
-          "purchaseOrders": true,
+          "purchaseOrders": false,
           "roleManagement": false,
-          "salesAnalytics": false,
-          "salesRefund": true,
-          "salesReturns": true,
+          "salesAnalytics": true,
+          "salesRefund": false,
+          "salesReturns": false,
           "stockAdjustments": true,
           "supplierInvoicing": false,
-          "suppliers": true
+          "suppliers": false
         },
         "limits": {
           "maxBranches": 1,
-          "maxProducts": 5000,
-          "maxUsers": 3
+          "maxProducts": 250,
+          "maxUsers": 2
         },
         "name": "Standard",
         "price": "500"
@@ -339,7 +339,7 @@
           "expiryAlerts": true,
           "expiryTracking": true,
           "fefoRecommendations": true,
-          "goodsReceiving": true,
+          "goodsReceiving": false,
           "inventoryReports": true,
           "lowStockAlerts": true,
           "multiBranch": true,
@@ -349,22 +349,22 @@
           "periodComparison": true,
           "prescriptions": true,
           "prioritySupport": false,
-          "purchaseOrders": true,
+          "purchaseOrders": false,
           "roleManagement": true,
           "salesAnalytics": true,
           "salesRefund": true,
           "salesReturns": true,
           "stockAdjustments": true,
-          "supplierInvoicing": true,
-          "suppliers": true
+          "supplierInvoicing": false,
+          "suppliers": false
         },
         "limits": {
           "maxBranches": 3,
-          "maxProducts": -1,
-          "maxUsers": 10
+          "maxProducts": 500,
+          "maxUsers": 9
         },
         "name": "Professional",
-        "price": "1200"
+        "price": "1500"
       },
       {
         "code": "ENTERPRISE",
@@ -419,6 +419,6 @@
       }
     ]
   },
-  "recordedAt": "2026-11-17T07:59:48.393Z",
+  "recordedAt": "2026-11-24T07:01:26.160Z",
   "source": "https://pharma.nesisoft.com/api/public/license/plans"
 }

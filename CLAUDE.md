@@ -181,7 +181,8 @@ changes to backups/restore (they rely on Windows file locking).
   `GET /api/public/license/plans` (`src/services/plans.js`), keeps the last answer in
   localStorage (`pms_plan_comparison`) for offline use, and falls back to the built-in
   rows in `src/config/builtinPlans.js` only if the PC never reached the server. Those rows
-  are a recorded answer (`src/config/plansSnapshot.json`): before each release run
+  are a recorded answer (`backend/src/constants/plansSnapshot.json`, also the backend's free
+  plan until it first reaches the server): before each release run
   `npm run plans:check`, and `npm run plans:snapshot` if the live plans changed (never in
   CI, never by hand). The table
   lists only features this app implements (`APP_FEATURE_KEYS` in `src/config/features.js`).
@@ -210,21 +211,42 @@ changes to backups/restore (they rely on Windows file locking).
     clicks OK. Activation (`/licenses/store`) and deactivation (`/licenses/clear`) set
     `feature_config` to the plan in the same transaction as the licence row.
   - Licence re-check (`backend/src/services/licenceCheck.js`, migration 024): the backend asks
-    `LICENSE_API_URL` (`POST /api/public/license/verify`, device id = the per-PC installId)
+    `LICENSE_API_URL` (`POST /api/public/license/verify` with the key, the activation id and
+    the PC's device id from `device-id.json` in the data folder, `services/deviceId.js`)
     about ~60 s after start if the last check is over 1 h old, then once it is 12 h old, at
     sign-in and on Settings > License > Check now (`POST /licenses/check`). Skipped during
     backups and restores; a last check dated in the future counts as due; off without
     `LICENSE_API_URL`. `electron/main.js` passes it (installed: `PACKAGED_LICENSE_API_URL` in
     `electron/licenceServer.js`, kept equal to `.env.production` by a test) with
-    `NODE_USE_SYSTEM_CA=1`. Node's fetch ignores the Windows proxy, so PCs behind a proxy stay
-    unverified.
+    `NODE_USE_SYSTEM_CA=1`. The backend's licence requests go to Electron over IPC
+    (`services/licenceTransport.js` -> `electron/licenceRelay.js`, only the licence server's
+    `/api/public/license/`), which sends them with `net.fetch` (Windows proxy and PAC); Node's
+    fetch is used only without the relay (backend alone, tests). Each check also refreshes the
+    free plan (`services/freePlan.js`, `system_settings.free_plan`). Activation sends the
+    same device id (`GET /licenses/device`) unless an earlier activation's `pms_device_id`
+    exists, so the server gives that PC its seat back.
     - Results are on the licence row: `last_checked_at`, `last_verified_at`, `check_status`
       (the server's last answer), `check_error` (set only when the last attempt got no answer).
       `classifyVerifyAnswer` matches the admin platform's exact English error texts; keep them
       stable there. Unknown answers, 429, 5xx, network errors and HTML count as unreachable.
-    - Warn only (1.2.0): revoked/suspended/expired/pharmacy-inactive/not-found answers show a
-      warning (Settings > License, `LicenceNoticeBanner` for admins); nothing is switched off
-      and the row stays active.
+    - Licence enforcement (1.3.0, migration 031, `enforcementState` / `enforceIfDue` in
+      `licenceCheck.js`): revoked, suspended, expired, pharmacy-suspended and
+      pharmacy-deactivated answers are strikes, dated by the server's `Date` header. Two
+      strikes at least 24 h apart and 14 days after the first put the PC on the free plan
+      (`downgrade`: the switches are saved in `features_before_enforcement`, features outside
+      the free plan go off with `mergePlanFeatures`, backups stay on, admins get a notice). A
+      due downgrade waits for the first scheduler look after a start, or 22:00. A licence past
+      its expiry that this PC can't check (at least 3 unreachable checks over 7 days) is
+      downgraded 30 days after max(expiry, `database_info.licence_enforcement_since`). A valid
+      answer clears the strikes and restores the saved switches within the plan.
+      not_found, pharmacy-pending, pharmacy-inactive and activation-inactive answers are
+      warnings only: a mixed-up key or server must never downgrade every pharmacy.
+      `GET /licenses/current` adds `enforcement` ({ state: ok | warning | due | downgraded,
+      kind, since, downgradeOn }) and `entitlement`; the app's `licenceWarnings()` turns it
+      into the countdown (`LicenceNoticeBanner`: hidden until tomorrow except its last 3 days;
+      other roles see one neutral line once downgraded), Settings > License shows the dates,
+      and Cash Reconciliation lets open tills be closed while the feature is off.
+      `/licenses/store` with the same key carries the enforcement columns over.
     - A valid answer updates the same row in place (no history row; `plan_code` from
       `tierCode`). Only a whole plan (`maxUsers`, `maxBranches`, `maxProducts`;
       `isCompletePlan`) changes features or limits: the admin platform answers valid with
@@ -244,7 +266,11 @@ changes to backups/restore (they rely on Windows file locking).
   - Settings > Features switches a feature on only if the plan includes it
     (`getCurrentLicense().features`: the licence's, or the free plan's without one);
     any feature can be switched off. Don't use `feature_config` as the entitlement: it
-    is the plan's features plus the pharmacy's own switches.
+    is the plan's features plus the pharmacy's own switches. The entitlement is
+    `services/entitlement.js` (the licence's plan, the free plan without one or while
+    downgraded); `POST /settings` clamps `feature_config` to it, and refuses the keys the
+    backend keeps (`plan_features_applied`, `licence_notice`, `free_plan`: 403
+    RESERVED_SETTING).
 - Multi-step writes run in one `db.transaction(async (trx) => ...)` (sales, returns, goods
   receipts, supplier invoices/payments, stock changes). Use `trx` for every query and
   helper inside (`nextDocumentNumber(trx, ...)`, `createAuditLog(trx, ...)`): the

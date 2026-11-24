@@ -81,6 +81,7 @@ function useBackend({ license = null, savedFeatures = null, role = 'admin', canS
     if (path === '/licenses/history') return { success: true, data: [] };
     if (path === '/licenses/features') return { success: true, data: { features: backend.savedFeatures } };
     if (path === '/licenses/notice') return { success: true, data: backend.notice || null };
+    if (path === '/licenses/device') return { success: true, data: { deviceId: 'backend-device-id' } };
     if (path === '/licenses/check') return { success: true, data: backend.check.poll() };
     throw new Error(`Unexpected GET ${path}`);
   });
@@ -231,6 +232,22 @@ describe('License service', () => {
       expect(licenseApi.activateLicense).not.toHaveBeenCalled();
       expect(backend.writes.find(([path]) => path === '/licenses/store')).toBeUndefined();
       expect(backend.savedFeatures).toEqual({ customers: true, backupRestore: true });
+    });
+
+    it('activates with this PC\'s device id: an earlier activation\'s, else the backend\'s', async () => {
+      await reachServer();
+      licenseApi.verifyLicense.mockResolvedValue(goldVerification());
+      licenseApi.activateLicense.mockResolvedValue(goldActivation());
+
+      await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
+      // The id the backend's licence checks send (kept in the data folder)
+      expect(licenseApi.activateLicense.mock.calls[0][2]).toEqual({ deviceId: 'backend-device-id' });
+
+      // A PC activated before keeps its id, so the server gives it its seat back
+      useBackend();
+      store.pms_device_id = 'earlier-device-id';
+      await activateLicense('GOLD-AAAA-BBBB-CCCC-DDDD');
+      expect(licenseApi.activateLicense.mock.calls[1][2]).toEqual({ deviceId: 'earlier-device-id' });
     });
 
     it('uses the plan sent with the verification when the activation answer lacks it', async () => {
@@ -405,6 +422,38 @@ describe('License service', () => {
       });
     });
 
+    it('gives the free plan\'s features and limits while licence enforcement has the licence on it', async () => {
+      await reachServer();
+      const enforcement = { state: 'downgraded', kind: 'revoked', since: '2026-11-10T22:00:00.000Z', downgradeOn: null };
+      useBackend({
+        license: goldRow({
+          enforcement,
+          // The backend's entitlement: the free plan, plus backups that were on
+          entitlement: { features: { stockAdjustments: true, lowStockAlerts: true, backupRestore: true }, source: 'enforced', planCode: 'basic' },
+        }),
+      });
+
+      expect(await getCurrentLicense()).toMatchObject({
+        planCode: 'gold_tier',
+        downgraded: true,
+        enforcement,
+        featuresKnown: true,
+        features: { stockAdjustments: true, lowStockAlerts: true, backupRestore: true },
+        limits: { users: 1, branches: 1, products: 500 },
+      });
+    });
+
+    it('keeps the licence\'s plan during the countdown', async () => {
+      await reachServer();
+      const enforcement = { state: 'warning', kind: 'revoked', since: '2026-11-10T08:00:00.000Z', downgradeOn: '2026-11-24T08:00:00.000Z' };
+      useBackend({ license: goldRow({ enforcement, entitlement: { features: { customers: true }, source: 'licence', planCode: 'gold_tier' } }) });
+
+      const info = await getCurrentLicense();
+
+      expect(info).toMatchObject({ downgraded: false, enforcement });
+      expect(info.limits).not.toEqual({ users: 1, branches: 1, products: 500 });
+    });
+
     it('shows an expired licence as a licence that expired, not as no licence', async () => {
       useBackend({ license: goldRow({ expires_at: '2020-01-01T00:00:00.000Z' }) });
 
@@ -417,7 +466,7 @@ describe('License service', () => {
     ])('uses the built-in limits when the stored ones are %s', async (_, limits) => {
       useBackend({ license: goldRow({ tier: 'standard', limits }) });
 
-      expect((await getCurrentLicense()).limits).toEqual({ users: 3, branches: 1, products: 5000 });
+      expect((await getCurrentLicense()).limits).toEqual({ users: 2, branches: 1, products: 250 });
     });
 
     it('describes a PC without a licence with the admin platform\'s free plan', async () => {
@@ -441,12 +490,12 @@ describe('License service', () => {
       expect(info).toMatchObject({
         planCode: 'basic',
         tierName: 'Basic (Free)',
-        limits: { users: 1, branches: 1, products: 500 },
+        limits: { users: 1, branches: 1, products: 50 },
         featuresKnown: true,
       });
       expect(info.features).toEqual(builtinPlan('BASIC').features);
-      // The free plan includes the alerts (the old built-in rows didn't)
-      expect(info.features).toMatchObject({ expiryAlerts: true, lowStockAlerts: true });
+      // The free plan as recorded: stock adjustments only
+      expect(info.features).toMatchObject({ stockAdjustments: true, expiryAlerts: false });
     });
 
     it('gives a licence stored without its features its plan\'s from the plans list', async () => {
@@ -469,7 +518,7 @@ describe('License service', () => {
       expect(info.featuresKnown).toBe(false);
       // Something to show meanwhile: the built-in plan of its legacy tier
       expect(info.features).toEqual(builtinPlan('BASIC').features);
-      expect(info.limits).toEqual({ users: 1, branches: 1, products: 500 });
+      expect(info.limits).toEqual({ users: 1, branches: 1, products: 50 });
     });
 
     it('says the features are not known when the licence can\'t be read', async () => {
@@ -489,11 +538,93 @@ describe('License service', () => {
     });
 
     it.each(['revoked', 'suspended', 'expired', 'pharmacy_inactive'])('warns about a licence the server says is %s', (status) => {
+      // An answer recorded before licence enforcement: no countdown
       const [warning, ...rest] = licenceWarnings(licensed({ checkStatus: status }), now);
 
       expect(rest).toEqual([]);
-      expect(warning).toMatchObject({ kind: status, severity: 'error' });
-      expect(warning.message).toMatch(/Your features still work for now/);
+      expect(warning).toMatchObject({ kind: status, severity: 'error', dismissible: true });
+      expect(warning.message).toMatch(/Your features still work\./);
+    });
+
+    it.each([
+      ['pharmacy_pending', 'warning', /waiting for approval/],
+      ['activation_inactive', 'error', /no longer activated on this PC/],
+      ['pharmacy_suspended', 'error', /account has been suspended/],
+    ])('warns about the answer "%s" without a countdown when there is none', (status, severity, text) => {
+      const [warning] = licenceWarnings(licensed({ checkStatus: status }), now);
+
+      expect(warning).toMatchObject({ kind: status, severity, dismissible: true });
+      expect(warning.message).toMatch(text);
+      expect(warning.message).toMatch(/Your features still work\./);
+    });
+
+    describe('licence enforcement', () => {
+      const countdown = (downgradeOn, extra = {}) =>
+        licensed({ checkStatus: 'revoked', enforcement: { state: 'warning', kind: 'revoked', since: '2026-11-05T00:00:00.000Z', downgradeOn }, ...extra });
+
+      it('counts down to the day features outside the free plan are switched off', () => {
+        const [warning, ...rest] = licenceWarnings(countdown('2026-11-19T00:00:00.000Z'), now);
+
+        expect(rest).toEqual([]);
+        expect(warning).toMatchObject({ kind: 'revoked', severity: 'error', state: 'warning', daysLeft: 8, dismissible: true });
+        expect(warning.message).toMatch(
+          /^The licence server says this licence has been revoked\. Unless it is sorted out, features outside the free plan will be switched off on .+ \(in 8 days\)\. Contact Adurofie to sort it out\.$/
+        );
+      });
+
+      it('keeps the last days of the countdown on screen', () => {
+        expect(licenceWarnings(countdown('2026-11-15T00:00:00.000Z'), now)[0]).toMatchObject({ daysLeft: 4, dismissible: true });
+        expect(licenceWarnings(countdown('2026-11-14T00:00:00.000Z'), now)[0]).toMatchObject({ daysLeft: 3, dismissible: false });
+        expect(licenceWarnings(countdown('2026-11-12T00:00:00.000Z'), now)[0].message).toMatch(/\(in 1 day\)/);
+        // Past the date, but not confirmed by a second refusal yet
+        expect(licenceWarnings(countdown('2026-11-10T00:00:00.000Z'), now)[0].message).toMatch(/will be switched off soon\./);
+      });
+
+      it('says when the switch-off is due', () => {
+        const [warning] = licenceWarnings(
+          licensed({ checkStatus: 'suspended', enforcement: { state: 'due', kind: 'suspended', since: '2026-10-20T00:00:00.000Z', downgradeOn: '2026-11-03T00:00:00.000Z' } }),
+          now
+        );
+
+        expect(warning).toMatchObject({ kind: 'suspended', state: 'due', dismissible: false });
+        expect(warning.message).toMatch(/will be switched off tonight, or the next time Adurofie starts\./);
+      });
+
+      it('says features outside the free plan were switched off, and that they come back', () => {
+        const warnings = licenceWarnings(
+          licensed({
+            checkStatus: 'pharmacy_suspended',
+            downgraded: true,
+            enforcement: { state: 'downgraded', kind: 'pharmacy_suspended', since: '2026-11-10T22:00:00.000Z', downgradeOn: null },
+          }),
+          now
+        );
+
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toMatchObject({ kind: 'downgraded', reason: 'pharmacy_suspended', severity: 'error', dismissible: true });
+        expect(warnings[0].message).toMatch(
+          /^The licence server says your pharmacy's account has been suspended\. Features outside the free plan were switched off on .+\. Your data is kept and backups still run\./
+        );
+        expect(warnings[0].message).toMatch(/come back on as soon as the licence server confirms the licence\.$/);
+      });
+
+      it('counts down, in one warning, for a licence past its expiry that this PC cannot check', () => {
+        const warnings = licenceWarnings(
+          licensed({
+            isExpired: true,
+            expiresAt: '2026-10-01T00:00:00.000Z',
+            lastVerifiedAt: '2026-09-01T00:00:00.000Z',
+            lastCheckedAt: '2026-11-11T11:00:00.000Z',
+            checkError: 'Could not reach the licence server (ENOTFOUND)',
+            enforcement: { state: 'warning', kind: 'expired_offline', since: '2026-10-01T00:00:00.000Z', downgradeOn: '2026-11-30T00:00:00.000Z' },
+          }),
+          now
+        );
+
+        expect(warnings.map((warning) => warning.kind)).toEqual(['expired_offline']);
+        expect(warnings[0].message).toMatch(/^This licence expired on .+ and this PC has not reached the licence server since\. Connect it to the internet/);
+        expect(warnings[0].message).toMatch(/otherwise features outside the free plan will be switched off on .+ \(in 19 days\)\.$/);
+      });
     });
 
     it('warns about a key the server does not recognise', () => {
@@ -657,6 +788,15 @@ describe('License service', () => {
 
       expect(notice.featureNames).toEqual(['Backup & Restore', 'Customer Management']);
       expect(switchedOffMessage(notice)).toBe('Backup & Restore and Customer Management are not in your plan (Gold) and were switched off.');
+      expect(switchedOffMessage({ features: ['customers', 'barcodeScanning'], source: 'enforced', reason: 'revoked' })).toBe(
+        'Customer Management and Barcode Scanning were switched off because the licence server said this licence has been revoked. The pharmacy is on the free plan until it is sorted out.'
+      );
+      expect(switchedOffMessage({ features: ['customers'], source: 'enforced', reason: 'expired_offline' })).toBe(
+        'Customer Management was switched off because this licence expired and this PC could not reach the licence server to check it. The pharmacy is on the free plan until it is sorted out.'
+      );
+      expect(switchedOffMessage({ features: ['customers'], source: 'restored' })).toBe(
+        'The licence server confirmed your licence: Customer Management is switched on again.'
+      );
       expect(switchedOffMessage({ features: ['barcodeScanning'], planCode: 'basic', source: 'free' })).toBe(
         'Barcode Scanning is not in the free plan (Starter) and was switched off.'
       );

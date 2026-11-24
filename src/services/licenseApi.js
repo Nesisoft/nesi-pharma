@@ -272,7 +272,8 @@ export const getDeviceName = () => {
  *
  * Request body:
  * - licenseKey: The license key to activate
- * - deviceId: Unique device identifier
+ * - deviceId: Unique device identifier (options.deviceId, else the one this
+ *   browser storage keeps)
  * - deviceName: Human-readable device name
  * - deviceFingerprint: Optional hardware fingerprint
  * - pharmacy: Optional pharmacy information object
@@ -287,12 +288,12 @@ export const getDeviceName = () => {
  *   }
  * }
  */
-export const activateLicense = async (licenseKey, pharmacy = null) => {
+export const activateLicense = async (licenseKey, pharmacy = null, options = {}) => {
 	if (!licenseKey || typeof licenseKey !== "string") {
 		throw new Error("License key is required");
 	}
 
-	const deviceId = getOrCreateDeviceId();
+	const deviceId = options.deviceId || getOrCreateDeviceId();
 	const deviceName = getDeviceName();
 	const deviceFingerprint = await generateDeviceFingerprint();
 

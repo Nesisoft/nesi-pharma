@@ -114,7 +114,7 @@ export function normalizePlans(response) {
 
 /**
  * The built-in plans, for a PC that has never reached the licence server: the
- * licence server's answer recorded in src/config/plansSnapshot.json, shown
+ * licence server's answer recorded in backend/src/constants/plansSnapshot.json, shown
  * the same way. fetchedAt is when it was recorded.
  */
 export function builtinComparison() {

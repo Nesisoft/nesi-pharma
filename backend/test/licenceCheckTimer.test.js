@@ -68,13 +68,14 @@ describe('Licence check timer', () => {
     service.stopLicenceCheckScheduler();
   });
 
-  it('checks soon after start, sends this PC\'s install id, then waits 12 hours', async () => {
+  it('checks soon after start, sends this PC\'s device id, then waits 12 hours', async () => {
     assert.equal(service.startLicenceCheckScheduler({ firstCheckMs: 10, lookEveryMs: 20 }), true);
 
     await waitFor(() => calls.length === 1);
-    const { installId } = JSON.parse(fs.readFileSync(path.join(dataDir, 'backup-settings.json'), 'utf8'));
-    assert.match(installId, /^[0-9a-f]{6}$/);
-    assert.equal(calls[0].deviceId, installId);
+    // The PC's own id, kept in the data folder (services/deviceId.js)
+    const { id } = JSON.parse(fs.readFileSync(path.join(dataDir, 'device-id.json'), 'utf8'));
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.equal(calls[0].deviceId, id);
     assert.equal(calls[0].licenseKey, 'GOLD-AAAA-BBBB-CCCC-DDDD');
 
     // It keeps looking, but the last check is not 12 hours old yet

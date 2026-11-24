@@ -336,14 +336,15 @@ describe('Reports page', () => {
       auth.isAdmin = true;
       renderReports();
 
-      expect(await screen.findByText('Sales Analytics is included in the Professional plan.')).toBeInTheDocument();
-      expect(screen.getByText(/Product Performance is included in the Professional plan\./)).toBeInTheDocument();
+      expect(await screen.findByText(/Product Performance is included in the Professional plan\./)).toBeInTheDocument();
+      // Sales analytics is in the Standard plan as recorded: no other plan is named for it
+      expect(screen.queryByText('Sales Analytics is included in the Professional plan.')).toBeNull();
       expect(screen.queryByText(/Standard plan or higher|Standard or Higher/i)).toBeNull();
-      const links = screen.getAllByRole('link', { name: 'See plans' });
-      expect(links.every((link) => link.getAttribute('href') === '/settings?tab=license')).toBe(true);
 
       fireEvent.click(screen.getByText('Inventory Reports'));
       expect(await screen.findByText('Inventory Reports is included in the Professional plan.')).toBeInTheDocument();
+      const links = screen.getAllByRole('link', { name: 'See plans' });
+      expect(links.every((link) => link.getAttribute('href') === '/settings?tab=license')).toBe(true);
       fireEvent.click(screen.getByText('Period Comparison'));
       expect(await screen.findByText('Period Comparison is included in the Professional plan.')).toBeInTheDocument();
       expect(screen.queryByText(/or higher/i)).toBeNull();
@@ -354,7 +355,7 @@ describe('Reports page', () => {
       renderReports();
 
       expect(
-        await screen.findByText('Sales Analytics is included in the Professional plan. Ask your administrator about the Professional plan.')
+        await screen.findByText(/Product Performance is included in the Professional plan\. Ask your administrator about the Professional plan\./)
       ).toBeInTheDocument();
       expect(screen.queryByRole('link', { name: 'See plans' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'See plans' })).toBeNull();

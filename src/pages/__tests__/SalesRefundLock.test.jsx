@@ -62,7 +62,7 @@ describe('Sales history: refunds locked', () => {
       </MemoryRouter>
     );
 
-    const expected = 'Sales Refund is included in the Standard plan. Compare the plans in Settings > License.';
+    const expected = 'Sales Refund is included in the Professional plan. Compare the plans in Settings > License.';
     await screen.findByText('SL-2026-0001');
     // The row's locked refund button (an icon button)
     const locked = container.querySelector('svg.lucide-lock').closest('button');

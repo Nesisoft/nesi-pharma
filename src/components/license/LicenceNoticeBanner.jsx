@@ -14,41 +14,62 @@ import {
 
 const CHECK_EVERY_MS = 30 * 60 * 1000;
 const DISMISS_KEY = 'licence_banner_dismissed_on';
+// The line other roles see, hidden separately (they share the PC)
+const STAFF_DISMISS_KEY = 'licence_banner_staff_dismissed_on';
 
 function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function dismissedToday(key) {
+  try {
+    return localStorage.getItem(key) === today();
+  } catch {
+    return false;
+  }
+}
+
+function dismissForToday(key) {
+  try {
+    localStorage.setItem(key, today());
+  } catch {
+    // ignore
+  }
+}
+
 /**
- * A slim notice above every page, for admins only (it never blocks work):
+ * A slim notice above every page (it never blocks work).
+ *
+ * For admins:
  * - once, which features were switched off because the plan doesn't
- *   include them (until an admin clicks OK);
- * - what the licence check found: a licence the licence server says is
- *   revoked, suspended or expired, or one this PC could not verify for 30
- *   days (hidden until tomorrow with the cross).
+ *   include them, or by licence enforcement, or switched on again (until an
+ *   admin clicks OK);
+ * - what the licence check found (licenceWarnings): the countdown before
+ *   features outside the free plan are switched off, that they were, a
+ *   licence the server refused, or one this PC could not verify for 30 days.
+ *   Hidden until tomorrow with the cross, except the countdown's last days.
+ *
+ * For everyone else, only while licence enforcement has the pharmacy on the
+ * free plan: a neutral line pointing to the administrator.
  */
 export function LicenceNoticeBanner() {
   const { isAdmin } = useAuth();
   const navigate = useNavigate();
   const [notice, setNotice] = useState(null);
   const [warning, setWarning] = useState(null);
-  const [dismissed, setDismissed] = useState(() => {
-    try {
-      return localStorage.getItem(DISMISS_KEY) === today();
-    } catch {
-      return false;
-    }
-  });
+  const [downgraded, setDowngraded] = useState(false);
+  const [dismissed, setDismissed] = useState(() => dismissedToday(DISMISS_KEY));
+  const [staffDismissed, setStaffDismissed] = useState(() => dismissedToday(STAFF_DISMISS_KEY));
 
   useEffect(() => {
-    if (!isAdmin) return undefined;
     let cancelled = false;
     const load = async () => {
       try {
-        const [latestNotice, licence] = await Promise.all([getLicenceNotice(), getCurrentLicense()]);
+        const [latestNotice, licence] = await Promise.all([isAdmin ? getLicenceNotice() : null, getCurrentLicense()]);
         if (cancelled) return;
         setNotice(latestNotice);
-        setWarning(licenceWarnings(licence)[0] || null);
+        setWarning(isAdmin ? licenceWarnings(licence)[0] || null : null);
+        setDowngraded(licence?.downgraded === true);
       } catch {
         // A hint only; Settings > License shows the details
       }
@@ -65,7 +86,29 @@ export function LicenceNoticeBanner() {
     };
   }, [isAdmin]);
 
-  if (!isAdmin) return null;
+  if (!isAdmin) {
+    if (!downgraded || staffDismissed) return null;
+    return (
+      <div
+        role="status"
+        className="flex items-center gap-3 px-6 py-2 text-sm border-b bg-gray-50 border-gray-200 text-gray-800 dark:bg-gray-800/60 dark:border-gray-700 dark:text-gray-100"
+      >
+        <Info className="w-4 h-4 flex-shrink-0" />
+        <p className="flex-1">Some features are switched off. Ask your administrator.</p>
+        <button
+          type="button"
+          aria-label="Hide until tomorrow"
+          className="p-1 rounded hover:bg-black/5"
+          onClick={() => {
+            dismissForToday(STAFF_DISMISS_KEY);
+            setStaffDismissed(true);
+          }}
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    );
+  }
 
   const acknowledge = async () => {
     const id = notice?.id;
@@ -86,15 +129,18 @@ export function LicenceNoticeBanner() {
         >
           <Info className="w-4 h-4 flex-shrink-0" />
           <p className="flex-1">{switchedOffMessage(notice)}</p>
-          <button type="button" className="font-medium underline whitespace-nowrap" onClick={() => navigate('/settings?tab=license')}>
-            Compare plans
-          </button>
+          {notice.source !== 'restored' && (
+            <button type="button" className="font-medium underline whitespace-nowrap" onClick={() => navigate('/settings?tab=license')}>
+              {/* A refused licence is not a plan question */}
+              {notice.source === 'enforced' ? 'Open licence settings' : 'Compare plans'}
+            </button>
+          )}
           <button type="button" className="font-medium whitespace-nowrap px-2 py-0.5 rounded hover:bg-black/5" onClick={acknowledge}>
             OK
           </button>
         </div>
       )}
-      {warning && !dismissed && (
+      {warning && (!dismissed || warning.dismissible === false) && (
         <div
           role="alert"
           className={`flex items-center gap-3 px-6 py-2 text-sm border-b ${
@@ -108,21 +154,19 @@ export function LicenceNoticeBanner() {
           <button type="button" className="font-medium underline whitespace-nowrap" onClick={() => navigate('/settings?tab=license')}>
             Open licence settings
           </button>
-          <button
-            type="button"
-            aria-label="Hide until tomorrow"
-            className="p-1 rounded hover:bg-black/5"
-            onClick={() => {
-              try {
-                localStorage.setItem(DISMISS_KEY, today());
-              } catch {
-                // ignore
-              }
-              setDismissed(true);
-            }}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {warning.dismissible !== false && (
+            <button
+              type="button"
+              aria-label="Hide until tomorrow"
+              className="p-1 rounded hover:bg-black/5"
+              onClick={() => {
+                dismissForToday(DISMISS_KEY);
+                setDismissed(true);
+              }}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       )}
     </>

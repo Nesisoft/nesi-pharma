@@ -58,8 +58,27 @@ const CHECK_STATUS_LABELS = {
   revoked: 'Revoked',
   suspended: 'Suspended',
   expired: 'Expired',
+  pharmacy_suspended: 'Pharmacy account suspended',
+  pharmacy_deactivated: 'Pharmacy account deactivated',
+  pharmacy_pending: 'Pharmacy account waiting for approval',
   pharmacy_inactive: 'Pharmacy account not active',
+  activation_inactive: 'Not activated on this PC any more',
   not_found: 'Licence key not recognised',
+};
+
+// Licence enforcement, on the License tab (getCurrentLicense().enforcement)
+const enforcementLine = (enforcement) => {
+  const date = (value) => (value ? new Date(value).toLocaleDateString() : '');
+  switch (enforcement?.state) {
+    case 'warning':
+      return { label: 'Features outside the free plan switch off on', value: date(enforcement.downgradeOn) };
+    case 'due':
+      return { label: 'Features outside the free plan switch off', value: 'tonight, or at the next start' };
+    case 'downgraded':
+      return { label: 'On the free plan since', value: date(enforcement.since) };
+    default:
+      return null;
+  }
 };
 
 // A plan limit: -1 is unlimited; a missing one shows a dash
@@ -787,6 +806,7 @@ export const Settings = () => {
                 <span className="inline-flex items-center space-x-2">
                   <span>Current Plan:</span>
                   <Badge variant="primary">{licenseInfo?.tierName || '…'}</Badge>
+                  {licenseInfo?.downgraded && <Badge variant="danger">On the free plan</Badge>}
                 </span>
               }
             >
@@ -795,6 +815,12 @@ export const Settings = () => {
                   type="info"
                   message="Switch off the features your pharmacy doesn't use. Features your plan doesn't include can't be switched on: compare the plans on the License tab."
                 />
+                {licenseInfo?.downgraded && (
+                  <Alert
+                    type="error"
+                    message="The licence server keeps refusing this licence, so only the free plan's features (and backups) can be switched on. The License tab says why; the rest come back on as soon as the licence server confirms the licence."
+                  />
+                )}
 
                 {featureList.map((feature) => {
                   const on = Boolean(features[feature.key]);
@@ -814,7 +840,11 @@ export const Settings = () => {
                           <h4 className="font-medium text-slate-900 dark:text-white">{feature.label}</h4>
                           {licenseInfo && !inPlan && (
                             <Badge variant="warning" size="sm">
-                              {otherPlan ? `In the ${planTitle(otherPlan.name)}` : 'Not in your plan'}
+                              {licenseInfo.downgraded
+                                ? 'Off while on the free plan'
+                                : otherPlan
+                                  ? `In the ${planTitle(otherPlan.name)}`
+                                  : 'Not in your plan'}
                             </Badge>
                           )}
                         </div>
@@ -871,7 +901,11 @@ export const Settings = () => {
                           <div>
                             <h4 className="font-semibold text-lg text-slate-900 dark:text-white">{licenseInfo.tierName}</h4>
                             <p className="text-sm text-slate-600 dark:text-slate-300">
-                              {licenseInfo.active ? (
+                              {licenseInfo.downgraded ? (
+                                <span className="text-red-600 font-medium">
+                                  On the free plan since {new Date(licenseInfo.enforcement.since).toLocaleDateString()}: features outside it are switched off
+                                </span>
+                              ) : licenseInfo.active ? (
                                 <>
                                   <span className="text-green-600 font-medium">Active</span>
                                   {licenseInfo.expiresAt && (
@@ -970,6 +1004,12 @@ export const Settings = () => {
                                   Licence server's answer: <span className="font-medium">{CHECK_STATUS_LABELS[licenseInfo.checkStatus] || licenseInfo.checkStatus}</span>
                                 </p>
                               )}
+                              {enforcementLine(licenseInfo.enforcement) && (
+                                <p className="text-red-700 dark:text-red-300" data-testid="licence-enforcement">
+                                  {enforcementLine(licenseInfo.enforcement).label}:{' '}
+                                  <span className="font-medium">{enforcementLine(licenseInfo.enforcement).value}</span>
+                                </p>
+                              )}
                             </div>
                             {canManageLicence && (
                               <Button
@@ -984,7 +1024,7 @@ export const Settings = () => {
                             )}
                           </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            The app checks the licence with the licence server when someone signs in (at most once an hour) and every 12 hours while it runs.
+                            The app checks the licence with the licence server when someone signs in (at most once an hour) and every 12 hours while it runs. If the licence server keeps refusing the licence, features outside the free plan are switched off after 14 days (your data and backups are kept), and come back on as soon as it confirms the licence.
                           </p>
                         </div>
                       )}

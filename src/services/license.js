@@ -105,7 +105,7 @@ const isPlainObject = (value) => Boolean(value) && typeof value === "object" && 
 /**
  * A plan's features and limits by its code, for a licence row stored without
  * them (or with damaged ones): the licence server's last answer for that
- * plan, else the built-in plans (src/config/plansSnapshot.json); null when
+ * plan, else the built-in plans (backend/src/constants/plansSnapshot.json); null when
  * neither has it (e.g. a custom plan this PC has never seen)
  */
 const knownPlan = (code) => {
@@ -211,6 +211,21 @@ export const getCurrentLicense = async () => {
 			limits = plan.limits;
 		}
 
+		// Licence enforcement (backend/src/services/licenceCheck.js): a licence
+		// the licence server kept refusing is on the free plan until a valid
+		// answer. What the pharmacy may switch on is then the backend's
+		// entitlement (the free plan, plus backups if they were on), and the
+		// free plan's limits apply to new users, branches and products.
+		const enforcement = isPlainObject(license.enforcement) ? license.enforcement : null;
+		const entitlement = isPlainObject(license.entitlement) ? license.entitlement : null;
+		const downgraded = enforcement?.state === "downgraded";
+		if (downgraded) {
+			const free = currentFreePlan();
+			features = isPlainObject(entitlement?.features) ? entitlement.features : free.features;
+			featuresKnown = true;
+			limits = free.limits;
+		}
+
 		return {
 			id: license.id,
 			active: license.status === "active" && !isExpired,
@@ -235,6 +250,11 @@ export const getCurrentLicense = async () => {
 			lastVerifiedAt: license.last_verified_at || null,
 			checkStatus: license.check_status || null,
 			checkError: license.check_error || null,
+			// { state: ok | warning | due | downgraded, kind, since, downgradeOn }
+			enforcement,
+			// On the free plan because of enforcement (features and limits above
+			// are the free plan's)
+			downgraded,
 		};
 	} catch (error) {
 		log.error("Error getting current license:", error);
@@ -410,6 +430,28 @@ const saveActivatedLicence = async (record) => {
 };
 
 /**
+ * The device id to activate with: the one an earlier activation on this PC
+ * used (pms_device_id), so the licence server gives that PC its seat back;
+ * else the backend's id for this PC (GET /licenses/device: kept in the data
+ * folder, and sent with every licence check). Null if neither can be read
+ * (licenseApi then makes one).
+ */
+const activationDeviceId = async () => {
+	try {
+		const saved = localStorage.getItem("pms_device_id");
+		if (saved) return saved;
+	} catch {
+		// Browser storage unavailable: ask the backend
+	}
+	try {
+		return (await api.get("/licenses/device"))?.data?.deviceId || null;
+	} catch (error) {
+		log.warn("Could not read this PC's device id:", error.message);
+		return null;
+	}
+};
+
+/**
  * Activate a license key
  * 1. Activates on remote license server via licenseApi
  * 2. Stores license info locally via backend API (with the plan's features)
@@ -449,7 +491,7 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 	}
 
 	// Activate on REMOTE license server
-	const remoteResult = await licenseApi.activateLicense(licenseKey, pharmacy);
+	const remoteResult = await licenseApi.activateLicense(licenseKey, pharmacy, { deviceId: await activationDeviceId() });
 
 	if (!remoteResult.success) {
 		throw new Error(remoteResult.message || "License activation failed on server");
@@ -690,33 +732,112 @@ const formatDate = (value) => {
 };
 
 // What the licence server's answers mean, for the pharmacy
-const SERVER_ANSWER_WARNINGS = {
-	revoked: "The licence server says this licence has been revoked. Your features still work for now. Contact Adurofie to sort it out.",
-	suspended: "The licence server says this licence has been suspended. Your features still work for now. Contact Adurofie to sort it out.",
-	expired: "The licence server says this licence has expired. Your features still work for now. Contact Adurofie to renew it.",
-	pharmacy_inactive: "The licence server says your pharmacy's account is not active. Your features still work for now. Contact Adurofie to sort it out.",
-	not_found: "The licence server does not recognise this licence key. Your features still work for now. Contact Adurofie support.",
+const SERVER_ANSWERS = {
+	revoked: "The licence server says this licence has been revoked.",
+	suspended: "The licence server says this licence has been suspended.",
+	expired: "The licence server says this licence has expired.",
+	pharmacy_suspended: "The licence server says your pharmacy's account has been suspended.",
+	pharmacy_deactivated: "The licence server says your pharmacy's account has been deactivated.",
+	pharmacy_inactive: "The licence server says your pharmacy's account is not active.",
+	pharmacy_pending: "The licence server says your pharmacy's account is still waiting for approval.",
+	activation_inactive: "The licence server says this licence is no longer activated on this PC.",
+	not_found: "The licence server does not recognise this licence key.",
+};
+
+// What to do about an answer
+const answerAction = (kind) => {
+	if (kind === "expired") return "Contact Adurofie to renew it.";
+	if (kind === "not_found") return "Contact Adurofie support.";
+	return "Contact Adurofie to sort it out.";
+};
+
+// Answers that switch features off after the grace period (the backend's
+// ENFORCEABLE); the others are warnings only
+export const ENFORCED_ANSWERS = ["revoked", "suspended", "expired", "pharmacy_suspended", "pharmacy_deactivated"];
+
+// The countdown can't be hidden for its last days
+export const COUNTDOWN_ALWAYS_SHOWN_DAYS = 3;
+
+/**
+ * Whole days left until a date (pure): 0 on its day or after, rounded up
+ * otherwise ("in 1 day" until the moment it is due)
+ */
+export const daysUntil = (value, now = new Date()) => {
+	const time = new Date(value).getTime();
+	if (!Number.isFinite(time)) return null;
+	return Math.max(0, Math.ceil((time - now.getTime()) / DAY_MS));
+};
+
+const SWITCH_OFF = "features outside the free plan";
+
+// The warning for licence enforcement (info.enforcement), or null
+const enforcementWarning = (info, now) => {
+	const { state, kind, since, downgradeOn } = info.enforcement || {};
+	if (!["warning", "due", "downgraded"].includes(state)) return null;
+	const offline = kind === "expired_offline";
+	const answer = SERVER_ANSWERS[kind] || SERVER_ANSWERS.revoked;
+
+	if (state === "downgraded") {
+		const what = offline
+			? `This licence expired on ${formatDate(info.expiresAt)} and this PC could not reach the licence server since, so ${SWITCH_OFF} were switched off on ${formatDate(since)}.`
+			: `${answer} ${SWITCH_OFF.charAt(0).toUpperCase()}${SWITCH_OFF.slice(1)} were switched off on ${formatDate(since)}.`;
+		const next = offline
+			? "Connect this PC to the internet: they come back on as soon as the licence server confirms the licence."
+			: `Your data is kept and backups still run. ${answerAction(kind)} The features come back on as soon as the licence server confirms the licence.`;
+		return { kind: "downgraded", reason: kind, severity: "error", dismissible: true, message: `${what} ${next}` };
+	}
+
+	const daysLeft = state === "due" ? 0 : daysUntil(downgradeOn, now);
+	const when =
+		state === "due"
+			? `${SWITCH_OFF} will be switched off tonight, or the next time Adurofie starts`
+			: daysLeft > 0
+				? `${SWITCH_OFF} will be switched off on ${formatDate(downgradeOn)} (in ${daysLeft} ${daysLeft === 1 ? "day" : "days"})`
+				: `${SWITCH_OFF} will be switched off soon`;
+	const message = offline
+		? `This licence expired on ${formatDate(info.expiresAt)} and this PC has not reached the licence server since. Connect it to the internet so the licence can be checked: otherwise ${when}.`
+		: `${answer} Unless it is sorted out, ${when}. ${answerAction(kind)}`;
+	return {
+		kind: offline ? "expired_offline" : kind,
+		severity: "error",
+		state,
+		downgradeOn: downgradeOn || null,
+		daysLeft,
+		// The last days of the countdown stay on screen
+		dismissible: state !== "due" && daysLeft > COUNTDOWN_ALWAYS_SHOWN_DAYS,
+		message,
+	};
 };
 
 /**
  * Warnings about this PC's licence, from getCurrentLicense() (pure):
- * [{ kind, severity: 'error' | 'warning', message }]. Nothing is switched off
- * because of them in this version.
+ * [{ kind, severity: 'error' | 'warning', message, dismissible }], the most
+ * important first. Answers in ENFORCED_ANSWERS switch features outside the
+ * free plan off after a grace period (licence enforcement: the countdown and
+ * the switched-off state come from info.enforcement); the others are
+ * warnings only.
  */
 export const licenceWarnings = (info, now = new Date()) => {
 	if (!info?.licensed) return [];
 	const warnings = [];
-	if (SERVER_ANSWER_WARNINGS[info.checkStatus]) {
+	const enforced = enforcementWarning(info, now);
+	if (enforced) warnings.push(enforced);
+	const enforcedKind = enforced?.reason || enforced?.kind;
+	if (SERVER_ANSWERS[info.checkStatus] && info.checkStatus !== enforcedKind) {
+		// An answer without a countdown: from before licence enforcement, or
+		// one that is a warning only
 		warnings.push({
 			kind: info.checkStatus,
-			severity: info.checkStatus === "not_found" ? "warning" : "error",
-			message: SERVER_ANSWER_WARNINGS[info.checkStatus],
+			severity: ["not_found", "pharmacy_pending"].includes(info.checkStatus) ? "warning" : "error",
+			dismissible: true,
+			message: `${SERVER_ANSWERS[info.checkStatus]} Your features still work. ${answerAction(info.checkStatus)}`,
 		});
 	}
-	if (info.isExpired && info.checkStatus !== "expired") {
+	if (info.isExpired && info.checkStatus !== "expired" && enforcedKind !== "expired_offline") {
 		warnings.push({
 			kind: "expired_locally",
 			severity: "error",
+			dismissible: true,
 			message: `This licence expired on ${formatDate(info.expiresAt)}. Contact Adurofie to renew it.`,
 		});
 	}
@@ -730,13 +851,16 @@ export const licenceWarnings = (info, now = new Date()) => {
 	const lastCheckGotNoAnswer = Boolean(info.lastCheckedAt) && Boolean(info.checkError);
 	const verifiedAt = info.lastVerifiedAt || info.activatedAt;
 	const age = verifiedAt ? now.getTime() - new Date(verifiedAt).getTime() : NaN;
-	if (lastCheckGotNoAnswer && Number.isFinite(age) && age >= UNVERIFIED_WARNING_DAYS * DAY_MS) {
+	// (A licence past its expiry says so with its countdown)
+	const offlineCountdown = enforcedKind === "expired_offline";
+	if (lastCheckGotNoAnswer && !offlineCountdown && Number.isFinite(age) && age >= UNVERIFIED_WARNING_DAYS * DAY_MS) {
 		const since = info.lastVerifiedAt
 			? formatDate(info.lastVerifiedAt)
 			: `it was activated on ${formatDate(info.activatedAt)}`;
 		warnings.push({
 			kind: "unverified",
 			severity: "warning",
+			dismissible: true,
 			message: `The licence server has not confirmed this licence since ${since}: this PC could not reach the licence server at its last check. Connect this PC to the internet so the licence can be checked.`,
 		});
 	}
@@ -763,12 +887,25 @@ const listNames = (names) =>
 
 /**
  * The notice's text (pure), e.g. "Backup & Restore is not in your plan
- * (Gold) and was switched off."
+ * (Gold) and was switched off." Licence enforcement's notices (source
+ * 'enforced' with the server's answer in reason, or 'restored') say why.
  */
 export const switchedOffMessage = (notice) => {
 	const keys = notice?.features || [];
 	const names = listNames(notice?.featureNames || keys.map(featureLabel));
 	const many = keys.length > 1;
+	if (notice?.source === "restored") {
+		return `The licence server confirmed your licence: ${names} ${many ? "are" : "is"} switched on again.`;
+	}
+	if (notice?.source === "enforced") {
+		const why =
+			notice.reason === "expired_offline"
+				? "this licence expired and this PC could not reach the licence server to check it"
+				: (SERVER_ANSWERS[notice.reason] || SERVER_ANSWERS.revoked)
+						.replace(/^The licence server says /, "the licence server said ")
+						.replace(/\.$/, "");
+		return `${names} ${many ? "were" : "was"} switched off because ${why}. The pharmacy is on the free plan until it is sorted out.`;
+	}
 	const planName = planDisplayName(notice?.planCode);
 	const plan = `${notice?.source === "free" ? "the free plan" : "your plan"}${planName ? ` (${planName})` : ""}`;
 	return `${names} ${many ? "are" : "is"} not in ${plan} and ${many ? "were" : "was"} switched off.`;
