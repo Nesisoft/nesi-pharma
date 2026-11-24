@@ -16,7 +16,7 @@ import {
 	ApiError,
 	handleRouteError,
 } from "../utils/helpers.js";
-import { toPesewas, multiply, sum, formatPlain } from "../constants/money.js";
+import { toPesewas, multiply, sum, allocate, formatPlain } from "../constants/money.js";
 import {
 	fromDb,
 	fromDbOr0,
@@ -804,7 +804,12 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 
 			await trx("sales").insert(sale);
 
-			for (const line of pricedLines) {
+			// What each line was paid: the total split over the lines by value
+			// (largest remainder), so refunds, reports and receipts all read the
+			// same amounts and they add up to the total
+			const paidAmounts = allocate(total, pricedLines.map((line) => line.subtotal));
+
+			for (const [index, line] of pricedLines.entries()) {
 				// Guarded decrement: stock never goes negative, and when two tills
 				// sell the last units at the same time only one of them succeeds
 				const updated = await trx("inventory")
@@ -838,6 +843,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					unit_price: toDb(line.unitPrice),
 					discount_amount: toDb(line.discount_amount),
 					subtotal: toDb(line.subtotal),
+					paid_amount: toDb(paidAmounts[index]),
 					created_at: now(),
 				});
 

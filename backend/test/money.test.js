@@ -98,6 +98,12 @@ describe('Arithmetic in pesewas', () => {
     assert.deepEqual(allocate(-100, [1, 1, 1]), [-34, -33, -33]);
     assert.deepEqual(allocate(5, [0, 0]), [3, 2]);
     assert.deepEqual(allocate(5, []), []);
+    // Exact for big amounts too: 10,000,000.00 over three lines
+    const big = allocate(1000000000, [333333333, 333333333, 333333334]);
+    assert.equal(big.reduce((a, b) => a + b, 0), 1000000000);
+    assert.deepEqual(big, [333333333, 333333333, 333333334]);
+    // A remainder of 0.9999997 is still a remainder, not a whole pesewa
+    assert.deepEqual(allocate(2999999, [1, 2999999]), [1, 2999998]);
   });
 
   it('sums whole pesewas and reads database values', () => {

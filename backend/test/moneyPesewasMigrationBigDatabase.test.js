@@ -70,11 +70,15 @@ describe('Migration 029 on a big database', { timeout: 180000 }, () => {
     // Well inside the desktop app's 60 s for each wait between messages
     assert.ok(result.durationMs < 60000, `took ${result.durationMs} ms`);
 
-    // A message per chunk of 50,000 rows: sale_items alone is 2 chunks
-    assert.ok(messages.length >= 5, `${messages.length} progress messages`);
-    const last = messages[messages.length - 1];
-    assert.equal(last.done, last.total);
-    assert.ok(messages.every((message, index) => index === 0 || message.done >= messages[index - 1].done));
+    // A message per chunk of 50,000 rows (sale_items alone is 2 chunks),
+    // from 029 (money) and then 030 (paid amounts), each counting up to its end
+    for (const task of ['money', 'paid-amounts']) {
+      const ofTask = messages.filter((message) => message.task === task);
+      assert.ok(ofTask.length >= (task === 'money' ? 5 : 2), `${ofTask.length} ${task} progress messages`);
+      const last = ofTask[ofTask.length - 1];
+      assert.equal(last.done, last.total);
+      assert.ok(ofTask.every((message, index) => index === 0 || message.done >= ofTask[index - 1].done));
+    }
     assert.equal(messages[0].task, 'money');
 
     // Every amount is a whole number of pesewas and rounded the right way
@@ -89,5 +93,9 @@ describe('Migration 029 on a big database', { timeout: 180000 }, () => {
     const lines = queryFile(file, "SELECT si.subtotal FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE s.sale_number = 'SL-2025-0' ORDER BY si.subtotal");
     assert.deepEqual(lines.map((row) => row.subtotal), [111, 220]);
     assert.equal(queryFile(file, "SELECT value FROM database_info WHERE key = 'money_unit'")[0].value, 'pesewas');
+    // 030: every sale's lines add up to its total
+    const unbalanced = queryFile(file, `SELECT COUNT(*) AS n FROM sales s
+      WHERE s.total_amount <> (SELECT SUM(paid_amount) FROM sale_items si WHERE si.sale_id = s.id)`)[0].n;
+    assert.equal(unbalanced, 0);
   });
 });

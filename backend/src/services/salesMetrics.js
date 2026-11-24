@@ -12,10 +12,10 @@
  * - Cost is the batch cost stored on the sale line at sale time. Returned
  *   units that went back into stock take their cost off again; units not
  *   restocked stay a cost.
- * - Per product and per category, a cart discount is spread over the lines
- *   in proportion to their value, exactly as returns.js prices refunds, and
- *   each return's total is spread over its lines in proportion to their
- *   refund amounts, so product figures add up to the sales totals.
+ * - Per product and per category, sales are what each line was paid
+ *   (sale_items.paid_amount: the sale total, cart discount included, split
+ *   over its lines once when sold) and refunds are the refund lines, so
+ *   product and category figures add up exactly to the sales totals.
  * - Money is worked out in pesewas (utils/moneyDb.js) and every amount
  *   returned is in pesewas, rounded to the pesewa unless the function says
  *   otherwise. The routes turn them into cedis (moneyToApi with the *_MONEY
@@ -189,16 +189,9 @@ export async function takingsTotals(db, scope, window) {
  * Includes products sold in the window and products refunded in it.
  */
 export async function productFigures(db, scope, window) {
-  // What each sale's lines add up to, to spread the cart discount
-  const lineTotals = filterSales(db('sale_items as si').join('sales as s', 'si.sale_id', 's.id'), scope, window)
-    .groupBy('si.sale_id')
-    .select('si.sale_id', db.raw('SUM(si.subtotal) AS lines_total'))
-    .as('lt');
-
   const sold = await filterSales(
     db('sale_items as si')
       .join('sales as s', 'si.sale_id', 's.id')
-      .join(lineTotals, 'lt.sale_id', 's.id')
       .leftJoin('products as p', 'si.product_id', 'p.id')
       .leftJoin('product_categories as c', 'p.category_id', 'c.id'),
     scope,
@@ -213,28 +206,13 @@ export async function productFigures(db, scope, window) {
       db.raw('MAX(c.name) AS category_name'),
       db.raw('SUM(si.quantity) AS units'),
       db.raw('SUM(COALESCE(si.cost_price, 0) * si.quantity) AS cost'),
-      db.raw('SUM(COALESCE(si.subtotal * s.total_amount / NULLIF(lt.lines_total, 0), 0)) AS gross')
+      db.raw('SUM(COALESCE(si.paid_amount, si.subtotal, 0)) AS gross')
     );
-
-  // What each return's lines add up to, to spread its total over them
-  const returnTotals = filterReturns(
-    db('return_items as ri').join('returns as r', 'ri.return_id', 'r.id').join('sales as s', 'r.sale_id', 's.id'),
-    scope,
-    window
-  )
-    .groupBy('ri.return_id')
-    .select(
-      'ri.return_id',
-      db.raw('SUM(ri.refund_amount) AS amount_total'),
-      db.raw('SUM(ri.quantity_returned) AS quantity_total')
-    )
-    .as('rt');
 
   const returned = await filterReturns(
     db('return_items as ri')
       .join('returns as r', 'ri.return_id', 'r.id')
       .join('sales as s', 'r.sale_id', 's.id')
-      .join(returnTotals, 'rt.return_id', 'r.id')
       .leftJoin('sale_items as si', 'ri.sale_item_id', 'si.id')
       .leftJoin('products as p', 'ri.product_id', 'p.id')
       .leftJoin('product_categories as c', 'p.category_id', 'c.id'),
@@ -249,10 +227,7 @@ export async function productFigures(db, scope, window) {
       db.raw('MAX(c.id) AS category_id'),
       db.raw('MAX(c.name) AS category_name'),
       db.raw('SUM(ri.quantity_returned) AS units'),
-      db.raw(`SUM(CASE
-        WHEN rt.amount_total > 0 THEN r.total_refund_amount * ri.refund_amount / rt.amount_total
-        WHEN rt.quantity_total > 0 THEN r.total_refund_amount * ri.quantity_returned / rt.quantity_total
-        ELSE 0 END) AS refunds`),
+      db.raw('SUM(COALESCE(ri.refund_amount, 0)) AS refunds'),
       db.raw(`SUM(CASE WHEN ${RESTORED} THEN COALESCE(si.cost_price, 0) * ri.quantity_returned ELSE 0 END) AS cost`)
     );
 

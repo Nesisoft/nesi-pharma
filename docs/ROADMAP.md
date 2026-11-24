@@ -35,8 +35,9 @@ These produce wrong numbers or lost data today. Do them before new features.
      accounts repaired). The server works in pesewas through `utils/moneyDb.js`; the
      API's JSON stays in cedis. Customer totals are worked out on read. /sync import and
      push removed.
-   - Step 3: allocate each sale's total over its lines (`sale_items.paid_amount`) so
-     refunds, receipts and reports read the same exact numbers.
+   - Done (step 3): each sale's total split over its lines once (`sale_items.paid_amount`,
+     migration 030); refunds, product and category reports and receipts read it, so
+     refunds add up to exactly what was paid and reports add up to the sales totals.
    - Step 4: one formatter (`formatMoney`, 'GHS 1,250.50') across the app.
    Keep money maths in `salesMetrics.js` and `computeSessionCash()` so the switch
    touches few places.

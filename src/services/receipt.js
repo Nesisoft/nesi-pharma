@@ -3,8 +3,48 @@ import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import { createLogger } from "../utils/logger";
 import { getRuntimeSettings } from "./runtimeSettings";
+import { toPesewas, fromPesewas, multiply } from "../utils/money";
 
 const log = createLogger("receipt");
+
+/**
+ * One receipt, worked out once for the screen, the printed receipt and the
+ * text receipt, so they always agree. In pesewas (the shared money rules),
+ * given back in cedis:
+ * - each line: quantity x unit price (gross), its line discount, and what
+ *   was returned and refunded;
+ * - totals: subtotal (the lines' gross) - discounts = total, and
+ *   total - refunds = net. These are the sale's own figures, so the lines add
+ *   up to the subtotal and the refunds add up to the refund total.
+ */
+export const receiptView = (sale) => {
+	const lines = (sale.items || []).map((item) => {
+		const quantity = Number(item.quantity) || 0;
+		const unitPrice = toPesewas(item.unit_price || 0);
+		return {
+			name: item.productName || item.product_name || "Unknown Product",
+			genericName: item.genericName || item.generic_name || "",
+			quantity,
+			unitPrice: fromPesewas(unitPrice),
+			gross: fromPesewas(multiply(unitPrice, quantity)),
+			lineDiscount: fromPesewas(toPesewas(item.discount_amount || 0)),
+			returned: Number(item.quantity_refunded) || 0,
+			refunded: fromPesewas(toPesewas(item.refunded_amount || 0)),
+		};
+	});
+	const total = toPesewas(sale.total_amount || 0);
+	const refunds = toPesewas(sale.refund_total || 0);
+	return {
+		lines,
+		subtotal: fromPesewas(toPesewas(sale.subtotal || 0)),
+		discounts: fromPesewas(toPesewas(sale.discount_amount || 0)),
+		tax: fromPesewas(toPesewas(sale.tax_amount || 0)),
+		total: fromPesewas(total),
+		refunds: fromPesewas(refunds),
+		net: fromPesewas(total - refunds),
+		hasRefunds: refunds > 0,
+	};
+};
 
 /**
  * Receipt Service
@@ -49,39 +89,24 @@ export const getSaleDetails = async (saleId) => {
 
 		const sale = response.data;
 
-		// Calculate refund info for items
-		const itemsWithProducts = (sale.items || []).map((item) => {
-			const netQuantity = item.quantity - (item.quantity_refunded || 0);
-			const netAmount = (item.subtotal || 0) - (item.refunded_amount || 0);
-			return {
-				...item,
-				productName: item.product_name || item.productName || "Unknown Product",
-				genericName: item.generic_name || item.genericName || "",
-				original_quantity: item.quantity,
-				original_subtotal: item.subtotal || 0,
-				quantity_refunded: item.quantity_refunded || 0,
-				refunded_amount: item.refunded_amount || 0,
-				net_quantity: netQuantity,
-				net_subtotal: netAmount,
-				hasRefunds: (item.quantity_refunded || 0) > 0,
-			};
-		});
-
-		// Calculate totals
-		const originalTotal = sale.total_amount || 0;
-		const refundTotal = sale.refund_total || 0;
-		const netTotal = sale.net_amount ?? originalTotal;
-		const hasRefunds = refundTotal > 0;
+		const items = (sale.items || []).map((item) => ({
+			...item,
+			productName: item.product_name || item.productName || "Unknown Product",
+			genericName: item.generic_name || item.genericName || "",
+			quantity_refunded: item.quantity_refunded || 0,
+			refunded_amount: item.refunded_amount || 0,
+			net_quantity: item.quantity - (item.quantity_refunded || 0),
+		}));
+		const view = receiptView({ ...sale, items });
 
 		return {
 			...sale,
-			items: itemsWithProducts,
+			items,
 			cashierName: sale.cashier_name || sale.cashierName || "Unknown",
-			original_total: originalTotal,
-			refund_total: refundTotal,
-			net_total: netTotal,
-			hasRefunds,
-			activeItems: itemsWithProducts.filter((item) => item.net_quantity > 0),
+			original_total: view.total,
+			refund_total: view.refunds,
+			net_total: view.net,
+			hasRefunds: view.hasRefunds,
 		};
 	} catch (error) {
 		log.error("Error loading sale details:", error);
@@ -169,15 +194,8 @@ export const buildReceiptHtml = (receiptData, { paperWidth = 80 } = {}) => {
 	const row = (label, value, className = "") =>
 		`<div class="row ${className}"><span>${label}</span><span>${value}</span></div>`;
 
-	const hasRefunds = sale.hasRefunds || sale.refund_total > 0;
-	const displayTotal = sale.net_total ?? sale.total_amount;
-	const items = (sale.activeItems || sale.items || [])
-		.map((item) => ({
-			...item,
-			qty: item.net_quantity ?? item.quantity,
-			amount: item.net_subtotal ?? item.subtotal,
-		}))
-		.filter((item) => item.qty > 0);
+	const view = receiptView(sale);
+	const hasRefunds = view.hasRefunds;
 	const narrow = paperWidth < 80;
 
 	return `<!DOCTYPE html>
@@ -222,7 +240,7 @@ export const buildReceiptHtml = (receiptData, { paperWidth = 80 } = {}) => {
 		${settings.taxNumber ? `<div>Tax ID: ${escapeHtml(settings.taxNumber)}</div>` : ""}
 	</div>
 	${settings.receiptHeader ? `<div class="center">${escapeHtml(settings.receiptHeader)}</div><div class="divider"></div>` : ""}
-	${hasRefunds ? `<div class="center bold">MODIFIED - Partial Refund Applied</div><div class="divider"></div>` : ""}
+	${hasRefunds ? `<div class="center bold">REFUND GIVEN - see below</div><div class="divider"></div>` : ""}
 
 	${row("Receipt No:", escapeHtml(sale.sale_number))}
 	${row("Date:", escapeHtml(date))}
@@ -233,24 +251,25 @@ export const buildReceiptHtml = (receiptData, { paperWidth = 80 } = {}) => {
 	${row("ITEM", "AMOUNT", "bold")}
 	<div class="divider"></div>
 
-	${items
+	${view.lines
 		.map(
-			(item) => `<div class="item">
-		<div class="item-name">${escapeHtml(item.productName)}</div>
-		${item.genericName ? `<div class="muted">${escapeHtml(item.genericName)}</div>` : ""}
-		${row(`${escapeHtml(item.qty)} x ${money(item.unit_price)}`, money(item.amount), "item-details")}
-		${item.quantity_refunded > 0 ? `<div class="muted">(${escapeHtml(item.quantity_refunded)} returned)</div>` : ""}
+			(line) => `<div class="item">
+		<div class="item-name">${escapeHtml(line.name)}</div>
+		${line.genericName ? `<div class="muted">${escapeHtml(line.genericName)}</div>` : ""}
+		${row(`${escapeHtml(line.quantity)} x ${money(line.unitPrice)}`, money(line.gross), "item-details")}
+		${line.lineDiscount > 0 ? row("Discount", `-${money(line.lineDiscount)}`, "item-details muted") : ""}
+		${line.returned > 0 ? row(`${escapeHtml(line.returned)} returned`, `-${money(line.refunded)}`, "item-details muted") : ""}
 	</div>`
 		)
 		.join("")}
 
 	<div class="divider"></div>
-	${row("Subtotal:", money(sale.subtotal))}
-	${hasRefunds && sale.refund_total > 0 ? row("Refunds:", `-${money(sale.refund_total)}`) : ""}
-	${sale.discount_amount > 0 ? row("Discount:", `-${money(sale.discount_amount)}`) : ""}
-	${sale.tax_amount > 0 ? row("Tax:", money(sale.tax_amount)) : ""}
+	${row("Subtotal:", money(view.subtotal))}
+	${view.discounts > 0 ? row("Discount:", `-${money(view.discounts)}`) : ""}
+	${view.tax > 0 ? row("Tax:", money(view.tax)) : ""}
 	<div class="double-divider"></div>
-	${row(hasRefunds ? "NET TOTAL:" : "TOTAL:", money(displayTotal), "total-row")}
+	${row("TOTAL:", money(view.total), "total-row")}
+	${hasRefunds ? row("Refunds:", `-${money(view.refunds)}`) + row("NET TOTAL:", money(view.net), "total-row") : ""}
 	<div class="double-divider"></div>
 
 	${row("Payment:", escapeHtml(sale.payment_method))}
@@ -377,48 +396,32 @@ export const generateTextReceipt = (receiptData) => {
 	lines.push(leftRight("ITEM", "AMOUNT"));
 	lines.push(divider);
 
-	// Items
-	sale.items.forEach((item) => {
-		lines.push(item.productName);
-		lines.push(
-			leftRight(
-				`  ${item.quantity} x ${formatCurrency(
-					item.unit_price,
-					settings.currency
-				)}`,
-				formatCurrency(item.subtotal, settings.currency)
-			)
-		);
+	// Items and totals: the same figures as the printed receipt (receiptView)
+	const view = receiptView(sale);
+	const money = (amount) => formatCurrency(amount, settings.currency);
+	view.lines.forEach((line) => {
+		lines.push(line.name);
+		lines.push(leftRight(`  ${line.quantity} x ${money(line.unitPrice)}`, money(line.gross)));
+		if (line.lineDiscount > 0) lines.push(leftRight("  Discount", `-${money(line.lineDiscount)}`));
+		if (line.returned > 0) lines.push(leftRight(`  ${line.returned} returned`, `-${money(line.refunded)}`));
 	});
 
 	lines.push(divider);
 
-	// Totals
-	lines.push(
-		leftRight("Subtotal:", formatCurrency(sale.subtotal, settings.currency))
-	);
-	if (sale.discount_amount > 0) {
-		lines.push(
-			leftRight(
-				"Discount:",
-				`-${formatCurrency(sale.discount_amount, settings.currency)}`
-			)
-		);
-	}
-	if (sale.tax_amount > 0) {
-		lines.push(
-			leftRight("Tax:", formatCurrency(sale.tax_amount, settings.currency))
-		);
-	}
+	lines.push(leftRight("Subtotal:", money(view.subtotal)));
+	if (view.discounts > 0) lines.push(leftRight("Discount:", `-${money(view.discounts)}`));
+	if (view.tax > 0) lines.push(leftRight("Tax:", money(view.tax)));
 	lines.push(doubleDivider);
-	lines.push(
-		leftRight("TOTAL:", formatCurrency(sale.total_amount, settings.currency))
-	);
+	lines.push(leftRight("TOTAL:", money(view.total)));
+	if (view.hasRefunds) {
+		lines.push(leftRight("Refunds:", `-${money(view.refunds)}`));
+		lines.push(leftRight("NET TOTAL:", money(view.net)));
+	}
 	lines.push(doubleDivider);
 
 	// Payment info
 	lines.push(leftRight("Payment:", sale.payment_method));
-	if (sale.payment_method === "Cash") {
+	if (sale.payment_method === "Cash" && !view.hasRefunds) {
 		lines.push(
 			leftRight(
 				"Tendered:",
