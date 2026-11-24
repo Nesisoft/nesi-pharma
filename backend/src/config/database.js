@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createLogger } from '../utils/logger.js';
 import { documentNumberIndexNotice, ensureDocumentNumberIndexes } from '../utils/helpers.js';
+import { checkMoneyStorage } from '../utils/moneyDb.js';
 
 const log = createLogger('database');
 
@@ -114,6 +115,8 @@ export async function initializeDatabase() {
       }
     }
     log.info('Migrations completed successfully');
+    // Money in whole pesewas (migration 029) and its guard triggers
+    await checkMoneyStorage(db);
     // An index migration 023 couldn't create (it logged why): try again, and
     // say so in Settings > Backup & Restore while one is still missing
     const { missing } = await ensureDocumentNumberIndexes(db);

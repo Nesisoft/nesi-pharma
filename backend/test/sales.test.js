@@ -33,14 +33,14 @@ describe('POST /sales', () => {
     assert.equal(body.data.change_amount, 5);
     assert.equal(await t.stockOf(batch), 8);
 
-    const [item] = await t.db('sale_items').where('sale_id', body.data.id);
+    const [item] = (await t.db('sale_items').where('sale_id', body.data.id)).map((row) => t.cedisRow('sale_items', row));
     assert.equal(item.unit_price, 12.5);
     assert.equal(item.cost_price, 7);
     assert.equal(item.subtotal, 25);
 
     const payments = await t.db('sale_payments').where('sale_id', body.data.id);
     assert.deepEqual(
-      payments.map((p) => [p.payment_method, p.amount]),
+      payments.map((p) => [p.payment_method, t.cedis(p.amount)]),
       [['Cash', 25]]
     );
 
@@ -178,7 +178,7 @@ describe('POST /sales', () => {
       assert.equal(body.data.payment_method, 'Mixed (Cash, Mobile Money)');
       const payments = await t.db('sale_payments').where('sale_id', body.data.id).orderBy('amount', 'desc');
       assert.deepEqual(
-        payments.map((p) => [p.payment_method, p.amount, p.reference]),
+        payments.map((p) => [p.payment_method, t.cedis(p.amount), p.reference]),
         [
           ['Cash', 60.1, null],
           ['Mobile Money', 40.1, 'MOMO-123'],

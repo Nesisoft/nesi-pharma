@@ -89,8 +89,8 @@ async function newBranch() {
       batch_number: batchNumber,
       expiry_date: '2099-12-31',
       quantity_in_stock: 100,
-      cost_price: price / 2,
-      selling_price: price,
+      cost_price: t.stored(price / 2),
+      selling_price: t.stored(price),
       is_active: 1,
       created_at: now(),
       updated_at: now(),
@@ -292,7 +292,7 @@ describe('Refunds paid out while no till was open', () => {
       created_at: hoursAgo(3),
       updated_at: hoursAgo(1),
     };
-    await t.db('cash_sessions').insert(oldTill);
+    await t.db('cash_sessions').insert(t.storedMoney('cash_sessions', oldTill));
     const oldRow = (date, processedBy) => ({
       id: generateId(),
       branch_id: b.branch.id,
@@ -307,12 +307,12 @@ describe('Refunds paid out while no till was open', () => {
       processed_by: processedBy,
       created_at: date,
     });
-    await t.db('returns').insert(oldRow(hoursAgo(2), b.users.cashier2.id));
+    await t.db('returns').insert(t.storedMoney('returns', oldRow(hoursAgo(2), b.users.cashier2.id)));
     // Yesterday, with no till: not today's
     const yesterday = new Date();
     yesterday.setDate(yesterday.getDate() - 1);
     yesterday.setHours(12, 0, 0, 0);
-    await t.db('returns').insert(oldRow(yesterday.toISOString(), b.users.pharmacist.id));
+    await t.db('returns').insert(t.storedMoney('returns', oldRow(yesterday.toISOString(), b.users.pharmacist.id)));
 
     assert.deepEqual((await withoutSession(b, 'accountant')).refunds, { count: 0, cashTotal: 0 });
   });
@@ -381,7 +381,7 @@ describe('A till opened in a branch that does not exist', () => {
       created_at: now(),
       updated_at: now(),
     };
-    await t.db('cash_sessions').insert(ghost);
+    await t.db('cash_sessions').insert(t.storedMoney('cash_sessions', ghost));
 
     assert.equal((await b.request('cashier', 'GET', '/cash-sessions/current')).body.data.id, ghost.id);
     const refused = await b.request('cashier', 'POST', '/cash-sessions/open', { opening_balance: 0 });

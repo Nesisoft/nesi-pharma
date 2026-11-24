@@ -14,8 +14,8 @@
  */
 import { toPesewas, fromPesewas, roundHalfAwayFromZero } from '../constants/money.js';
 
-// 'cedis' until migration 029 converts the money columns to whole pesewas
-export const STORED_IN = 'cedis';
+// 'pesewas' since migration 029 converted the money columns (before it: 'cedis')
+export const STORED_IN = 'pesewas';
 
 const STORED_CEDIS = STORED_IN === 'cedis';
 
@@ -127,4 +127,50 @@ export function moneyToApi(obj, keys) {
     if (key in result) result[key] = toApi(result[key]);
   }
   return result;
+}
+
+// The migration that converted money to whole pesewas, and its marker
+export const PESEWAS_MIGRATION = '029_store_money_as_pesewas.js';
+const MONEY_UNIT_KEY = 'money_unit';
+
+/**
+ * The whole-pesewa triggers (the same as migration 029 creates): an insert
+ * or an update of a money column that is not a whole number is refused with
+ * MONEY_NOT_PESEWAS. IF NOT EXISTS, so they can be created again at will.
+ */
+export function moneyGuardStatements(columnsByTable = MONEY_COLUMNS) {
+  return Object.entries(columnsByTable).flatMap(([table, columns]) => {
+    const notWhole = columns
+      .map((column) => `(NEW.${column} IS NOT NULL AND (typeof(NEW.${column}) NOT IN ('integer', 'real') OR NEW.${column} <> ROUND(NEW.${column})))`)
+      .join(' OR ');
+    const body = `WHEN ${notWhole} BEGIN SELECT RAISE(ABORT, 'MONEY_NOT_PESEWAS'); END`;
+    return [
+      `CREATE TRIGGER IF NOT EXISTS money_whole_pesewas_${table}_insert BEFORE INSERT ON ${table} ${body}`,
+      `CREATE TRIGGER IF NOT EXISTS money_whole_pesewas_${table}_update BEFORE UPDATE OF ${columns.join(', ')} ON ${table} ${body}`,
+    ];
+  });
+}
+
+/**
+ * After the migrations (at start-up and after a restore): a database that
+ * has migration 029 must hold pesewas (its marker), and gets back any guard
+ * trigger a later table rebuild dropped. Throws MONEY_UNIT_UNKNOWN when the
+ * marker is missing, rather than read cedis as pesewas.
+ */
+export async function checkMoneyStorage(db) {
+  const converted = await db('knex_migrations').where('name', PESEWAS_MIGRATION).first('id');
+  if (!converted) return { converted: false };
+  const marker = (await db.schema.hasTable('database_info'))
+    ? await db('database_info').where('key', MONEY_UNIT_KEY).first('value')
+    : null;
+  if (marker?.value !== 'pesewas') {
+    const error = new Error(
+      'This database says it was updated for this version, but the record of its money amounts is missing, so they could be read wrongly. ' +
+        'Restore a backup in Settings > Backup & Restore, or contact Adurofie support.'
+    );
+    error.code = 'MONEY_UNIT_UNKNOWN';
+    throw error;
+  }
+  for (const statement of moneyGuardStatements()) await db.raw(statement);
+  return { converted: true };
 }

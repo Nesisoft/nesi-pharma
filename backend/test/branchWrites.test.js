@@ -264,7 +264,7 @@ describe('Changing a stock batch of another branch', () => {
       assert.equal(refused.body.error.code, 'BRANCH_FORBIDDEN');
       const row = await t.db('inventory').where('id', batch.id).first();
       assert.equal(Number(row.quantity_in_stock), 9);
-      assert.equal(Number(row.selling_price), 5);
+      assert.equal(t.cedis(row.selling_price), 5);
       assert.equal(await t.count('stock_movements', { product_id: batch.product_id }), movementsBefore);
 
       assert.equal((await act('admin', batch)).status, 200);

@@ -47,7 +47,7 @@ describe('POST /returns', () => {
     assert.equal(body.data.total_refund_amount, 10);
     assert.equal(body.data.refund_reason, 'Wrong item');
     assert.equal(await t.stockOf(batches[0]), 18);
-    const updated = await t.db('sales').where('id', sale.id).first();
+    const updated = t.cedisRow('sales', await t.db('sales').where('id', sale.id).first());
     assert.equal(updated.status, 'partially_refunded');
     assert.equal(updated.refund_total, 10);
     assert.equal(updated.net_amount, 20);
@@ -85,7 +85,7 @@ describe('POST /returns', () => {
 
     assert.deepEqual(results.map((r) => r.status).sort(), [201, 400]);
     assert.equal(await t.stockOf(batches[0]), 20);
-    const updated = await t.db('sales').where('id', sale.id).first();
+    const updated = t.cedisRow('sales', await t.db('sales').where('id', sale.id).first());
     assert.equal(updated.status, 'refunded');
     assert.equal(updated.refund_total, 20);
   });
@@ -104,7 +104,7 @@ describe('POST /returns', () => {
     });
     assert.equal(second.body.data.total_refund_amount, 9);
 
-    const updated = await t.db('sales').where('id', sale.id).first();
+    const updated = t.cedisRow('sales', await t.db('sales').where('id', sale.id).first());
     assert.equal(updated.refund_total, 27);
     assert.equal(updated.net_amount, 0);
     assert.equal(updated.status, 'refunded');

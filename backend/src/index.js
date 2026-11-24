@@ -213,6 +213,17 @@ app.use("/api/v1/backups", backupsRoutes);
 app.use((err, req, res, next) => {
 	const errorLog = req.log || log;
 	errorLog.error({ err, path: req.path, method: req.method }, "Request error");
+	// The whole-pesewa triggers (utils/moneyDb.js) refused an amount: a bug,
+	// reported as one rather than as a database error
+	if (String(err.message).includes("MONEY_NOT_PESEWAS")) {
+		return res.status(500).json({
+			success: false,
+			error: {
+				code: "MONEY_NOT_PESEWAS",
+				message: "An amount could not be saved because it was not in whole pesewas. Nothing was saved. Please report this to Adurofie support.",
+			},
+		});
+	}
 	res.status(err.status || 500).json({
 		success: false,
 		error: {

@@ -25,7 +25,6 @@ import {
 	rowToApi,
 	rowsToApi,
 	moneyToApi,
-	moneySql,
 	MONEY_COLUMNS,
 } from "../utils/moneyDb.js";
 import {
@@ -871,15 +870,6 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				created_at: now(),
 			}));
 			await trx("sale_payments").insert(salePayments);
-
-			if (customer_id) {
-				await trx("customers")
-					.where("id", customer_id)
-					.update({
-						total_purchases: trx.raw(moneySql("COALESCE(total_purchases, 0) + ?"), [toDb(total)]),
-						updated_at: now(),
-					});
-			}
 
 			await createAuditLog(trx, {
 				organizationId: req.organizationId,

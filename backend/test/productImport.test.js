@@ -87,8 +87,8 @@ describe('Product import (POST /products/bulk)', () => {
     assert.equal(batch.batch_number, 'PCM-001');
     assert.equal(batch.expiry_date, FUTURE);
     assert.equal(Number(batch.quantity_in_stock), 100);
-    assert.equal(Number(batch.cost_price), 3);
-    assert.equal(Number(batch.selling_price), 5.5);
+    assert.equal(t.cedis(batch.cost_price), 3);
+    assert.equal(t.cedis(batch.selling_price), 5.5);
 
     const [movement] = await t.db('stock_movements').where('product_id', product.id);
     assert.equal(movement.movement_type, 'in');
@@ -204,10 +204,10 @@ describe('Product import (POST /products/bulk)', () => {
       (await t.db('products as p').join('inventory as i', 'i.product_id', 'p.id').select('p.name', 'p.requires_prescription', 'i.*')).map((r) => [r.name, r])
     );
     assert.equal(byName.A.expiry_date, FUTURE);
-    assert.equal(Number(byName.A.selling_price), 1250.5);
+    assert.equal(t.cedis(byName.A.selling_price), 1250.5);
     assert.equal(Number(byName.A.requires_prescription), 1);
     assert.equal(byName.B.expiry_date, `${Number(FY) + 1}-12-31`);
-    assert.equal(Number(byName.B.selling_price), 12);
+    assert.equal(t.cedis(byName.B.selling_price), 12);
     assert.equal(Number(byName.B.requires_prescription), 0);
     const year = Number(FY) + 1;
     const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;

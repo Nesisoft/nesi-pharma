@@ -314,11 +314,11 @@ router.get('/:id/stats', async (req, res, next) => {
       .where('organization_id', req.organizationId)
       .select(
         db.raw('COUNT(*) as total_orders'),
-        db.raw('SUM(CASE WHEN status = "received" OR status = "closed" THEN total_estimated_cost ELSE 0 END) as total_spent'),
-        db.raw('SUM(CASE WHEN status = "draft" THEN 1 ELSE 0 END) as draft_orders'),
-        db.raw('SUM(CASE WHEN status = "approved" OR status = "sent" THEN 1 ELSE 0 END) as pending_orders'),
-        db.raw('SUM(CASE WHEN status = "received" OR status = "closed" THEN 1 ELSE 0 END) as completed_orders'),
-        db.raw('SUM(CASE WHEN status = "cancelled" THEN 1 ELSE 0 END) as cancelled_orders')
+        db.raw("SUM(CASE WHEN status = 'received' OR status = 'closed' THEN total_estimated_cost ELSE 0 END) as total_spent"),
+        db.raw("SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as draft_orders"),
+        db.raw("SUM(CASE WHEN status = 'approved' OR status = 'sent' THEN 1 ELSE 0 END) as pending_orders"),
+        db.raw("SUM(CASE WHEN status = 'received' OR status = 'closed' THEN 1 ELSE 0 END) as completed_orders"),
+        db.raw("SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_orders")
       )
       .first();
 
@@ -328,8 +328,8 @@ router.get('/:id/stats', async (req, res, next) => {
       .where('organization_id', req.organizationId)
       .select(
         db.raw('COUNT(*) as total_receipts'),
-        db.raw('SUM(CASE WHEN status = "posted" THEN total_received_cost ELSE 0 END) as total_received_value'),
-        db.raw('SUM(CASE WHEN status = "posted" THEN 1 ELSE 0 END) as posted_receipts')
+        db.raw("SUM(CASE WHEN status = 'posted' THEN total_received_cost ELSE 0 END) as total_received_value"),
+        db.raw("SUM(CASE WHEN status = 'posted' THEN 1 ELSE 0 END) as posted_receipts")
       )
       .first();
 
@@ -339,9 +339,9 @@ router.get('/:id/stats', async (req, res, next) => {
       .where('organization_id', req.organizationId)
       .select(
         db.raw('COUNT(*) as total_invoices'),
-        db.raw('SUM(CASE WHEN status IN ("posted", "partial", "paid") THEN total_amount ELSE 0 END) as total_invoiced'),
-        db.raw('SUM(CASE WHEN status = "paid" THEN 1 ELSE 0 END) as paid_invoices'),
-        db.raw('SUM(CASE WHEN status IN ("posted", "partial") THEN balance_due ELSE 0 END) as outstanding_balance')
+        db.raw("SUM(CASE WHEN status IN ('posted', 'partial', 'paid') THEN total_amount ELSE 0 END) as total_invoiced"),
+        db.raw("SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) as paid_invoices"),
+        db.raw("SUM(CASE WHEN status IN ('posted', 'partial') THEN balance_due ELSE 0 END) as outstanding_balance")
       )
       .first();
 

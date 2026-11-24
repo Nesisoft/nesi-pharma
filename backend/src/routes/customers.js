@@ -7,8 +7,34 @@ import { generateId, now, successResponse, errorResponse, paginatedResponse, cre
 import { roundHalfAwayFromZero } from '../constants/money.js';
 import { fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 
-// A customer as the API sends it (cedis)
-const customerToApi = (row) => rowToApi(row, MONEY_COLUMNS.customers);
+// What a customer has spent: their counted sales in the organization, net
+// of refunds, worked out when read (as GET /:id/stats does). The stored
+// customers.total_purchases is no longer kept up to date (1.3.0): it was
+// never reduced by refunds.
+function spentColumn(req) {
+  const sales = db('sales as s')
+    .whereRaw('s.customer_id = customers.id')
+    .whereIn('s.branch_id', function organizationBranches() {
+      this.select('id').from('branches').where('organization_id', req.organizationId);
+    })
+    .select(db.raw('COALESCE(SUM(s.total_amount - COALESCE(s.refund_total, 0)), 0)'));
+  whereCounted(sales, 's.status');
+  return sales.as('spent');
+}
+
+// A customer row (with spentColumn) as the API sends it (cedis)
+function customerToApi({ spent, ...row }) {
+  return { ...rowToApi(row, MONEY_COLUMNS.customers), total_purchases: toApi(fromDbSum(spent)) };
+}
+
+// One customer of the organization, with what they have spent
+function findCustomer(req, id) {
+  return db('customers')
+    .where('id', id)
+    .where('organization_id', req.organizationId)
+    .select('customers.*', spentColumn(req))
+    .first();
+}
 import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 import { whereCounted } from '../services/salesMetrics.js';
 
@@ -21,7 +47,7 @@ const CUSTOMER_SORTS = {
   name: { columns: ['full_name COLLATE NOCASE', 'id'], order: 'asc' },
   created_at: { columns: ['created_at', 'id'], order: 'desc' },
   loyalty_points: { columns: ['loyalty_points', 'id'], order: 'desc' },
-  total_purchases: { columns: ['total_purchases', 'id'], order: 'desc' },
+  total_purchases: { columns: ['spent', 'id'], order: 'desc' },
 };
 
 // GET /api/v1/customers - ?search= (name, phone, email),
@@ -37,7 +63,7 @@ router.get('/', requirePermission('customers.view'), async (req, res, next) => {
     whereSearch(query, ['full_name', 'phone', 'email'], list.search);
 
     const { count } = await query.clone().count('* as count').first();
-    const customers = await applySort(query, CUSTOMER_SORTS, list).limit(list.limit).offset(list.offset);
+    const customers = await applySort(query, CUSTOMER_SORTS, list).select('customers.*', spentColumn(req)).limit(list.limit).offset(list.offset);
 
     res.json(paginatedResponse(customers.map(customerToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
@@ -85,10 +111,7 @@ function customerSales(req, customerId) {
 // GET /api/v1/customers/:id
 router.get('/:id', requirePermission('customers.view'), async (req, res, next) => {
   try {
-    const customer = await db('customers')
-      .where('id', req.params.id)
-      .where('organization_id', req.organizationId)
-      .first();
+    const customer = await findCustomer(req, req.params.id);
 
     if (!customer) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Customer not found'));
@@ -127,6 +150,7 @@ router.post('/', requirePermission('customers.create'), async (req, res, next) =
     };
 
     await db('customers').insert(customer);
+    customer.spent = 0;
 
     // Audit log for customer creation
     await createAuditLog(db, {
@@ -175,7 +199,7 @@ router.put('/:id', requirePermission('customers.edit'), async (req, res, next) =
 
     await db('customers').where('id', id).update(updates);
 
-    const customer = await db('customers').where('id', id).first();
+    const customer = await findCustomer(req, id);
 
     res.json(successResponse(customerToApi(customer)));
   } catch (error) {

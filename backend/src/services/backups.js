@@ -28,6 +28,7 @@ import crypto from 'crypto';
 import { Worker } from 'worker_threads';
 import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
+import { checkMoneyStorage } from '../utils/moneyDb.js';
 import db, { getDatabaseFile, getMigrationNames } from '../config/database.js';
 import { clearSetupCache } from '../middleware/setupGuard.js';
 import { clearPermissionCache } from '../middleware/permissions.js';
@@ -1790,6 +1791,7 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
             });
             step = 'update';
             await db.migrate.latest();
+            await checkMoneyStorage(db);
             step = 'sign-out';
             // Everyone signs in again; cached setup state and permissions are stale
             await db('sessions').delete();
@@ -1805,6 +1807,7 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
             try {
               await copyIntoLiveDatabase(safetyCopy.path);
               await db.migrate.latest();
+              await checkMoneyStorage(db);
             } catch (rollbackError) {
               log.fatal({ err: rollbackError, safetyCopy: safetyCopy.path }, 'Could not put the previous data back after a failed restore');
               throw new ApiError(
