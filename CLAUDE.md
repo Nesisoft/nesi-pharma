@@ -304,8 +304,17 @@ changes to backups/restore (they rely on Windows file locking).
   `opening_stock` stock movement. It is all or nothing, `dryRun: true` is the screen's
   check step, and batches already in stock are skipped so a file can be imported twice.
   Dates are day first (31/03/2027).
-- Money is still stored as floats (REAL): round amounts the server computes with
-  `roundMoney()` and read request numbers with `parseNumber()` (`backend/src/utils/helpers.js`).
+- Money is still stored as floats (REAL), in cedis. The rules live in ONE module shared by
+  the backend and the app, `backend/src/constants/money.js` (no imports): round half away
+  from zero to the pesewa (`roundMoney`, `toPesewas`), work in whole pesewas
+  (`multiply`, `percentOf`, `share`, `allocate` with the largest remainder, `sum`), and
+  read typed or sent amounts with `parseMoney` (refuses 3 decimals, text, negatives).
+  The app imports it through `src/utils/money.js`. Round amounts the server computes with
+  `roundMoney()`, running totals updated in SQL with `roundMoneySql()`, and read other
+  request numbers with `parseNumber()` (`backend/src/utils/helpers.js`). Prices set on
+  batches must be whole pesewas (a price like 1.005 blocked the till); changing a batch's
+  selling price needs `inventory.edit_prices`. The refund dialog shows the server's amounts
+  (`POST /returns/preview`, the same pricing as `POST /returns`).
 - Backups (`backend/src/services/backups.js`, routes `/api/v1/backups`, first-run restore
   under `/api/v1/setup/restore`): complete `.db` copies made with better-sqlite3
   `backup()` on the app's own connection, checked (quick_check + row counts) and rotated.
