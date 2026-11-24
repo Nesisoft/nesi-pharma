@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { ProfileModal } from '../ProfileModal';
@@ -13,14 +13,13 @@ import { useNotifications } from '@/hooks/useNotifications';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useElectron } from '@/hooks/useElectron';
-import { requiresPasswordChange } from '@/services/auth';
+import { mustChangePassword } from '@/services/auth';
 
 export const MainLayout = ({ children }) => {
-  const { userId, refreshUser } = useAuth();
+  const { user, userId, refreshUser } = useAuth();
   const { hasNotifications } = useFeatures();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showProfileModal, setShowProfileModal] = useState(false);
-  const [passwordChangeRequired, setPasswordChangeRequired] = useState(false);
 
   // Auto-logout after 30 minutes of inactivity
   useIdleTimer(30);
@@ -31,16 +30,9 @@ export const MainLayout = ({ children }) => {
   // Electron integration (menu navigation, shortcuts, etc.)
   useElectron();
 
-  // Check if password change is required
-  useEffect(() => {
-    const checkPasswordReset = async () => {
-      if (userId) {
-        const needsChange = await requiresPasswordChange(userId);
-        setPasswordChangeRequired(needsChange);
-      }
-    };
-    checkPasswordReset();
-  }, [userId]);
+  // A new user, or one whose password an administrator reset, chooses their
+  // own password before anything else: the page isn't shown until then
+  const passwordChangeRequired = mustChangePassword(user);
 
   return (
     <div className="flex bg-slate-50 dark:bg-slate-900 min-h-screen">
@@ -65,9 +57,11 @@ export const MainLayout = ({ children }) => {
         />
 
         <main className="p-6">
-          <SectionErrorBoundary section="page content">
-            {children}
-          </SectionErrorBoundary>
+          {!passwordChangeRequired && (
+            <SectionErrorBoundary section="page content">
+              {children}
+            </SectionErrorBoundary>
+          )}
         </main>
       </div>
 
@@ -82,8 +76,8 @@ export const MainLayout = ({ children }) => {
         isOpen={passwordChangeRequired}
         userId={userId}
         onComplete={async () => {
-          setPasswordChangeRequired(false);
-          await refreshUser(); // Refresh user data to update password_reset_required flag
+          // The new user row no longer asks for a change, which closes this
+          await refreshUser();
         }}
       />
     </div>

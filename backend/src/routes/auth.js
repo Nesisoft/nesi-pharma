@@ -5,8 +5,20 @@ import { generateToken, authenticate } from '../middleware/auth.js';
 import { getUserPermissions } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, createAuditLog } from '../utils/helpers.js';
 import { organizationForViewer } from '../utils/licenceKey.js';
+import { minutesLocked, lockedMessage, recordFailedSignIn, CLEAR_LOCKOUT } from '../services/signInLockout.js';
 
 const router = express.Router();
+
+/**
+ * A user row as the app gets it: no password hash or lockout columns, and
+ * password_reset_required as a boolean (SQLite gives back 1 or 0)
+ */
+export function userForApp(user) {
+  const { password_hash: _hash, failed_sign_ins: _failures, locked_until: _locked, ...rest } = user;
+  return { ...rest, password_reset_required: Boolean(Number(user.password_reset_required)) };
+}
+
+const passwordChangeRequired = (user) => Boolean(Number(user?.password_reset_required));
 
 // POST /api/v1/auth/login
 router.post('/login', async (req, res, next) => {
@@ -27,9 +39,30 @@ router.post('/login', async (req, res, next) => {
       return res.status(401).json(errorResponse('INVALID_CREDENTIALS', 'Invalid username or password'));
     }
 
+    // Too many wrong passwords: refused, even the right one, until the lock ends
+    const locked = minutesLocked(user);
+    if (locked > 0) {
+      return res.status(429).json(errorResponse('ACCOUNT_LOCKED', lockedMessage(locked)));
+    }
+
     // Verify password
     const isValid = await bcrypt.compare(password, user.password_hash);
     if (!isValid) {
+      const { failures, minutes } = await recordFailedSignIn(db, user.id);
+      if (minutes > 0) {
+        await createAuditLog(db, {
+          organizationId: user.organization_id,
+          userId: user.id,
+          branchId: user.branch_id,
+          entityType: 'user',
+          entityId: user.id,
+          action: 'sign_in_locked',
+          description: `${failures} wrong passwords in a row for ${user.username}: no sign-in for ${minutes} minutes`,
+          ipAddress: req.ip || req.connection?.remoteAddress,
+          userAgent: req.headers['user-agent']
+        });
+        return res.status(429).json(errorResponse('ACCOUNT_LOCKED', lockedMessage(minutes)));
+      }
       return res.status(401).json(errorResponse('INVALID_CREDENTIALS', 'Invalid username or password'));
     }
 
@@ -46,10 +79,10 @@ router.post('/login', async (req, res, next) => {
       created_at: now()
     });
 
-    // Update last login
+    // Update last login; the wrong passwords before this one no longer count
     await db('users')
       .where('id', user.id)
-      .update({ last_login_at: now() });
+      .update({ last_login_at: now(), ...CLEAR_LOCKOUT });
 
     // Get organization and branch info
     const organization = await db('organizations')
@@ -62,9 +95,6 @@ router.post('/login', async (req, res, next) => {
         .where('id', user.branch_id)
         .first();
     }
-
-    // Remove password hash from response
-    const { password_hash, ...userWithoutPassword } = user;
 
     // Create audit log for login
     await createAuditLog(db, {
@@ -81,7 +111,7 @@ router.post('/login', async (req, res, next) => {
 
     res.json(successResponse({
       token,
-      user: userWithoutPassword,
+      user: userForApp(user),
       // Effective permissions (role defaults + per-user overrides) so the
       // app can show each role only what it may use
       permissions: await getUserPermissions(user.id, user.role),
@@ -145,10 +175,8 @@ router.get('/me', authenticate, async (req, res, next) => {
         .first();
     }
 
-    const { password_hash, ...userWithoutPassword } = user;
-
     res.json(successResponse({
-      user: userWithoutPassword,
+      user: userForApp(user),
       permissions: await getUserPermissions(user.id, user.role),
       // The licence key only for admins
       organization: organizationForViewer(organization, user.role),
@@ -164,19 +192,27 @@ router.post('/change-password', authenticate, async (req, res, next) => {
   try {
     const { current_password, new_password } = req.body;
 
-    if (!current_password || !new_password) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Current and new password are required'));
-    }
-
-    if (new_password.length < 6) {
+    if (typeof new_password !== 'string' || new_password.length < 6) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'New password must be at least 6 characters'));
     }
 
     const user = await db('users').where('id', req.user.id).first();
 
-    const isValid = await bcrypt.compare(current_password, user.password_hash);
-    if (!isValid) {
-      return res.status(401).json(errorResponse('INVALID_PASSWORD', 'Current password is incorrect'));
+    // A user who must change the password the administrator gave them has
+    // just signed in with it, so they aren't asked for it again. Anyone else
+    // confirms their current password.
+    if (!passwordChangeRequired(user)) {
+      if (!current_password) {
+        return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Current and new password are required'));
+      }
+      const isValid = await bcrypt.compare(String(current_password), user.password_hash);
+      if (!isValid) {
+        return res.status(401).json(errorResponse('INVALID_PASSWORD', 'Current password is incorrect'));
+      }
+    }
+
+    if (await bcrypt.compare(new_password, user.password_hash)) {
+      return res.status(400).json(errorResponse('SAME_PASSWORD', 'Choose a password different from the current one'));
     }
 
     const password_hash = await bcrypt.hash(new_password, 10);

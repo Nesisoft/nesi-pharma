@@ -68,6 +68,19 @@ changes to backups/restore (they rely on Windows file locking).
   `src/services/permissions.js`, guard the route, and map the page in `routeAccess.js`.
 - Roles: admin, pharmacist, technician, cashier, accountant, inventory_manager. The setup
   owner account (`is_deletable = 0`) cannot be demoted or deactivated.
+- Staff accounts (`backend/src/routes/users.js`, `routes/auth.js`, migration 032):
+  - Reset Password (`POST /users/:id/reset-password`, admins, never their own) answers a
+    temporary password once (never stored or logged) and signs the user out. Activate and
+    deactivate are `PUT /users/:id/activate | /deactivate`; a deactivated user is signed out.
+  - `password_reset_required` (users created on the Users page, and resets) makes `MainLayout`
+    show only the "Choose Your Password" form; `POST /auth/change-password` doesn't ask such
+    a user for the current password. The API sends it as a boolean (`userForApp()`), but a
+    raw SQLite row has 1: use `mustChangePassword()` (`src/services/auth.js`), never
+    `=== true`.
+  - 5 wrong passwords in a row lock a user for 5 minutes, then 10, 20, 40, 60
+    (`services/signInLockout.js`, on the user row so a restart doesn't reset it); a good
+    sign-in or a reset clears it.
+  - Never write a password hash into an audit entry.
 
 ## Conventions
 

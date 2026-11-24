@@ -74,40 +74,6 @@ export const getUser = async (userId) => {
 };
 
 /**
- * Check if username is available
- */
-export const isUsernameAvailable = async (username, excludeUserId = null) => {
-	try {
-		const response = await api.get("/users/check-username", {
-			username,
-			exclude_id: excludeUserId,
-		});
-		return response.data?.available ?? true;
-	} catch (error) {
-		log.error("Error checking username:", error);
-		return true;
-	}
-};
-
-/**
- * Check if email is available
- */
-export const isEmailAvailable = async (email, excludeUserId = null) => {
-	try {
-		if (!email) return true;
-
-		const response = await api.get("/users/check-email", {
-			email,
-			exclude_id: excludeUserId,
-		});
-		return response.data?.available ?? true;
-	} catch (error) {
-		log.error("Error checking email:", error);
-		return true;
-	}
-};
-
-/**
  * Create a new user
  */
 export const createUser = async (
@@ -175,61 +141,16 @@ export const updateUser = async (userId, userData, currentUserId = null) => {
 };
 
 /**
- * Reset user password (admin function)
+ * Activate or deactivate a user (PUT /users/:id/activate | /deactivate).
+ * A deactivated user can't sign in and is signed out everywhere. Resolves to
+ * the user row.
  */
-export const resetUserPassword = async (
-	userId,
-	newPassword,
-	currentUserId = null
-) => {
+export const setUserActive = async (userId, active) => {
 	try {
-		if (!newPassword || newPassword.length < 6) {
-			throw new Error("Password must be at least 6 characters");
-		}
-
-		await api.users.update(userId, { password: newPassword });
-		return true;
+		const response = active ? await api.users.activate(userId) : await api.users.deactivate(userId);
+		return response.data;
 	} catch (error) {
-		log.error("Error resetting password:", error);
-		throw error;
-	}
-};
-
-/**
- * Toggle user active status
- */
-export const toggleUserStatus = async (userId, currentUserId = null) => {
-	try {
-		const response = await api.put(`/users/${userId}/toggle-status`);
-		return response.data?.is_active;
-	} catch (error) {
-		log.error("Error toggling user status:", error);
-		throw error;
-	}
-};
-
-/**
- * Activate user
- */
-export const activateUser = async (userId, currentUserId = null) => {
-	try {
-		await api.put(`/users/${userId}/activate`);
-		return true;
-	} catch (error) {
-		log.error("Error activating user:", error);
-		throw error;
-	}
-};
-
-/**
- * Deactivate user
- */
-export const deactivateUser = async (userId, currentUserId = null) => {
-	try {
-		await api.put(`/users/${userId}/deactivate`);
-		return true;
-	} catch (error) {
-		log.error("Error deactivating user:", error);
+		log.error(`Error ${active ? "activating" : "deactivating"} user:`, error);
 		throw error;
 	}
 };
@@ -252,35 +173,15 @@ export const deleteUser = async (userId, currentUserId) => {
 };
 
 /**
- * Get user statistics
+ * A user's sales over the last 30 days and today (GET /users/:id/stats):
+ * { days, salesCount, salesTotal, averageSale, todayCount, todayTotal }
  */
-export const getUserStats = async (userId, branchId) => {
+export const getUserStats = async (userId) => {
 	try {
-		const response = await api.get(`/users/${userId}/stats`);
-		return (
-			response.data || {
-				totalSales: 0,
-				totalRevenue: 0,
-				averageSale: 0,
-				todaySales: 0,
-				todayRevenue: 0,
-			}
-		);
+		const response = await api.users.stats(userId);
+		return response.data;
 	} catch (error) {
 		log.error("Error getting user stats:", error);
-		throw error;
-	}
-};
-
-/**
- * Count active users for an organization
- */
-export const countActiveUsers = async (organizationId) => {
-	try {
-		const response = await api.get("/users/count", { is_active: 1 });
-		return response.data?.count || 0;
-	} catch (error) {
-		log.error("Error counting users:", error);
 		throw error;
 	}
 };
@@ -315,16 +216,10 @@ export default {
 	ROLE_DESCRIPTIONS,
 	getUsers,
 	getUser,
-	isUsernameAvailable,
-	isEmailAvailable,
 	createUser,
 	updateUser,
 	updateUserPassword,
-	resetUserPassword,
-	toggleUserStatus,
-	activateUser,
-	deactivateUser,
+	setUserActive,
 	deleteUser,
 	getUserStats,
-	countActiveUsers,
 };

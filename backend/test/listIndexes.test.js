@@ -136,4 +136,11 @@ describe('List queries use their indexes', () => {
       assert.match(plan, /sales_branch_id_created_by_sale_date_index/, `${sql}\n${plan}`);
     }
   });
+
+  it("reads a user's sales figures (Users page) from the branch, user and date index", async () => {
+    const plans = await plansFor(`/users/${t.users.cashier.id}/stats`, /from `sales`/i);
+    for (const { sql, plan } of plans) {
+      assert.match(plan, /sales_branch_id_created_by_sale_date_index/, `${sql}\n${plan}`);
+    }
+  });
 });

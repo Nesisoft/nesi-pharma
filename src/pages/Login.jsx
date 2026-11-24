@@ -10,6 +10,7 @@ import appIcon from '/icon.png';
 export const Login = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showForgotHelp, setShowForgotHelp] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
 
@@ -90,10 +91,18 @@ export const Login = () => {
               <button
                 type="button"
                 className="text-sm text-blue-600 hover:text-blue-700 font-medium"
+                onClick={() => setShowForgotHelp((shown) => !shown)}
               >
                 Forgot password?
               </button>
             </div>
+
+            {showForgotHelp && (
+              <Alert
+                type="info"
+                message="Ask an administrator to reset your password on the Users page. They will give you a temporary password, and you choose your own when you sign in with it."
+              />
+            )}
 
             <Button
               type="submit"

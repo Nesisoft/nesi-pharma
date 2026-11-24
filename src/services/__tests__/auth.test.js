@@ -6,6 +6,7 @@ import {
   getCurrentUser,
   changePassword,
   completePasswordReset,
+  mustChangePassword,
 } from '../auth';
 
 // Mock the api client
@@ -88,6 +89,22 @@ describe('Auth Service', () => {
       const result = await login('user', 'password');
 
       expect(result.passwordResetRequired).toBe(true);
+    });
+
+    it('should detect password reset required from SQLite 1 (older backends)', async () => {
+      api.auth.login.mockResolvedValue({
+        data: { token: 'token', user: createMockUser({ password_reset_required: 1 }), organization: {}, branch: {} },
+      });
+
+      expect((await login('user', 'password')).passwordResetRequired).toBe(true);
+    });
+  });
+
+  describe('mustChangePassword', () => {
+    it('is true for true, 1 and "1" only', () => {
+      expect([true, 1, '1'].map((flag) => mustChangePassword({ password_reset_required: flag }))).toEqual([true, true, true]);
+      expect([false, 0, '0', null, undefined].map((flag) => mustChangePassword({ password_reset_required: flag }))).toEqual([false, false, false, false, false]);
+      expect(mustChangePassword(null)).toBe(false);
     });
   });
 

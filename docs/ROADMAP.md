@@ -36,12 +36,7 @@ These produce wrong numbers or lost data today. Do them before new features.
    - The Inventory page counts low stock on its first 100 rows only; inventory-value counts
      stock of deactivated products; the Settings low-stock and notification thresholds are
      unused.
-   - Cash-up: refunds paid while no till is open are in no cash-up and the page doesn't
-     say so; the refund dialog should say how much of an original-method refund of a split
-     sale to pay in cash; `alerts.js` /cash-session reads the stored `cash_sales` of open
-     sessions (always 0); `POST /cash-sessions/open` and `POST /sales` trust a `branch_id`
-     from the request; no pay-ins or pay-outs (petty cash); cashiers lack `settings.view`,
-     so they are never asked to open a till even when `require_cash_session` is on.
+   - Cash-up: no pay-ins or pay-outs (petty cash).
    - Store credit is accepted as a refund method but not recorded as a balance.
 3. **WAL (its own change)**: `journal_mode=WAL` saves only a few ms per commit with one
    connection and has risks on customer PCs. If done: set it in knex `pool.afterCreate`
@@ -101,15 +96,13 @@ supplier returns with credit notes, reorder-to-PO.
 - Strip cost prices from inventory and POS payloads unless the user has
   `inventory.view_cost_prices`; hide cost columns (reports already leave out cost and
   profit without `reports.view_financial`).
-- Cashiers need operational settings (receipt header, require-cash-session) but lack
-  `settings.view` - add `GET /settings/runtime` for any signed-in user (licensed features
-  already come from `GET /licenses/features`).
-- Implement the missing endpoints the Users page calls: reset password, activate/
-  deactivate, user stats. Make the forced first-login password change work.
 - Enforce `users.*` keys (with "only admins grant admin"), `prescriptions.dispense`
   (endpoint missing), refund/export buttons by permission (`pos.apply_discount` is
   enforced by `POST /sales`).
-- Login throttling/lockout; generate a per-install JWT secret instead of the default.
+- A per-install JWT secret instead of the default (low risk: a token is accepted only if
+  it is also in the `sessions` table, so the secret alone can't sign anyone in).
+- The plan's user, branch and product limits are not checked anywhere, not even on the
+  Users page (`checkLimit` in `src/services/license.js` is unused).
 - Make roles data-driven (roles + role_permissions tables) so owners can clone roles;
   add Branch Manager when multi-branch ships.
 
@@ -167,10 +160,8 @@ supplier returns with credit notes, reorder-to-PO.
     `/licenses/store` ask the licence server itself.
   - Device binding: verify checks the activation id, not the device, so a restored copy
     verifies on any PC; activation-inactive answers are warnings only until it lands.
-  - Limits (users, branches, products) are checked only in the UI; a downgraded pharmacy
-    keeps what it has over the free plan's limits.
-- Admin platform: answer 500 instead of valid with `features: {}` when the plan can't be
-  read; refuse SUSPENDED at activation.
+  - Limits (users, branches, products) aren't checked (see section 4); a downgraded
+    pharmacy keeps what it has over the free plan's limits.
 - The free plan is applied only when a session with `settings.edit_general` signs in, so
   an unlicensed PC where only cashiers sign in never gets free-plan changes; move it to
   the backend. Sign-in checks are limited to one an hour per PC (consider longer, or
