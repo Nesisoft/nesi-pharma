@@ -5,10 +5,15 @@
  */
 
 import { app, Menu, shell } from 'electron';
+import { devToolsAllowed } from './devTools.js';
 
 const isMac = process.platform === 'darwin';
 
-export function createMenu(mainWindow) {
+/**
+ * isPackaged: an installed app (app.isPackaged unless a test says otherwise)
+ * has no Toggle Developer Tools item (electron/devTools.js)
+ */
+export function createMenu(mainWindow, { isPackaged = app.isPackaged } = {}) {
   const template = [
     // App Menu (macOS only)
     ...(isMac ? [{
@@ -85,7 +90,7 @@ export function createMenu(mainWindow) {
       submenu: [
         { role: 'reload' },
         { role: 'forceReload' },
-        { role: 'toggleDevTools' },
+        ...(devToolsAllowed({ isPackaged }) ? [{ role: 'toggleDevTools' }] : []),
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },

@@ -146,6 +146,9 @@ changes to backups/restore (they rely on Windows file locking).
   already in `%LOCALAPPDATA%\electron\Cache\<hash>\` (not the zip electron-builder caches).
   Installer builds are unaffected: electron-builder fetches Electron itself. Since Electron 43,
   open/save dialogs start in Downloads unless the call passes a folder (`defaultPath`).
+  Installed apps have no developer tools: every window gets `withDevTools()` (`electron/devTools.js`,
+  `devTools: false` when `app.isPackaged`) and the View menu has no Toggle Developer Tools item.
+  Give a new BrowserWindow the same, and never decide it by an environment variable.
   Sandboxed preloads (all three: `preload.js`, `splashPreload.js`, `closingPreload.js`) may
   `require('electron')` only, and have no `Buffer` or `setImmediate` (Electron 45).
 - electron-builder never copies the top-level `node_modules` of an `extraResources`

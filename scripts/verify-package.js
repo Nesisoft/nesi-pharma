@@ -280,10 +280,17 @@ async function checkBackupAndRestore(nodeExecutable, backendDir) {
         body: { organization: { name: CHECK_PHARMACY_NAME }, branch: { name: 'Main' }, admin },
       });
       const token = await signIn(pharmacy);
-      // What activating a licence that includes backups stores
-      await pharmacy.request('POST', '/system-settings', {
+      // A licence whose plan includes backups, stored as activation stores it
+      // (it switches the plan's features on). Settings can't switch on what
+      // the plan doesn't include, so the free plan's pharmacy can't back up.
+      await pharmacy.request('POST', '/licenses/store', {
         token,
-        body: { setting_key: 'feature_config', setting_value: { backupRestore: true }, setting_type: 'json' },
+        body: {
+          license_key: 'PACK-AGE0-CHEC-K000-0001',
+          tier: 'standard',
+          features: { backupRestore: true },
+          limits: { users: -1, branches: -1, products: -1 },
+        },
       });
       const { backup } = await pharmacy.request('POST', '/backups', { token });
       backupFile = backup.path;
