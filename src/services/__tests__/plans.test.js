@@ -128,13 +128,14 @@ describe('Plans service', () => {
       expect(builtin.source).toBe('builtin');
       expect(builtin.fetchedAt).toBe(BUILTIN_RECORDED_AT);
       expect(builtin.plans.map((p) => p.id)).toEqual(['basic', 'standard', 'professional', 'enterprise']);
-      // The free plan has 500 products and the alerts (the old built-in rows said 50, and no alerts)
-      expect(builtin.plans[0].limits).toEqual({ users: 1, branches: 1, products: 500 });
+      // The free plan as recorded: 50 products, stock adjustments, no alerts
+      expect(builtin.plans[0].limits).toEqual({ users: 1, branches: 1, products: 50 });
       const byKey = Object.fromEntries(builtin.groups.flatMap((g) => g.features).map((f) => [f.key, f.byPlan]));
-      expect(byKey.expiryAlerts.basic).toBe(true);
-      expect(byKey.lowStockAlerts.basic).toBe(true);
-      // Standard has no sales analytics in the recorded plans
-      expect(byKey.salesAnalytics).toEqual({ basic: false, standard: false, professional: true, enterprise: true });
+      expect(byKey.stockAdjustments.basic).toBe(true);
+      expect(byKey.expiryAlerts.basic).toBe(false);
+      expect(byKey.lowStockAlerts).toEqual({ basic: false, standard: true, professional: true, enterprise: true });
+      // Sales analytics from Standard up in the recorded plans
+      expect(byKey.salesAnalytics).toEqual({ basic: false, standard: true, professional: true, enterprise: true });
     });
   });
 
@@ -164,7 +165,7 @@ describe('Plans service', () => {
 
       const free = currentFreePlan();
 
-      expect(free).toMatchObject({ code: 'BASIC', name: 'Basic', limits: { users: 1, branches: 1, products: 500 } });
+      expect(free).toMatchObject({ code: 'BASIC', name: 'Basic', limits: { users: 1, branches: 1, products: 50 } });
       expect(free.features).toEqual(builtinPlan('BASIC').features);
     });
 
@@ -353,15 +354,17 @@ describe('Plans service', () => {
       expect(planForFeature('salesRefund', offer()).name).toBe('Standard');
     });
 
-    it('names Professional for the report tabs of a Standard pharmacy on the built-in plans', () => {
+    it('names the cheapest plan with the feature above the pharmacy\'s own, on the built-in plans', () => {
       const builtin = builtinComparison();
 
-      for (const key of ['salesAnalytics', 'inventoryReports', 'periodComparison', 'advancedReporting', 'fefoRecommendations', 'auditLog']) {
+      for (const key of ['inventoryReports', 'periodComparison', 'advancedReporting', 'fefoRecommendations', 'auditLog', 'dashboardAnalytics', 'salesRefund']) {
         expect(planForFeature(key, builtin, { currentPlanCode: 'standard' })?.name).toBe('Professional');
       }
-      for (const key of ['dashboardAnalytics', 'barcodeScanning', 'salesRefund', 'cashReconciliation']) {
+      for (const key of ['salesAnalytics', 'barcodeScanning', 'cashReconciliation', 'expiryAlerts']) {
         expect(planForFeature(key, builtin, { currentPlanCode: 'basic' })?.name).toBe('Standard');
       }
+      // Only Enterprise has the purchasing features in the recorded plans
+      expect(planForFeature('purchaseOrders', builtin, { currentPlanCode: 'standard' })?.name).toBe('Enterprise');
     });
   });
 

@@ -417,7 +417,7 @@ describe('License service', () => {
     ])('uses the built-in limits when the stored ones are %s', async (_, limits) => {
       useBackend({ license: goldRow({ tier: 'standard', limits }) });
 
-      expect((await getCurrentLicense()).limits).toEqual({ users: 3, branches: 1, products: 5000 });
+      expect((await getCurrentLicense()).limits).toEqual({ users: 2, branches: 1, products: 250 });
     });
 
     it('describes a PC without a licence with the admin platform\'s free plan', async () => {
@@ -441,12 +441,12 @@ describe('License service', () => {
       expect(info).toMatchObject({
         planCode: 'basic',
         tierName: 'Basic (Free)',
-        limits: { users: 1, branches: 1, products: 500 },
+        limits: { users: 1, branches: 1, products: 50 },
         featuresKnown: true,
       });
       expect(info.features).toEqual(builtinPlan('BASIC').features);
-      // The free plan includes the alerts (the old built-in rows didn't)
-      expect(info.features).toMatchObject({ expiryAlerts: true, lowStockAlerts: true });
+      // The free plan as recorded: stock adjustments only
+      expect(info.features).toMatchObject({ stockAdjustments: true, expiryAlerts: false });
     });
 
     it('gives a licence stored without its features its plan\'s from the plans list', async () => {
@@ -469,7 +469,7 @@ describe('License service', () => {
       expect(info.featuresKnown).toBe(false);
       // Something to show meanwhile: the built-in plan of its legacy tier
       expect(info.features).toEqual(builtinPlan('BASIC').features);
-      expect(info.limits).toEqual({ users: 1, branches: 1, products: 500 });
+      expect(info.limits).toEqual({ users: 1, branches: 1, products: 50 });
     });
 
     it('says the features are not known when the licence can\'t be read', async () => {

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 
 // The built-in plans are the licence server's answer recorded in
-// src/config/plansSnapshot.json (`npm run plans:snapshot`). Nothing here uses
+// backend/src/constants/plansSnapshot.json (`npm run plans:snapshot`). Nothing here uses
 // the network: `npm run plans:check` compares the snapshot with the live plans.
 import { BUILTIN_PLANS_RESPONSE, BUILTIN_RECORDED_AT, builtinPlan } from '../builtinPlans';
 import {
@@ -16,7 +16,7 @@ import { APP_FEATURE_KEYS, LEGACY_BUILTIN_FREE_FEATURES, isCompletePlan } from '
 import { builtinComparison, normalizePlans } from '@/services/plans';
 
 // Vitest runs from the repository root (vitest.config.js)
-const SNAPSHOT_FILE = path.resolve('src/config/plansSnapshot.json');
+const SNAPSHOT_FILE = path.resolve('backend/src/constants/plansSnapshot.json');
 
 const appFeaturesOn = (plan) => APP_FEATURE_KEYS.filter((key) => plan.features[key] === true).sort();
 
@@ -69,35 +69,31 @@ describe('Built-in plans (the plans snapshot)', () => {
       BASIC: {
         name: 'Basic',
         price: '0',
-        limits: { users: 1, branches: 1, products: 500 },
-        features: ['expiryAlerts', 'lowStockAlerts', 'stockAdjustments'],
+        limits: { users: 1, branches: 1, products: 50 },
+        features: ['stockAdjustments'],
       },
       STANDARD: {
         name: 'Standard',
         price: '500',
-        limits: { users: 3, branches: 1, products: 5000 },
+        limits: { users: 2, branches: 1, products: 250 },
         features: [
           'backupRestore',
           'barcodeScanning',
-          'cartHolding',
           'cashReconciliation',
-          'customers',
-          'dashboardAnalytics',
           'expiryAlerts',
           'lowStockAlerts',
           'multiUser',
-          'prescriptions',
-          'purchaseOrders',
-          'salesRefund',
+          'salesAnalytics',
           'stockAdjustments',
-          'suppliers',
         ],
       },
       PROFESSIONAL: {
         name: 'Professional',
-        price: '1200',
-        limits: { users: 10, branches: 3, products: -1 },
-        features: [...APP_FEATURE_KEYS].sort(),
+        price: '1500',
+        limits: { users: 9, branches: 3, products: 500 },
+        features: [...APP_FEATURE_KEYS]
+          .filter((key) => !['suppliers', 'purchaseOrders', 'goodsReceiving', 'supplierInvoicing'].includes(key))
+          .sort(),
       },
       ENTERPRISE: {
         name: 'Enterprise',
@@ -112,10 +108,10 @@ describe('Built-in plans (the plans snapshot)', () => {
     it('gives a plan by code in any case, with every app feature and the limits as the app stores them', () => {
       const basic = builtinPlan('basic');
 
-      expect(basic).toMatchObject({ id: 'basic', code: 'BASIC', name: 'Basic', limits: { users: 1, branches: 1, products: 500 } });
+      expect(basic).toMatchObject({ id: 'basic', code: 'BASIC', name: 'Basic', limits: { users: 1, branches: 1, products: 50 } });
       expect(Object.keys(basic.features).sort()).toEqual([...APP_FEATURE_KEYS].sort());
-      // The free plan includes expiry and low-stock alerts (the old built-in rows didn't)
-      expect(basic.features).toMatchObject({ expiryAlerts: true, lowStockAlerts: true, backupRestore: false });
+      // The free plan includes stock adjustments only
+      expect(basic.features).toMatchObject({ stockAdjustments: true, expiryAlerts: false, lowStockAlerts: false, backupRestore: false });
       expect(builtinPlan('BASIC')).toEqual(basic);
     });
 

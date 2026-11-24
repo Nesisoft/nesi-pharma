@@ -14,7 +14,7 @@ import {
 import { builtinComparison, normalizePlans } from '../plans';
 import { FEATURES_CHANGED_EVENT } from '@/config/features';
 
-// The plans recorded from the licence server (src/config/plansSnapshot.json):
+// The plans recorded from the licence server (backend/src/constants/plansSnapshot.json):
 // Standard has no sales analytics, Professional has everything
 const comparison = builtinComparison();
 const standard = { planCode: 'standard', known: true, features: { salesRefund: true, dashboardAnalytics: true, expiryAlerts: true, auditLog: false } };
@@ -41,10 +41,10 @@ describe('Upgrade messages', () => {
     it('tells a user who can\'t open Settings what to ask, with no link', () => {
       const hint = upgradeHint('dashboardAnalytics', { entitlement: { ...standard, planCode: 'basic', features: {} }, comparison, ...cashier });
 
-      expect(hint.message).toBe('Dashboard Analytics is included in the Standard plan.');
+      expect(hint.message).toBe('Dashboard Analytics is included in the Professional plan.');
       expect(hint.action).toBeNull();
-      expect(hint.note).toBe('Ask your administrator about the Standard plan.');
-      expect(hint.text).toBe('Dashboard Analytics is included in the Standard plan. Ask your administrator about the Standard plan.');
+      expect(hint.note).toBe('Ask your administrator about the Professional plan.');
+      expect(hint.text).toBe('Dashboard Analytics is included in the Professional plan. Ask your administrator about the Professional plan.');
     });
 
     it('uses the plans table\'s name for the feature, and the page\'s name when it has its own', () => {

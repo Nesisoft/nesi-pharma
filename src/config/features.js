@@ -84,7 +84,7 @@ export const SWITCHABLE_FEATURE_KEYS = Object.freeze([
 // (applyFreePlanIfUnlicensed in src/services/license.js): features the
 // pharmacy switched off itself stay off, and features that plan didn't have
 // (such as expiry and low-stock alerts) are switched on. Never update it
-// from the plans snapshot (src/config/plansSnapshot.json): those features
+// from the plans snapshot (backend/src/constants/plansSnapshot.json): those features
 // would then stay off on PCs that saved them off under the old plan.
 export const LEGACY_BUILTIN_FREE_FEATURES = Object.freeze({
 	customers: false,

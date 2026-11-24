@@ -4,12 +4,13 @@
  * The real plans (names, prices, limits and features) are set in the admin
  * platform (Tier Configs) and come from GET /api/public/license/plans at run
  * time (src/services/plans.js keeps the last answer). This is a recorded copy
- * of that answer (plansSnapshot.json), used only while a PC has no answer of
+ * of that answer (backend/src/constants/plansSnapshot.json, which the backend
+ * also reads for its free plan), used only while a PC has no answer of
  * its own. Refresh it before every release: `npm run plans:check` says
  * whether the live plans changed, `npm run plans:snapshot` records them
  * (scripts/refresh-plans-snapshot.js). Never edit the JSON by hand.
  */
-import snapshot from './plansSnapshot.json';
+import snapshot from '../../backend/src/constants/plansSnapshot.json';
 import { toAppFeatures } from '../../backend/src/constants/features.js';
 
 // The recorded answer's data: { plans, features } as the licence server sends them

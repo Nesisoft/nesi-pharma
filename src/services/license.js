@@ -105,7 +105,7 @@ const isPlainObject = (value) => Boolean(value) && typeof value === "object" && 
 /**
  * A plan's features and limits by its code, for a licence row stored without
  * them (or with damaged ones): the licence server's last answer for that
- * plan, else the built-in plans (src/config/plansSnapshot.json); null when
+ * plan, else the built-in plans (backend/src/constants/plansSnapshot.json); null when
  * neither has it (e.g. a custom plan this PC has never seen)
  */
 const knownPlan = (code) => {

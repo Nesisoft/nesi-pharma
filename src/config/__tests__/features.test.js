@@ -117,8 +117,8 @@ describe('Features in this session', () => {
       const features = await getFeatureConfig();
 
       expect(features).toEqual(builtinPlan('BASIC').features);
-      // The free plan includes expiry and low-stock alerts: their pages must not be locked
-      expect(features).toMatchObject({ expiryAlerts: true, lowStockAlerts: true, stockAdjustments: true, backupRestore: false });
+      // The free plan includes stock adjustments: its page must not be locked
+      expect(features).toMatchObject({ stockAdjustments: true, expiryAlerts: false, backupRestore: false });
     });
 
     it('uses the licence server\'s last answer for the free plan once the PC has one', async () => {
