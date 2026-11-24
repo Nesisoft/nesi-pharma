@@ -1,3 +1,4 @@
+import { roundMoney as roundMoneyShared } from '../constants/money.js';
 import { randomUUID as uuidv4 } from 'node:crypto';
 import { createLogger } from './logger.js';
 
@@ -28,11 +29,23 @@ export function today() {
 }
 
 /**
- * Round a money amount to 2 decimal places. Money is still stored as REAL
- * (see docs/ROADMAP.md), so round every amount the server computes with this.
+ * Round a money amount in cedis to the pesewa, half away from zero (the
+ * shared rule in constants/money.js). Money is still stored as REAL (see
+ * docs/ROADMAP.md), so round every amount the server computes with this.
  */
 export function roundMoney(value) {
-  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+  return roundMoneyShared(value);
+}
+
+/**
+ * SQL that rounds a REAL cedi expression to the pesewa, half away from zero,
+ * like roundMoney. ROUND(x * 100, 6) drops the binary noise first (2.675 * 100
+ * is 267.49999999999997), then ROUND() gives whole pesewas. For running
+ * totals updated in SQL (supplier accounts) until money is stored as pesewas.
+ * SQLite, the desktop app's database.
+ */
+export function roundMoneySql(expression) {
+  return `ROUND(ROUND((${expression}) * 100, 6)) / 100.0`;
 }
 
 /**

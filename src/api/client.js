@@ -227,6 +227,7 @@ export const api = {
 		list: (params) => api.get("/returns", params),
 		get: (id) => api.get(`/returns/${id}`),
 		create: (data) => api.post("/returns", data),
+		preview: (data) => api.post("/returns/preview", data),
 	},
 
 	// Prescriptions

@@ -1,15 +1,16 @@
 import express from 'express';
 import db from '../config/database.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { requirePermission, hasPermission } from '../middleware/permissions.js';
+import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseStatusList, queryText, whereSearch } from '../utils/listQuery.js';
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
 import { productStockLevels, byUrgency } from '../services/stockLevels.js';
 import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
+import { parseMoney, toPesewas, fromPesewas, formatPlain } from '../constants/money.js';
 
 const BATCH_OF_ANOTHER_BRANCH = 'This stock batch belongs to another branch: change it there.';
 
@@ -17,6 +18,22 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+
+/**
+ * A price from the request in cedis, rounded to the pesewa; null when it was
+ * not sent. Throws a 400 for anything else (text, a negative, 3 decimals).
+ */
+function readPrice(input, label, { allowZero = true } = {}) {
+  if (input === undefined || input === null || input === '') return null;
+  const { value, error } = parseMoney(input, { label, allowZero });
+  if (error) throw new ApiError(400, 'VALIDATION_ERROR', error);
+  return fromPesewas(value);
+}
+
+/** Two cedi amounts are the same price when they are the same in pesewas */
+function samePrice(a, b) {
+  return toPesewas(a) === toPesewas(b);
+}
 
 // Batches of a product in a branch that can be sold (alias x): active and
 // not expired (the till's rule)
@@ -330,6 +347,11 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
     if (quantity === null || quantity <= 0) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Quantity must be a number above zero'));
     }
+    // Whole pesewas only: a price such as 1.005 would block the till (the
+    // sale total the app sends would not match the server's). Both prices
+    // are optional for an existing batch, which keeps its own.
+    const costPrice = readPrice(cost_price, 'The cost price');
+    const sellingPrice = readPrice(selling_price, 'The selling price', { allowZero: false });
 
     // The user's own branch; another one only for an admin (services/branchWrites.js)
     const targetBranch = await writeBranch(db, req, branch_id);
@@ -354,16 +376,28 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
 
       let inventoryId;
       if (existing) {
+        // Receiving more of a batch must not quietly reprice the stock
+        // already on the shelf: that needs inventory.edit_prices
+        if (sellingPrice !== null && !samePrice(sellingPrice, existing.selling_price)
+          && !hasPermission(req, 'inventory.edit_prices')) {
+          throw new ApiError(403, 'FORBIDDEN',
+            `Batch ${batch_number} already sells at ${formatPlain(toPesewas(existing.selling_price))}. `
+            + 'Changing its selling price needs the "Change Selling Prices" permission: '
+            + 'enter the same price, or ask an administrator.');
+        }
         inventoryId = existing.id;
         await trx('inventory')
           .where('id', inventoryId)
           .update({
             quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
-            cost_price: cost_price || existing.cost_price,
-            selling_price: selling_price || existing.selling_price,
+            cost_price: costPrice ?? existing.cost_price,
+            selling_price: sellingPrice ?? existing.selling_price,
             updated_at: now()
           });
       } else {
+        if (sellingPrice === null) {
+          throw new ApiError(400, 'VALIDATION_ERROR', 'A new batch needs a selling price.');
+        }
         inventoryId = generateId();
         await trx('inventory').insert({
           id: inventoryId,
@@ -372,8 +406,8 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
           batch_number,
           expiry_date: expiry_date || null,
           quantity_in_stock: quantity,
-          cost_price: roundMoney(parseFloat(cost_price) || 0),
-          selling_price: roundMoney(parseFloat(selling_price) || 0),
+          cost_price: costPrice ?? 0,
+          selling_price: sellingPrice,
           supplier_id: supplier_id || null,
           date_received: date_received || now().split('T')[0],
           invoice_number: invoice_number || null,
@@ -408,7 +442,7 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
         entityId: inventoryId,
         action: 'receive',
         description: `Received stock for ${product.name} (${batch_number}): ${quantity} units`,
-        newValues: { batch_number, quantity, cost_price, selling_price },
+        newValues: { batch_number, quantity, cost_price: costPrice, selling_price: sellingPrice },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
@@ -457,10 +491,11 @@ router.get('/product/:productId', requirePermission('inventory.view', 'pos.acces
 });
 
 // PATCH /api/v1/inventory/:id - Update inventory record (e.g., apply discount)
-router.patch('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) => {
+router.patch('/:id', requirePermission('inventory.edit_prices'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { selling_price, notes } = req.body;
+    const newPrice = readPrice(selling_price, 'The selling price', { allowZero: false });
 
     // Find inventory and verify ownership
     const inventory = await db('inventory as i')
@@ -478,16 +513,13 @@ router.patch('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) 
 
     const oldPrice = inventory.selling_price;
     const updates = { updated_at: now() };
+    if (newPrice !== null) updates.selling_price = newPrice;
 
-    if (selling_price !== undefined) {
-      updates.selling_price = parseFloat(selling_price);
-    }
+    await db.transaction(async (trx) => {
+      await trx('inventory').where('id', id).update(updates);
+      if (newPrice === null || samePrice(newPrice, oldPrice)) return;
 
-    await db('inventory').where('id', id).update(updates);
-
-    // Audit log for price change
-    if (selling_price !== undefined && selling_price !== oldPrice) {
-      await createAuditLog(db, {
+      await createAuditLog(trx, {
         organizationId: req.organizationId,
         userId: req.user.id,
         branchId: inventory.branch_id,
@@ -496,11 +528,11 @@ router.patch('/:id', requireRole('admin', 'pharmacist'), async (req, res, next) 
         action: 'price_update',
         description: notes || `Price updated for ${inventory.product_name} (${inventory.batch_number})`,
         oldValues: { selling_price: oldPrice },
-        newValues: { selling_price: parseFloat(selling_price) },
+        newValues: { selling_price: newPrice },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
-    }
+    });
 
     const updated = await db('inventory').where('id', id).first();
     res.json(successResponse(updated));

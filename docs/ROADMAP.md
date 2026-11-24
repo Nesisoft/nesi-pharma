@@ -22,10 +22,20 @@ Delete items as they ship; this file replaces the old planning docs.
 These produce wrong numbers or lost data today. Do them before new features.
 
 1. **Money as floats** (`toFixed` on sums, exact cash rejected for prices like 1.10 x 3).
-   Store pesewas (integers). Until then the backend rounds with `roundMoney()`
-   (`backend/src/utils/helpers.js`) and the POS with `src/utils/money.js`; other pages
-   (returns, supplier invoices) don't use these helpers yet. Keep money maths in
-   `salesMetrics.js` and `computeSessionCash()` so the switch touches few places.
+   Store pesewas (integers): 1.3.0, in four steps.
+   - Done (step 1): one shared money module (`backend/src/constants/money.js`, half away
+     from zero, largest-remainder allocation, `parseMoney`) used by the backend and the
+     app; batch prices validated to whole pesewas with the new `inventory.edit_prices`
+     permission; purchase-order and held-cart totals computed line by line on the server;
+     supplier account running totals rounded in SQL; a part-paid supplier invoice can't
+     be cancelled; the refund dialog shows the server's amounts (`POST /returns/preview`).
+   - Step 2: store whole pesewas (migration 029, REAL columns holding integers, guard
+     triggers, a `database_info` money_unit marker); the API's JSON stays in cedis.
+   - Step 3: allocate each sale's total over its lines (`sale_items.paid_amount`) so
+     refunds, receipts and reports read the same exact numbers.
+   - Step 4: one formatter (`formatMoney`, 'GHS 1,250.50') across the app.
+   Keep money maths in `salesMetrics.js` and `computeSessionCash()` so the switch
+   touches few places.
 2. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,
    safety copies before migrations and restores, and restore in Settings and in the
    first-run wizard shipped (`backend/src/services/backups.js`). Still to do:

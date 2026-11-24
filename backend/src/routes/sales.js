@@ -13,6 +13,7 @@ import {
 	createAuditLog,
 	today,
 	roundMoney,
+	roundMoneySql,
 	parseNumber,
 	ApiError,
 	handleRouteError,
@@ -854,7 +855,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				await trx("customers")
 					.where("id", customer_id)
 					.update({
-						total_purchases: trx.raw("COALESCE(total_purchases, 0) + ?", [total]),
+						total_purchases: trx.raw(roundMoneySql("COALESCE(total_purchases, 0) + ?"), [total]),
 						updated_at: now(),
 					});
 			}

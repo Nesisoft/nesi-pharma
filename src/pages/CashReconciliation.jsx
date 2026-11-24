@@ -15,19 +15,19 @@ import {
   getVarianceStatus,
 } from '@/services/cashReconciliation';
 import toast from 'react-hot-toast';
+import { roundMoney } from '@/utils/money';
 
 const toAmount = (value) => {
   const number = Number(value);
   return Number.isFinite(number) ? number : 0;
 };
 
-const round2 = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 
 const formatCurrency = (amount) => `GHS ${Math.abs(toAmount(amount)).toFixed(2)}`;
 
 // +GHS 5.00 over, -GHS 5.00 short
 const formatSignedCurrency = (amount) => {
-  const value = round2(toAmount(amount));
+  const value = roundMoney(toAmount(amount));
   if (value > 0) return `+${formatCurrency(value)}`;
   if (value < 0) return `-${formatCurrency(value)}`;
   return formatCurrency(0);
@@ -219,7 +219,7 @@ export const CashReconciliation = () => {
       });
 
       // The difference the server saved
-      const variance = round2(toAmount(result.variance));
+      const variance = roundMoney(toAmount(result.variance));
       const outcome = variance === 0
         ? 'The drawer balanced'
         : `${variance > 0 ? 'Over' : 'Short'} by ${formatCurrency(variance)}`;
@@ -273,7 +273,7 @@ export const CashReconciliation = () => {
       accessor: 'variance',
       render: (row) => {
         if (row.variance === null || row.variance === undefined) return '-';
-        const variance = round2(toAmount(row.variance));
+        const variance = roundMoney(toAmount(row.variance));
         const status = getVarianceStatus(Math.abs(variance));
         return (
           <div className="flex items-center gap-2">
@@ -344,14 +344,14 @@ export const CashReconciliation = () => {
   }
 
   const ownStats = stats?.scope === 'own';
-  const netVariance = round2(toAmount(stats?.netVariance));
+  const netVariance = roundMoney(toAmount(stats?.netVariance));
   const netTone = netVariance < 0 ? 'red' : 'green';
   const NetIcon = netVariance < 0 ? TrendingDown : TrendingUp;
 
   const closingOwnSession = closeTarget && closeTarget.user_id === user?.id;
   const counted = closingBalance === '' ? null : parseFloat(closingBalance);
   const difference = closeFigures && counted !== null && Number.isFinite(counted)
-    ? round2(counted - toAmount(closeFigures.expectedBalance))
+    ? roundMoney(counted - toAmount(closeFigures.expectedBalance))
     : null;
   const differenceView = difference === null ? null : describeDifference(difference);
 

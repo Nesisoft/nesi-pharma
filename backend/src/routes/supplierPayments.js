@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError, roundMoneySql } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 
 const router = express.Router();
@@ -130,8 +130,8 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         .where('supplier_id', invoice.supplier_id)
         .where('organization_id', req.organizationId)
         .update({
-          total_paid: trx.raw('COALESCE(total_paid, 0) + ?', [paymentAmount]),
-          balance_due: trx.raw('COALESCE(balance_due, 0) - ?', [paymentAmount]),
+          total_paid: trx.raw(roundMoneySql('COALESCE(total_paid, 0) + ?'), [paymentAmount]),
+          balance_due: trx.raw(roundMoneySql('COALESCE(balance_due, 0) - ?'), [paymentAmount]),
           last_payment_date: payment.payment_date,
           updated_at: now()
         });

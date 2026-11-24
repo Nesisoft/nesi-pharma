@@ -43,6 +43,8 @@ export const PERMISSIONS = {
     ADJUST_STOCK: 'inventory.adjust_stock',
     VIEW_COST_PRICES: 'inventory.view_cost_prices',
     MANAGE_BATCHES: 'inventory.manage_batches',
+    // Change a batch's selling price after it is received (expiry discounts)
+    EDIT_PRICES: 'inventory.edit_prices',
   },
 
   // Suppliers
@@ -171,6 +173,7 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'inventory.adjust_stock',
     'inventory.view_cost_prices',
     'inventory.manage_batches',
+    'inventory.edit_prices',
     // Suppliers
     'suppliers.view',
     // Procurement (matches what pharmacists could already do by role)
@@ -277,6 +280,7 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'inventory.adjust_stock',
     'inventory.view_cost_prices',
     'inventory.manage_batches',
+    'inventory.edit_prices',
     // Suppliers and procurement
     'suppliers.view',
     'suppliers.create',

@@ -28,14 +28,14 @@ vi.mock('@/services/receipt', () => ({
 vi.mock('@/components/features', () => ({ Receipt: () => null }));
 vi.mock('@/services/returns', async () => {
   const actual = await vi.importActual('@/services/returns');
-  return { ...actual, getSaleForRefund: vi.fn(), processRefund: vi.fn() };
+  return { ...actual, getSaleForRefund: vi.fn(), processRefund: vi.fn(), previewRefund: vi.fn() };
 });
 vi.mock('@/services/cashReconciliation', () => ({ getRefundTill: vi.fn() }));
 vi.mock('react-hot-toast', () => ({ default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 
 import api from '@/api/client';
 import toast from 'react-hot-toast';
-import { getSaleForRefund, processRefund } from '@/services/returns';
+import { getSaleForRefund, processRefund, previewRefund } from '@/services/returns';
 import { getRefundTill } from '@/services/cashReconciliation';
 import { Sales } from '../Sales';
 
@@ -83,6 +83,17 @@ const openRefundDialog = async () => {
 
 const chooseMethod = (method) => fireEvent.click(screen.getByDisplayValue(method));
 
+// POST /returns/preview for the one line: the whole 30.00 back
+const fullPreview = { totalRefundAmount: 30, isFullRefund: true, lineAmounts: { 'line-1': 30 } };
+
+// Choose a reason and refund, once the server's amount is in
+const refund = async () => {
+  fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
+  const button = screen.getByRole('button', { name: /Process Refund/ });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+};
+
 describe('Sales: the refund dialog and the till', () => {
   beforeEach(() => {
     api.get.mockReset();
@@ -90,6 +101,8 @@ describe('Sales: the refund dialog and the till', () => {
     getSaleForRefund.mockResolvedValue(SALE_FOR_REFUND);
     getRefundTill.mockReset();
     processRefund.mockReset();
+    previewRefund.mockReset();
+    previewRefund.mockResolvedValue(fullPreview);
     toast.mockReset();
     toast.success.mockReset();
     toast.error.mockReset();
@@ -152,8 +165,7 @@ describe('Sales: the refund dialog and the till', () => {
     processRefund.mockResolvedValue({ totalRefundAmount: 30, isFullRefund: true, cashSessionId: 'till-1' });
     await openRefundDialog();
 
-    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
-    fireEvent.click(screen.getByRole('button', { name: /Process Refund/ }));
+    await refund();
 
     await waitFor(() => expect(processRefund).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId('refund-till')).not.toBeInTheDocument();
@@ -165,8 +177,7 @@ describe('Sales: the refund dialog and the till', () => {
     processRefund.mockResolvedValue({ totalRefundAmount: 30, isFullRefund: true, cashSessionId: null });
     await openRefundDialog();
 
-    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
-    fireEvent.click(screen.getByRole('button', { name: /Process Refund/ }));
+    await refund();
 
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(
@@ -186,12 +197,84 @@ describe('Sales: the refund dialog and the till', () => {
     );
     await openRefundDialog();
 
-    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
-    fireEvent.click(screen.getByRole('button', { name: /Process Refund/ }));
+    await refund();
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('open a till first')));
     await waitFor(() => expect(getRefundTill).toHaveBeenCalledTimes(2));
     // The dialog stays open so the refund can be given as store credit instead
     expect(screen.getByText('Select Items to Refund')).toBeInTheDocument();
+  });
+});
+
+describe('Sales: the refund dialog shows what the server will refund', () => {
+  // 3 x 10.00 sold with a 3.00 cart discount: each unit paid 9.00
+  const DISCOUNTED = {
+    ...SALE,
+    total_amount: 27,
+    items: [{ id: 'line-1', product_name: 'Paracetamol', unit_price: 10, max_returnable: 3 }],
+  };
+
+  beforeEach(() => {
+    api.get.mockReset();
+    api.get.mockResolvedValue({ success: true, data: [SALE] });
+    getSaleForRefund.mockResolvedValue(DISCOUNTED);
+    getRefundTill.mockReset();
+    getRefundTill.mockResolvedValue(tillAnswer({ till: CASHIER_TILL }));
+    processRefund.mockReset();
+    previewRefund.mockReset();
+    previewRefund.mockImplementation(async ({ items }) => {
+      const quantity = items[0]?.quantityToReturn || 0;
+      return { totalRefundAmount: 9 * quantity, isFullRefund: quantity === 3, lineAmounts: { 'line-1': 9 * quantity } };
+    });
+  });
+
+  it('shows the amounts after the discount, not the price times the quantity', async () => {
+    await openRefundDialog();
+
+    await waitFor(() => expect(screen.getByTestId('refund-total')).toHaveTextContent('GHS 27.00'));
+    expect(screen.getByTestId('refund-line-amount')).toHaveTextContent('GHS 27.00');
+    expect(previewRefund).toHaveBeenCalledWith({
+      saleId: 'sale-1',
+      items: [{ saleItemId: 'line-1', quantityToReturn: 3 }],
+    });
+  });
+
+  it('asks again when a quantity changes, and holds the refund button until the new amount is in', async () => {
+    await openRefundDialog();
+    await waitFor(() => expect(screen.getByTestId('refund-total')).toHaveTextContent('GHS 27.00'));
+    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
+    const button = screen.getByRole('button', { name: /Process Refund/ });
+    expect(button).toBeEnabled();
+
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '1' } });
+    expect(screen.getByTestId('refund-total')).toHaveTextContent('Working out');
+    expect(button).toBeDisabled();
+
+    await waitFor(() => expect(screen.getByTestId('refund-total')).toHaveTextContent('GHS 9.00'));
+    expect(button).toBeEnabled();
+    expect(previewRefund).toHaveBeenLastCalledWith({
+      saleId: 'sale-1',
+      items: [{ saleItemId: 'line-1', quantityToReturn: 1 }],
+    });
+
+    // Ticking "Restore to inventory" doesn't change the amount: no new request
+    const calls = previewRefund.mock.calls.length;
+    fireEvent.click(screen.getByRole('checkbox'));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(previewRefund).toHaveBeenCalledTimes(calls);
+  });
+
+  it("says why when the amount can't be worked out, refuses to refund, and can try again", async () => {
+    previewRefund.mockRejectedValueOnce(new Error('Cannot return more than was sold (2 left to return for batch B1)'));
+    await openRefundDialog();
+
+    expect(await screen.findByText(/Cannot return more than was sold/)).toBeInTheDocument();
+    expect(screen.getByTestId('refund-total')).toHaveTextContent('—');
+    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
+    expect(screen.getByRole('button', { name: /Process Refund/ })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByTestId('refund-total')).toHaveTextContent('GHS 27.00'));
+    expect(screen.getByRole('button', { name: /Process Refund/ })).toBeEnabled();
   });
 });

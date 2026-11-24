@@ -50,6 +50,33 @@ export const refundCashPaidOut = ({ method, amount, sale }) => {
 };
 
 /**
+ * What a refund of these lines would pay back (POST /returns/preview): the
+ * server's own amounts, after line and cart discounts and earlier refunds,
+ * the same the refund will book.
+ * items: [{ saleItemId, quantityToReturn }]
+ * Returns { totalRefundAmount, isFullRefund, lineAmounts: { [saleItemId]: amount } }
+ */
+export const previewRefund = async ({ saleId, items }) => {
+	const response = await api.returns.preview({
+		sale_id: saleId,
+		items: items.map((item) => ({
+			sale_item_id: item.saleItemId,
+			quantity_returned: item.quantityToReturn,
+		})),
+	});
+	const data = response.data || {};
+	const lineAmounts = {};
+	for (const line of data.items || []) {
+		lineAmounts[line.sale_item_id] = roundMoney((lineAmounts[line.sale_item_id] || 0) + Number(line.refund_amount));
+	}
+	return {
+		totalRefundAmount: Number(data.total_refund_amount) || 0,
+		isFullRefund: Boolean(data.is_full_refund),
+		lineAmounts,
+	};
+};
+
+/**
  * Get sale details for refund processing
  */
 export const getSaleForRefund = async (saleId) => {

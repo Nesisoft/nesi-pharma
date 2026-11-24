@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, roundMoneySql, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
@@ -306,8 +306,10 @@ router.post('/:id/post', requirePermission('supplier_invoices.manage'), async (r
         .where('supplier_id', invoice.supplier_id)
         .where('organization_id', req.organizationId)
         .update({
-          total_invoiced: trx.raw('COALESCE(total_invoiced, 0) + ?', [invoice.total_amount]),
-          balance_due: trx.raw('COALESCE(balance_due, 0) + ?', [invoice.total_amount]),
+          // Rounded to the pesewa every time: unrounded REAL sums drifted,
+          // and a fully paid supplier was listed as owing 0.0000000001
+          total_invoiced: trx.raw(roundMoneySql('COALESCE(total_invoiced, 0) + ?'), [invoice.total_amount]),
+          balance_due: trx.raw(roundMoneySql('COALESCE(balance_due, 0) + ?'), [invoice.total_amount]),
           last_invoice_date: invoice.invoice_date,
           updated_at: now()
         });
@@ -354,6 +356,12 @@ router.post('/:id/cancel', requirePermission('supplier_invoices.void'), async (r
       if (!['draft', 'posted', 'partial'].includes(invoice.status)) {
         throw new ApiError(400, 'INVALID_STATUS', `Cannot cancel ${invoice.status} invoices`);
       }
+      // Cancelling would take the invoice off the account but leave its
+      // payments counted as paid (the app only cancels drafts)
+      if ((parseFloat(invoice.amount_paid) || 0) > 0) {
+        throw new ApiError(409, 'INVOICE_HAS_PAYMENTS',
+          'This invoice has payments recorded against it, so it can\'t be cancelled. Void it instead.');
+      }
 
       // Guarded on the status and balance read above, so a payment recorded
       // at the same moment is never lost from the account
@@ -379,8 +387,8 @@ router.post('/:id/cancel', requirePermission('supplier_invoices.void'), async (r
           .where('supplier_id', invoice.supplier_id)
           .where('organization_id', req.organizationId)
           .update({
-            total_invoiced: trx.raw('COALESCE(total_invoiced, 0) - ?', [invoice.total_amount]),
-            balance_due: trx.raw('COALESCE(balance_due, 0) - ?', [invoice.balance_due]),
+            total_invoiced: trx.raw(roundMoneySql('COALESCE(total_invoiced, 0) - ?'), [invoice.total_amount]),
+            balance_due: trx.raw(roundMoneySql('COALESCE(balance_due, 0) - ?'), [invoice.balance_due]),
             updated_at: now()
           });
       }
