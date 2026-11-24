@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Modal, Button, Badge } from '@/components/common';
 import { Package, Calendar, AlertTriangle, CheckCircle } from 'lucide-react';
 import { format, differenceInDays, parseISO } from 'date-fns';
+import { formatCurrency, toPesewas, fromPesewas, multiply, sum } from '@/utils/money';
 
 /**
  * BatchSelectionModal - Allows users to select which batch to sell from
@@ -221,7 +222,7 @@ export const BatchSelectionModal = ({
                                                         : 'No expiry'}
                                                 </span>
                                                 <span>Stock: {batch.stock}</span>
-                                                <span>GHS {batch.price.toFixed(2)}</span>
+                                                <span>{formatCurrency(batch.price)}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -273,10 +274,10 @@ export const BatchSelectionModal = ({
                                 {selectedBatches.length} batch(es)
                             </span>
                             <span className="font-medium text-green-800 dark:text-green-200">
-                                Total: GHS{' '}
-                                {selectedBatches
-                                    .reduce((sum, b) => sum + b.price * b.quantity, 0)
-                                    .toFixed(2)}
+                                Total:{' '}
+                                {formatCurrency(
+                                    fromPesewas(sum(selectedBatches.map((b) => multiply(toPesewas(b.price), b.quantity))))
+                                )}
                             </span>
                         </div>
                     </div>

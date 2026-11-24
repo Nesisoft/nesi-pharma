@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('@/api/client', () => ({ default: { get: vi.fn() } }));
 
 import api from '@/api/client';
-import { convertToCSV, safeCell, fetchAllRows, EXPORT_MAX_ROWS } from '../export';
+import { convertToCSV, convertToExcelXML, safeCell, fetchAllRows, EXPORT_MAX_ROWS } from '../export';
 
 describe('CSV exports', () => {
   it('never start a text cell with something a spreadsheet runs as a formula', () => {
@@ -25,6 +25,18 @@ describe('CSV exports', () => {
       { key: 'qty', header: 'Qty' },
     ]);
     expect(csv.split('\n')[1]).toBe('"\'=1+1","ok, fine","-2"');
+  });
+
+  it('write money columns as plain amounts with 2 decimals', () => {
+    const columns = [
+      { key: 'name', header: 'Name' },
+      { key: 'price', header: 'Price', money: true },
+    ];
+    const csv = convertToCSV([{ name: 'A', price: 1250.5 }, { name: 'B', price: -5 }, { name: 'C', price: null }, { name: 'D', price: 3.3000000000000003 }], columns);
+    expect(csv.split('\n').slice(1)).toEqual(['"A","1250.50"', '"B","-5.00"', '"C",""', '"D","3.30"']);
+
+    const xml = convertToExcelXML([{ name: 'A', price: 1250.5 }], columns);
+    expect(xml).toContain('<Cell ss:StyleID="Currency"><Data ss:Type="Number">1250.50</Data></Cell>');
   });
 });
 

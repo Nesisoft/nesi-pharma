@@ -13,7 +13,7 @@ import {
 } from '@/services/expiryAlerts';
 import { api } from '@/api/client';
 import toast from 'react-hot-toast';
-import { discountedPrice } from '@/utils/money';
+import { discountedPrice, formatCurrency } from '@/utils/money';
 
 export const ExpiryAlerts = () => {
   const { branchId, user, hasPermission } = useAuth();
@@ -170,7 +170,6 @@ export const ExpiryAlerts = () => {
     }
   };
 
-  const formatCurrency = (amount) => `GHS ${(amount || 0).toFixed(2)}`;
 
   const getCategoryBadge = (category) => {
     switch (category) {
@@ -447,8 +446,8 @@ export const ExpiryAlerts = () => {
               { key: 'expiry_date_formatted', header: 'Expiry Date' },
               { key: 'days_until_expiry', header: 'Days Until Expiry' },
               { key: 'quantity_in_stock', header: 'Stock' },
-              { key: 'cost_price', header: 'Cost Price' },
-              { key: 'total_value', header: 'Total Value' },
+              { key: 'cost_price', header: 'Cost Price', money: true },
+              { key: 'total_value', header: 'Total Value', money: true },
               { key: 'expiry_category', header: 'Status' },
             ]}
             filename="expiry-alerts"

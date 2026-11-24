@@ -16,6 +16,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from 'recharts';
+import { formatCurrency } from '@/utils/money';
 
 // Color palette for charts
 const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16'];
@@ -40,7 +41,7 @@ const CustomTooltip = ({ active, payload, label, formatter }) => {
 /**
  * Sales Trend Line Chart
  */
-export const SalesTrendChart = ({ data, height = 300, formatter = (val) => `GHS ${val.toFixed(2)}` }) => {
+export const SalesTrendChart = ({ data, height = 300, formatter = (val) => formatCurrency(val) }) => {
   if (!data || data.length === 0) {
     return (
       <div className="flex items-center justify-center h-64 text-slate-500">
@@ -114,7 +115,7 @@ export const RevenueProfitChart = ({ data, height = 300 }) => {
           tickFormatter={(value) => value >= 1000 ? `${(value / 1000).toFixed(0)}k` : value}
         />
         <Tooltip
-          content={<CustomTooltip formatter={(val) => `GHS ${val.toFixed(2)}`} />}
+          content={<CustomTooltip formatter={(val) => formatCurrency(val)} />}
         />
         <Legend />
         <Bar dataKey="revenue" fill="#3b82f6" name="Revenue" radius={[4, 4, 0, 0]} />
@@ -154,7 +155,7 @@ export const CategoryPieChart = ({ data, height = 300 }) => {
           ))}
         </Pie>
         <Tooltip
-          formatter={(value) => `GHS ${value.toFixed(2)}`}
+          formatter={(value) => formatCurrency(value)}
         />
         <Legend />
       </PieChart>
@@ -246,7 +247,7 @@ export const ProductPerformanceChart = ({ data, height = 300 }) => {
           axisLine={false}
           width={90}
         />
-        <Tooltip formatter={(val) => `GHS ${val.toFixed(2)}`} />
+        <Tooltip formatter={(val) => formatCurrency(val)} />
         <Bar dataKey="revenue" fill="#3b82f6" name="Revenue" radius={[0, 4, 4, 0]} />
       </BarChart>
     </ResponsiveContainer>

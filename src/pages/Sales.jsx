@@ -651,7 +651,7 @@ export const Sales = () => {
                             { key: 'sale_date', header: 'Date' },
                             { key: 'itemCount', header: 'Items' },
                             { key: 'payment_method', header: 'Payment Method' },
-                            { key: 'total_amount', header: 'Total Amount' },
+                            { key: 'total_amount', header: 'Total Amount', money: true },
                             { key: 'status', header: 'Status' },
                         ]}
                         filename="sales"

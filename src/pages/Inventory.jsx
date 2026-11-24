@@ -25,6 +25,7 @@ const INVENTORY_FILTERS = {
   expiring: { status: 'expiring', expiring_within_days: EXPIRING_WITHIN_DAYS },
 };
 import toast from 'react-hot-toast';
+import { formatCurrency } from '@/utils/money';
 
 export const Inventory = () => {
   const { userId, branchId, organizationId, user, hasPermission } = useAuth();
@@ -322,13 +323,13 @@ export const Inventory = () => {
       ? [
           {
             header: 'Cost Price',
-            render: (row) => (row.cost_price == null ? '-' : `GHS ${Number(row.cost_price).toFixed(2)}`),
+            render: (row) => (row.cost_price == null ? '-' : formatCurrency(row.cost_price)),
           },
         ]
       : []),
     {
       header: 'Selling Price',
-      render: (row) => `GHS ${row.selling_price.toFixed(2)}`,
+      render: (row) => formatCurrency(row.selling_price),
     },
     {
       header: 'Actions',
@@ -582,8 +583,8 @@ export const Inventory = () => {
                 { key: 'batch_number', header: 'Batch Number' },
                 { key: 'quantity_in_stock', header: 'Quantity' },
                 { key: 'expiry_date', header: 'Expiry Date' },
-                ...(canSeeCost ? [{ key: 'cost_price', header: 'Cost Price' }] : []),
-                { key: 'selling_price', header: 'Selling Price' },
+                ...(canSeeCost ? [{ key: 'cost_price', header: 'Cost Price', money: true }] : []),
+                { key: 'selling_price', header: 'Selling Price', money: true },
                 { key: 'date_received', header: 'Date Received' },
               ]}
               filename="inventory"

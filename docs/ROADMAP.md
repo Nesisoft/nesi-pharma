@@ -38,7 +38,8 @@ These produce wrong numbers or lost data today. Do them before new features.
    - Done (step 3): each sale's total split over its lines once (`sale_items.paid_amount`,
      migration 030); refunds, product and category reports and receipts read it, so
      refunds add up to exactly what was paid and reports add up to the sales totals.
-   - Step 4: one formatter (`formatMoney`, 'GHS 1,250.50') across the app.
+   - Done (step 4): one formatter (`formatCurrency`, 'GHS 1,250.50') across the app;
+     exports write plain amounts; the till and purchasing forms add up by the server's rules.
    Keep money maths in `salesMetrics.js` and `computeSessionCash()` so the switch
    touches few places.
 2. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,

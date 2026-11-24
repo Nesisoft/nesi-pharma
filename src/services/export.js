@@ -5,6 +5,7 @@
 
 import api from '@/api/client';
 import { createLogger } from "../utils/logger";
+import { formatAmount } from "../utils/money";
 
 const log = createLogger("export");
 
@@ -48,8 +49,13 @@ export const fetchAllRows = async (path, params = {}, { mapRow } = {}) => {
 	}
 };
 
+// The keys of the columns marked { money: true }: written as plain amounts
+// with 2 decimals ('1250.50'), whatever the screen shows
+const moneyKeys = (columns) => new Set((columns || []).filter((col) => col.money).map((col) => col.key || col.accessor));
+
 export const convertToCSV = (data, columns) => {
 	if (!data || data.length === 0) return "";
+	const money = moneyKeys(columns);
 
 	// Get headers from columns config or data keys
 	const headers = columns
@@ -76,10 +82,12 @@ export const convertToCSV = (data, columns) => {
 			// Handle null/undefined
 			if (value === null || value === undefined) {
 				value = "";
+			} else if (money.has(key)) {
+				value = formatAmount(value);
 			}
 
-			// Convert to string (never a formula) and escape quotes
-			value = String(safeCell(value)).replace(/"/g, '""');
+			// Convert to string (never a formula; money is a number we wrote) and escape quotes
+			value = String(money.has(key) ? value : safeCell(value)).replace(/"/g, '""');
 
 			// Wrap in quotes if contains comma, newline, or quotes
 			if (value.includes(",") || value.includes("\n") || value.includes('"')) {
@@ -120,6 +128,7 @@ export const downloadCSV = (data, columns, filename = "export") => {
  */
 export const convertToExcelXML = (data, columns, sheetName = "Sheet1") => {
 	if (!data || data.length === 0) return "";
+	const money = moneyKeys(columns);
 
 	const headers = columns
 		? columns.map((col) => col.header || col.label || col.key)
@@ -175,6 +184,10 @@ export const convertToExcelXML = (data, columns, sheetName = "Sheet1") => {
 
 			if (value === null || value === undefined) {
 				value = "";
+			} else if (money.has(key) && formatAmount(value) !== "") {
+				type = "Number";
+				style = ' ss:StyleID="Currency"';
+				value = formatAmount(value);
 			} else if (typeof value === "number") {
 				type = "Number";
 				if (
@@ -266,8 +279,8 @@ export const EXPORT_CONFIGS = {
 			{ key: "generic_name", header: "Generic Name" },
 			{ key: "barcode", header: "Barcode" },
 			{ key: "category_name", header: "Category" },
-			{ key: "unit_price", header: "Unit Price" },
-			{ key: "cost_price", header: "Cost Price" },
+			{ key: "unit_price", header: "Unit Price", money: true },
+			{ key: "cost_price", header: "Cost Price", money: true },
 			{ key: "reorder_level", header: "Reorder Level" },
 			{ key: "requires_prescription", header: "Requires Prescription" },
 		],
@@ -281,7 +294,7 @@ export const EXPORT_CONFIGS = {
 			{ key: "quantity", header: "Quantity" },
 			{ key: "expiry_date", header: "Expiry Date" },
 			{ key: "location", header: "Location" },
-			{ key: "unit_cost", header: "Unit Cost" },
+			{ key: "unit_cost", header: "Unit Cost", money: true },
 		],
 	},
 	sales: {
@@ -291,7 +304,7 @@ export const EXPORT_CONFIGS = {
 			{ key: "sale_number", header: "Sale Number" },
 			{ key: "sale_date", header: "Date" },
 			{ key: "customer_name", header: "Customer" },
-			{ key: "total_amount", header: "Total Amount" },
+			{ key: "total_amount", header: "Total Amount", money: true },
 			{ key: "payment_method", header: "Payment Method" },
 			{ key: "status", header: "Status" },
 			{ key: "cashier_name", header: "Cashier" },
@@ -306,7 +319,7 @@ export const EXPORT_CONFIGS = {
 			{ key: "email", header: "Email" },
 			{ key: "address", header: "Address" },
 			{ key: "date_of_birth", header: "Date of Birth" },
-			{ key: "total_purchases", header: "Total Purchases" },
+			{ key: "total_purchases", header: "Total Purchases", money: true },
 			{ key: "created_at", header: "Registered Date" },
 		],
 	},

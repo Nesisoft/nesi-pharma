@@ -30,6 +30,7 @@ import {
   getCategoryBreakdown,
 } from '@/services/reports';
 import { STOCK_STATUS, STOCK_STATUS_LABELS } from '@/services/lowStockAlerts';
+import { formatCurrency } from '@/utils/money';
 
 const SALE_STATUS = {
   completed: { label: 'Completed', variant: 'success' },
@@ -37,7 +38,6 @@ const SALE_STATUS = {
   refunded: { label: 'Refunded', variant: 'danger' },
 };
 
-const formatCurrency = (val) => `GHS ${(Number(val) || 0).toFixed(2)}`;
 
 const Spinner = () => (
   <div className="flex items-center justify-center h-64">

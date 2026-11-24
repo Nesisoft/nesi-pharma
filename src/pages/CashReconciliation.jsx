@@ -15,7 +15,7 @@ import {
   getVarianceStatus,
 } from '@/services/cashReconciliation';
 import toast from 'react-hot-toast';
-import { roundMoney } from '@/utils/money';
+import { roundMoney, formatCurrency as formatMoneyAmount } from '@/utils/money';
 
 const toAmount = (value) => {
   const number = Number(value);
@@ -23,7 +23,8 @@ const toAmount = (value) => {
 };
 
 
-const formatCurrency = (amount) => `GHS ${Math.abs(toAmount(amount)).toFixed(2)}`;
+// The size of an amount ('GHS 5.00'); the sign is shown separately where it matters
+const formatCurrency = (amount) => formatMoneyAmount(Math.abs(toAmount(amount)));
 
 // +GHS 5.00 over, -GHS 5.00 short
 const formatSignedCurrency = (amount) => {

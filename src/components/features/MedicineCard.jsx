@@ -2,6 +2,7 @@ import React from 'react';
 import { Package, AlertTriangle, Calendar } from 'lucide-react';
 import { Badge } from '@/components/common';
 import { STOCK_STATUS, STOCK_STATUS_LABELS, stockStatus } from '@/services/lowStockAlerts';
+import { formatCurrency } from '@/utils/money';
 
 const STATUS_VARIANTS = {
   [STOCK_STATUS.OUT_OF_STOCK]: 'danger',
@@ -48,7 +49,7 @@ export const MedicineCard = ({ medicine, onClick }) => {
         {medicine.price && (
           <div className="flex items-center justify-between">
             <span className="text-sm text-slate-600">Price:</span>
-            <span className="font-semibold text-blue-600">GHS {medicine.price}</span>
+            <span className="font-semibold text-blue-600">{formatCurrency(medicine.price)}</span>
           </div>
         )}
         
