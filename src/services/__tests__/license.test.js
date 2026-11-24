@@ -604,6 +604,13 @@ describe('License service', () => {
         expect(licenceWarnings(info, now).map((warning) => warning.kind)).toEqual(['licence_other_device']);
       });
 
+      it('still gives the licence server\'s answer (a key it doesn\'t know), without "your features still work"', () => {
+        const info = { ...trusted('unsigned'), checkStatus: 'not_found', unconfirmed: true, onFreePlan: true };
+        const warnings = licenceWarnings(info, now);
+        expect(warnings.map((warning) => warning.kind)).toEqual(['licence_unconfirmed', 'not_found']);
+        expect(warnings[1].message).toBe('The licence server does not recognise this licence key. Contact Adurofie support.');
+      });
+
       it('"activated on another PC" from the licence server says to activate it here', () => {
         const [warning] = licenceWarnings(licensed({ checkStatus: 'activation_other_device' }), now);
         expect(warning.message).toMatch(/activated on another PC\. Your features still work\. Activate it on this PC in Settings > License\./);
