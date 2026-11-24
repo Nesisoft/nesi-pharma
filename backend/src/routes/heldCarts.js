@@ -7,11 +7,29 @@ import { generateId, now, successResponse, errorResponse, paginatedResponse, han
 import { parseListQuery, applySort } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { tillBranch } from '../services/branchWrites.js';
+import { toPesewas, fromPesewas, multiply, sum } from '../constants/money.js';
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+
+/**
+ * The number of units and the subtotal of a held cart, line by line to the
+ * pesewa. Computed here, never taken from the client: it is only what the
+ * held-carts list shows (the sale prices every line again from its batch).
+ */
+function cartTotals(items) {
+  const quantities = items.map((item) => Number(item?.quantity) || 0);
+  const lines = items.map((item, index) => {
+    const price = toPesewas(item?.price || item?.unit_price || 0);
+    return Number.isFinite(price) ? multiply(price, quantities[index]) : 0;
+  });
+  return {
+    itemCount: quantities.reduce((total, quantity) => total + quantity, 0),
+    subtotal: fromPesewas(sum(lines)),
+  };
+}
 
 const HELD_CART_SORTS = {
   created_at: { columns: ['hc.created_at', 'hc.id'], order: 'desc' },
@@ -49,15 +67,15 @@ router.get('/', requirePermission('pos.hold_cart', 'pos.access'), async (req, re
 // POST /api/v1/held-carts - Create a new held cart
 router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
   try {
-    const { label, phone, items, branch_id, item_count, subtotal: providedSubtotal } = req.body;
+    const { label, phone, items, branch_id, item_count } = req.body;
 
-    if (!items || items.length === 0) {
+    if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Items are required'));
     }
 
-    // Calculate totals from items if not provided
-    const itemCount = item_count || items.reduce((sum, item) => sum + (item.quantity || 0), 0);
-    const subtotal = providedSubtotal || items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.price || item.unit_price || 0)), 0);
+    const totals = cartTotals(items);
+    const itemCount = item_count || totals.itemCount;
+    const { subtotal } = totals;
 
     // Generate default label if not provided
     const cartLabel = label || `Cart ${new Date().toLocaleTimeString()}`;
@@ -146,10 +164,11 @@ router.put('/:id', requirePermission('pos.hold_cart'), async (req, res, next) =>
     const updates = {};
     if (label !== undefined) updates.label = label;
     if (phone !== undefined) updates.phone = phone;
-    if (items) {
+    if (Array.isArray(items)) {
+      const totals = cartTotals(items);
       updates.items = JSON.stringify(items);
-      updates.item_count = items.reduce((sum, item) => sum + (item.quantity || 0), 0);
-      updates.subtotal = items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.price || item.unit_price || 0)), 0);
+      updates.item_count = totals.itemCount;
+      updates.subtotal = totals.subtotal;
     }
 
     await db('held_carts').where('id', id).update(updates);

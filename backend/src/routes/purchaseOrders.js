@@ -3,7 +3,8 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { toPesewas, fromPesewas, multiply, sum, formatPlain } from '../constants/money.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
@@ -12,6 +13,31 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+
+/**
+ * The order lines from the request: each needs a product, a quantity above
+ * zero and a unit cost of zero or more (rounded to the pesewa, as goods
+ * receipts and supplier invoices do). Throws a 400 otherwise: a missing unit
+ * cost used to fail with a database error.
+ */
+function readOrderItems(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Supplier and at least one item are required');
+  }
+  return items.map((item) => {
+    const quantity = parseNumber(item?.expected_quantity);
+    const unitCost = parseNumber(item?.unit_cost);
+    if (!item?.product_id || quantity === null || quantity <= 0 || unitCost === null || unitCost < 0) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Each item needs a product, a quantity above zero and a unit cost of zero or more');
+    }
+    return { product_id: item.product_id, expected_quantity: quantity, unit_cost: roundMoney(unitCost) };
+  });
+}
+
+/** The estimated cost of the order, line by line to the pesewa, in cedis */
+function orderTotal(items) {
+  return fromPesewas(sum(items.map((item) => multiply(toPesewas(item.unit_cost), item.expected_quantity))));
+}
 
 const PO_STATUSES = ['draft', 'approved', 'sent', 'partial', 'received', 'closed', 'cancelled'];
 const PO_SORTS = {
@@ -217,16 +243,13 @@ router.get('/:id', requirePermission('purchasing.view'), async (req, res, next) 
 // POST /api/v1/purchase-orders
 router.post('/', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
-    const { supplier_id, branch_id, expected_date, notes, items } = req.body;
+    const { supplier_id, branch_id, expected_date, notes } = req.body;
 
-    if (!supplier_id || !items || items.length === 0) {
+    if (!supplier_id) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Supplier and at least one item are required'));
     }
-
-    let totalCost = 0;
-    items.forEach(item => {
-      totalCost += item.expected_quantity * item.unit_cost;
-    });
+    const items = readOrderItems(req.body.items);
+    const totalCost = orderTotal(items);
 
     // The user's own branch; another one only for an admin (services/branchWrites.js)
     const targetBranch = await writeBranch(db, req, branch_id);
@@ -275,7 +298,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
         entityType: 'purchase_order',
         entityId: order.id,
         action: 'create',
-        description: `Created purchase order ${order.po_number} for ${totalCost.toFixed(2)}`,
+        description: `Created purchase order ${order.po_number} for ${formatPlain(toPesewas(totalCost))}`,
         newValues: { po_number: order.po_number, supplier_id, total_estimated_cost: totalCost, items_count: items.length },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
@@ -294,7 +317,8 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
 router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { expected_date, notes, items } = req.body;
+    const { expected_date, notes } = req.body;
+    const items = req.body.items === undefined || req.body.items === null ? null : readOrderItems(req.body.items);
 
     const existing = await db('purchase_orders')
       .where('id', id)
@@ -313,36 +337,31 @@ router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next
     if (expected_date !== undefined) updates.expected_date = expected_date;
     if (notes !== undefined) updates.notes = notes;
 
-    if (items) {
-      // Recalculate total
-      let totalCost = 0;
-      items.forEach(item => {
-        totalCost += item.expected_quantity * item.unit_cost;
-      });
-      updates.total_estimated_cost = totalCost;
-
-      // Delete old items and insert new ones
-      await db('purchase_order_items').where('po_id', id).delete();
-      for (const item of items) {
-        await db('purchase_order_items').insert({
-          id: generateId(),
-          po_id: id,
-          product_id: item.product_id,
-          expected_quantity: item.expected_quantity,
-          received_quantity: 0,
-          unit_cost: item.unit_cost,
-          status: 'pending',
-          created_at: now()
-        });
+    // The lines and the total change together
+    await db.transaction(async (trx) => {
+      if (items) {
+        updates.total_estimated_cost = orderTotal(items);
+        await trx('purchase_order_items').where('po_id', id).delete();
+        for (const item of items) {
+          await trx('purchase_order_items').insert({
+            id: generateId(),
+            po_id: id,
+            product_id: item.product_id,
+            expected_quantity: item.expected_quantity,
+            received_quantity: 0,
+            unit_cost: item.unit_cost,
+            status: 'pending',
+            created_at: now()
+          });
+        }
       }
-    }
-
-    await db('purchase_orders').where('id', id).update(updates);
+      await trx('purchase_orders').where('id', id).update(updates);
+    });
 
     const order = await db('purchase_orders').where('id', id).first();
     res.json(successResponse(order));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
