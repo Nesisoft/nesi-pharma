@@ -21,28 +21,7 @@ Delete items as they ship; this file replaces the old planning docs.
 
 These produce wrong numbers or lost data today. Do them before new features.
 
-1. **Money as floats** (`toFixed` on sums, exact cash rejected for prices like 1.10 x 3).
-   Store pesewas (integers): 1.3.0, in four steps.
-   - Done (step 1): one shared money module (`backend/src/constants/money.js`, half away
-     from zero, largest-remainder allocation, `parseMoney`) used by the backend and the
-     app; batch prices validated to whole pesewas with the new `inventory.edit_prices`
-     permission; purchase-order and held-cart totals computed line by line on the server;
-     supplier account running totals rounded in SQL; a part-paid supplier invoice can't
-     be cancelled; the refund dialog shows the server's amounts (`POST /returns/preview`).
-   - Done (step 2): money stored as whole pesewas (migration 029: REAL columns holding
-     integers, guard triggers, a `database_info` money_unit marker, chunked with progress
-     so the desktop app keeps waiting on big databases; return lines and supplier
-     accounts repaired). The server works in pesewas through `utils/moneyDb.js`; the
-     API's JSON stays in cedis. Customer totals are worked out on read. /sync import and
-     push removed.
-   - Done (step 3): each sale's total split over its lines once (`sale_items.paid_amount`,
-     migration 030); refunds, product and category reports and receipts read it, so
-     refunds add up to exactly what was paid and reports add up to the sales totals.
-   - Done (step 4): one formatter (`formatCurrency`, 'GHS 1,250.50') across the app;
-     exports write plain amounts; the till and purchasing forms add up by the server's rules.
-   Keep money maths in `salesMetrics.js` and `computeSessionCash()` so the switch
-   touches few places.
-2. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,
+1. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,
    safety copies before migrations and restores, and restore in Settings and in the
    first-run wizard shipped (`backend/src/services/backups.js`). Still to do:
    - "Restore from a backup" in Electron's startup error dialog, for a database that can't
@@ -52,7 +31,7 @@ These produce wrong numbers or lost data today. Do them before new features.
      without closing Adurofie: today the next start backs them up.
    - Encrypt backups: they hold password hashes and customer/prescription data.
    - Drop the unused `backup_history` / `backup_schedules` tables.
-3. **Reports and cash-up (follow-ups)**: report totals, low stock per product and the
+2. **Reports and cash-up (follow-ups)**: report totals, low stock per product and the
    till-based cash-up shipped in 1.2.0. Still to do:
    - The Inventory page counts low stock on its first 100 rows only; inventory-value counts
      stock of deactivated products; the Settings low-stock and notification thresholds are
@@ -64,7 +43,7 @@ These produce wrong numbers or lost data today. Do them before new features.
      from the request; no pay-ins or pay-outs (petty cash); cashiers lack `settings.view`,
      so they are never asked to open a till even when `require_cash_session` is on.
    - Store credit is accepted as a refund method but not recorded as a balance.
-4. **WAL (its own change)**: `journal_mode=WAL` saves only a few ms per commit with one
+3. **WAL (its own change)**: `journal_mode=WAL` saves only a few ms per commit with one
    connection and has risks on customer PCs. If done: set it in knex `pool.afterCreate`
    and check the result; set `synchronous=FULL` (a power cut under NORMAL can lose the
    last sales and reissue their document numbers); set a `journal_size_limit`; set
@@ -75,12 +54,12 @@ These produce wrong numbers or lost data today. Do them before new features.
    follow-ups: a branch code in branch-numbered documents before multi-branch/LAN,
    organization counters that would collide between offline nodes, two open cash sessions
    per user left by older versions, drop the document tables from `/sync/import`.
-5. **Product import (follow-ups)**: Products > Import CSV with opening stock shipped
+4. **Product import (follow-ups)**: Products > Import CSV with opening stock shipped
    (`POST /products/bulk`, `backend/src/services/productImport.js`). Still to do: choose
    the branch for the opening stock (today: the importing user's branch); update existing
    products from a file (today they are left as they are and only new batches are added);
    read .xlsx directly.
-6. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
+5. **Licensing trusts local data**: the desktop stores tier/features unsigned in its own
    DB. Have the admin server return a signed licence (Ed25519/JWS) and verify it with an
    embedded public key.
 
@@ -150,8 +129,9 @@ supplier returns with credit notes, reorder-to-PO.
 - electron-builder: its moderate alerts (minimatch, used while building) have no fix in 26.x;
   never take npm audit's suggested downgrade to 24.x (the NSIS installer crash, see
   CLAUDE.md). Update when a fixed 26.x or 27 is out.
-- Remove or restrict `file:write` and `shell:openPath` IPC, add a CSP, disable DevTools
-  and reload accelerators in production builds, tray icon actually packaged, AppUserModelID.
+- Remove or restrict `file:write` and `shell:openPath` IPC, add a CSP, disable the reload
+  accelerators in production builds (DevTools are off since 1.3.0), tray icon actually
+  packaged, AppUserModelID.
 - Clamp the window to the display work area (1366x768 laptops), F-key map in menus that
   respects role/licence gating.
 
@@ -228,7 +208,7 @@ and unlocked by the licence tier - not three separate products. Growth then mean
   Build a `pms-migrate` tool that runs migrations on the target, streams tables in
   foreign-key order normalising types, verifies row counts and money/stock checksums, and
   writes a manifest. Its source can be a `.db` backup from the desktop app.
-- Prerequisites, in order: section 1 (pesewas), `DB_CLIENT` config and a
+- Prerequisites, in order (money is stored as pesewas since 1.3.0): `DB_CLIENT` config and a
   small SQL dialect helper (today: `strftime`, camelCase aliases, LIKE case-sensitivity,
   numeric strings), CI running the API tests on SQLite and PostgreSQL, then server/client
   modes, then outbox sync and the cloud edition.
