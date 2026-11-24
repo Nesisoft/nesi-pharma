@@ -214,6 +214,28 @@ describe('Migration 029: money as whole pesewas', () => {
     assert.equal(one(file, 'SELECT total_amount FROM sales WHERE id = ?', ids.sale).total_amount, 300);
   });
 
+  it('carries on part-way through a table from the last row it converted', async () => {
+    const { file, ids } = await oldDatabase();
+    // As if the first start converted the sales up to the first one, then was killed
+    let secondSale;
+    editFile(file, (connection) => {
+      connection.exec('CREATE TABLE database_info (key varchar(100) PRIMARY KEY, value text, updated_at varchar(255))');
+      const { row_id: rowId } = connection.prepare('SELECT rowid AS row_id FROM sales WHERE id = ?').get(ids.sale);
+      connection.prepare('UPDATE sales SET subtotal = 300, total_amount = 300, amount_tendered = 500, change_amount = 200, refund_total = 300, net_amount = 0 WHERE id = ?').run(ids.sale);
+      connection.prepare("INSERT INTO database_info (key, value, updated_at) VALUES ('money_029_rowid:sales', ?, ?)").run(String(rowId), stamp);
+      // A sale after it, not converted yet
+      secondSale = id();
+      const { id: userId } = connection.prepare('SELECT id FROM users').get();
+      connection.prepare(`INSERT INTO sales (id, branch_id, sale_number, sale_date, subtotal, total_amount, payment_method, status, created_by, created_at, updated_at)
+        VALUES (?, ?, 'SL-2025-0002', ?, 2.675, 2.675, 'Cash', 'completed', ?, ?, ?)`).run(secondSale, ids.branch, stamp, userId, stamp, stamp);
+    });
+
+    await migrate(file);
+
+    assert.equal(one(file, 'SELECT total_amount FROM sales WHERE id = ?', ids.sale).total_amount, 300);
+    assert.equal(one(file, 'SELECT total_amount FROM sales WHERE id = ?', secondSale).total_amount, 268);
+  });
+
   it('is checked at every start: no marker, no start; lost triggers come back', async () => {
     const { file } = await oldDatabase();
     await migrate(file);

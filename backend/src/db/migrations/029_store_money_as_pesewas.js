@@ -23,11 +23,13 @@
  *    refunds and payments as printed are never changed.
  * 3. The whole-pesewa triggers are created and the marker set.
  *
- * Big databases: one transaction per table, converted in chunks of rows
- * with a progress message to the desktop app after each (it extends its
- * start-up wait while they arrive). A table done is marked, so a start cut
- * off half-way carries on from the next table. Running it again after the
- * marker is set changes nothing.
+ * Big databases: each chunk of 50,000 rows is converted in its own short
+ * transaction, which also records the last row done, and a progress
+ * message goes to the desktop app after each (it extends its start-up wait
+ * while they arrive). Nothing else scans or commits a whole table at once,
+ * so no step takes much longer than a chunk, and a start cut off half-way
+ * carries on from the next chunk. Running it again after the marker is set
+ * changes nothing.
  *
  * The column list is a frozen copy of the 44 money columns in 17 tables as
  * they were at migration 028 (don't import the app's list here).
@@ -38,7 +40,7 @@ import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('migration-029');
 
-// Each table its own transaction (see above)
+// Each chunk its own transaction (see above)
 export const config = { transaction: false };
 
 export const MONEY_COLUMNS_029 = Object.freeze({
@@ -63,6 +65,8 @@ export const MONEY_COLUMNS_029 = Object.freeze({
 
 export const MONEY_UNIT_KEY = 'money_unit';
 const TABLE_DONE = (table) => `money_029_table:${table}`;
+// The last rowid converted in a table not finished yet
+const TABLE_ROWID = (table) => `money_029_rowid:${table}`;
 const REPAIRS_DONE = 'money_029_repairs';
 // Rows per UPDATE: about a second each on a slow PC
 const CHUNK_ROWS = 50000;
@@ -140,56 +144,73 @@ async function checkFreeSpace(knex) {
   }
 }
 
-async function chunkCount(knex, table) {
-  const { count } = await knex(table).count('* as count').first();
-  return Math.max(1, Math.ceil((Number(count) || 0) / CHUNK_ROWS));
+// What is left to convert in a table: the rowids from start to high
+async function tablePlan(knex, table) {
+  const range = await knex(table).first(knex.raw('MIN(rowid) AS low, MAX(rowid) AS high'));
+  if (!range || range.low === null) return { table, start: 1, high: 0, chunks: 1 };
+  const doneUpTo = await readInfo(knex, TABLE_ROWID(table));
+  const start = doneUpTo === null ? Number(range.low) : Number(doneUpTo) + 1;
+  const high = Number(range.high);
+  return { table, start, high, chunks: Math.max(1, Math.ceil((high - start + 1) / CHUNK_ROWS)) };
 }
 
-async function convertTable(knex, table, columns, progress) {
+async function convertTable(knex, plan, columns, progress) {
+  const { table } = plan;
   const counts = {};
-  await knex.transaction(async (trx) => {
-    // For support: values that were not whole pesewas, or not numbers at all
-    const checks = columns.flatMap((column) => [
-      `SUM(CASE WHEN typeof(${column}) IN ('text', 'blob') THEN 1 ELSE 0 END) AS ${column}__text`,
-      `SUM(CASE WHEN typeof(${column}) IN ('integer', 'real') AND ROUND(${column} * 100, 6) <> ROUND(ROUND(${column} * 100, 6)) THEN 1 ELSE 0 END) AS ${column}__fraction`,
-    ]);
-    const odd = await trx(table).first(trx.raw(checks.join(', ')));
-    for (const column of columns) {
-      const text = Number(odd?.[`${column}__text`]) || 0;
-      const fraction = Number(odd?.[`${column}__fraction`]) || 0;
-      if (text || fraction) counts[column] = { text, fraction };
-    }
+  const count = (column, kind, n = 1) => {
+    if (!n) return;
+    counts[column] = counts[column] || {};
+    counts[column][kind] = (counts[column][kind] || 0) + n;
+  };
+  const sets = columns
+    .map(
+      (column) =>
+        `${column} = CASE WHEN typeof(${column}) IN ('integer', 'real') THEN CAST(ROUND(ROUND(${column} * 100, 6)) AS INTEGER) ELSE ${column} END`
+    )
+    .join(', ');
+  // For support: values that were not whole pesewas, or not numbers at all
+  const checks = columns
+    .flatMap((column) => [
+      `SUM(CASE WHEN typeof(${column}) IN ('text', 'blob') THEN 1 ELSE 0 END) AS "${column}:text"`,
+      `SUM(CASE WHEN typeof(${column}) IN ('integer', 'real') AND ROUND(${column} * 100, 6) <> ROUND(ROUND(${column} * 100, 6)) THEN 1 ELSE 0 END) AS "${column}:fraction"`,
+    ])
+    .join(', ');
+  const anyText = columns.map((column) => `typeof(${column}) IN ('text', 'blob')`).join(' OR ');
 
-    const range = await trx(table).first(trx.raw('MIN(rowid) AS low, MAX(rowid) AS high'));
-    const sets = columns
-      .map(
-        (column) =>
-          `${column} = CASE WHEN typeof(${column}) IN ('integer', 'real') THEN CAST(ROUND(ROUND(${column} * 100, 6)) AS INTEGER) ELSE ${column} END`
-      )
-      .join(', ');
-    if (range && range.low !== null) {
-      for (let from = Number(range.low); from <= Number(range.high); from += CHUNK_ROWS) {
-        await trx.raw(`UPDATE ${table} SET ${sets} WHERE rowid >= ? AND rowid < ?`, [from, from + CHUNK_ROWS]);
-        progress.done += 1;
-        await reportProgress(progress.done, progress.total);
+  for (let from = plan.start; from <= plan.high; from += CHUNK_ROWS) {
+    const to = from + CHUNK_ROWS - 1;
+    await knex.transaction(async (trx) => {
+      const odd = await trx(table).whereBetween('rowid', [from, to]).first(trx.raw(checks));
+      for (const [key, n] of Object.entries(odd || {})) {
+        const [column, kind] = key.split(':');
+        count(column, kind, Number(n) || 0);
       }
-    } else {
-      progress.done += 1;
-      await reportProgress(progress.done, progress.total);
-    }
-
-    // Text left in a money column: read like a typed amount, 0 if it isn't one
-    for (const column of columns) {
-      const rows = await trx(table).whereRaw(`typeof(${column}) IN ('text', 'blob')`).select(trx.raw(`rowid AS row_id, ${column} AS value`));
-      for (const row of rows) {
-        const pesewas = Buffer.isBuffer(row.value) ? null : textToPesewas(row.value);
-        if (pesewas === null && counts[column]) counts[column].unreadable = (counts[column].unreadable || 0) + 1;
-        await trx.raw(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, [pesewas ?? 0, row.row_id]);
+      // Text values are kept aside: the numeric UPDATE leaves them alone
+      const texts = await trx(table)
+        .whereBetween('rowid', [from, to])
+        .whereRaw(anyText)
+        .select(trx.raw(`rowid AS row_id, ${columns.join(', ')}`));
+      await trx.raw(`UPDATE ${table} SET ${sets} WHERE rowid BETWEEN ? AND ?`, [from, to]);
+      // Text left in a money column: read like a typed amount, 0 if it isn't one
+      for (const row of texts) {
+        for (const column of columns) {
+          const value = row[column];
+          if (typeof value !== 'string' && !Buffer.isBuffer(value)) continue;
+          const pesewas = Buffer.isBuffer(value) ? null : textToPesewas(value);
+          if (pesewas === null) count(column, 'unreadable');
+          await trx.raw(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, [pesewas ?? 0, row.row_id]);
+        }
       }
-    }
-
-    await writeInfo(trx, TABLE_DONE(table), 'done');
-  });
+      await writeInfo(trx, TABLE_ROWID(table), String(to));
+    });
+    progress.done += 1;
+    await reportProgress(progress.done, progress.total);
+  }
+  if (plan.high < plan.start) {
+    progress.done += 1;
+    await reportProgress(progress.done, progress.total);
+  }
+  await writeInfo(knex, TABLE_DONE(table), 'done');
   if (Object.keys(counts).length > 0) {
     log.warn({ table, counts }, 'Money values that were not whole pesewas or not numbers (converted)');
   }
@@ -289,11 +310,12 @@ export async function up(knex) {
   if (tables.length > 0) await checkFreeSpace(knex);
 
   const started = Date.now();
-  const progress = { done: 0, total: 0 };
-  for (const table of tables) progress.total += await chunkCount(knex, table);
+  const plans = [];
+  for (const table of tables) plans.push(await tablePlan(knex, table));
+  const progress = { done: 0, total: plans.reduce((total, plan) => total + plan.chunks, 0) };
   await reportProgress(0, progress.total);
-  for (const table of tables) {
-    await convertTable(knex, table, MONEY_COLUMNS_029[table], progress);
+  for (const plan of plans) {
+    await convertTable(knex, plan, MONEY_COLUMNS_029[plan.table], progress);
   }
 
   if (!(await readInfo(knex, REPAIRS_DONE))) await repairDerivedFigures(knex);
