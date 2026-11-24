@@ -26,6 +26,8 @@ function useBackend({ notice = null, licence = null } = {}) {
 }
 
 const recently = () => new Date(Date.now() - 3600 * 1000).toISOString();
+// A moment a little under that many days from now (the countdown rounds up)
+const inDays = (days) => new Date(Date.now() + days * 24 * 3600 * 1000 - 60 * 1000).toISOString();
 const licenceRow = (extra = {}) => ({
   id: 'l1',
   tier: 'basic',
@@ -109,14 +111,62 @@ describe('LicenceNoticeBanner', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/could not reach the licence server at its last check/);
   });
 
-  it('shows nothing to other staff', async () => {
+  it('shows other staff nothing about the licence check or the plan', async () => {
     auth.isAdmin = false;
-    useBackend({ notice: { id: 'n1', features: ['backupRestore'] }, licence: licenceRow({ check_status: 'revoked' }) });
+    useBackend({
+      notice: { id: 'n1', features: ['backupRestore'] },
+      licence: licenceRow({ check_status: 'revoked', enforcement: { state: 'warning', kind: 'revoked', since: recently(), downgradeOn: inDays(10) } }),
+    });
 
     renderBanner();
 
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/licenses/current'));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(api.get).not.toHaveBeenCalled();
+    expect(api.get).not.toHaveBeenCalledWith('/licenses/notice');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('tells other staff, plainly, when features are switched off by licence enforcement', async () => {
+    auth.isAdmin = false;
+    useBackend({ licence: licenceRow({ enforcement: { state: 'downgraded', kind: 'revoked', since: recently(), downgradeOn: null } }) });
+
+    renderBanner();
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Some features are switched off. Ask your administrator.');
+    expect(screen.queryByText(/revoked/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide until tomorrow' }));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('lets an admin hide the countdown until tomorrow, except in its last days', async () => {
+    useBackend({ licence: licenceRow({ check_status: 'revoked', enforcement: { state: 'warning', kind: 'revoked', since: recently(), downgradeOn: inDays(10) } }) });
+
+    const { unmount } = renderBanner();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/will be switched off on .+ \(in 10 days\)/);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide until tomorrow' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmount();
+
+    // Two days left: shown even though it was hidden today, with no cross
+    localStorage.getItem.mockImplementation((key) => (key === 'licence_banner_dismissed_on' ? new Date().toISOString().slice(0, 10) : null));
+    backend.licence = licenceRow({ check_status: 'revoked', enforcement: { state: 'warning', kind: 'revoked', since: recently(), downgradeOn: inDays(2) } });
+    renderBanner();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/\(in 2 days\)/);
+    expect(screen.queryByRole('button', { name: 'Hide until tomorrow' })).not.toBeInTheDocument();
+  });
+
+  it('tells an admin which features licence enforcement switched off', async () => {
+    useBackend({
+      notice: { id: 'n2', features: ['backupRestore'], source: 'enforced', reason: 'suspended' },
+      licence: licenceRow({ enforcement: { state: 'downgraded', kind: 'suspended', since: recently(), downgradeOn: null } }),
+    });
+
+    renderBanner();
+
+    expect(await screen.findByText(/Backup & Restore was switched off because the licence server said this licence has been suspended\./)).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Features outside the free plan were switched off on/);
   });
 });

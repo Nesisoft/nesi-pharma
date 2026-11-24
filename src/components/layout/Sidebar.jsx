@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import appIcon from '/icon.png';
 import {
   LayoutDashboard,
@@ -26,11 +26,12 @@ import { useFeature } from '@/hooks/useFeature';
 import { useAuth } from '@/hooks/useAuth';
 import { FEATURES } from '@/config/features';
 import { getRoutePermissions } from '@/config/routeAccess';
+import { hasTillToClose } from '@/services/cashReconciliation';
 
 export const Sidebar = ({ isOpen }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { hasPermission } = useAuth();
+  const { hasPermission, user, branchId } = useAuth();
 
   // Only show pages the user's role (and permission overrides) allow
   const canOpen = (path) => {
@@ -40,12 +41,36 @@ export const Sidebar = ({ isOpen }) => {
   const { isEnabled: hasCustomers } = useFeature(FEATURES.MODULES.CUSTOMERS);
   const { isEnabled: hasPrescriptions } = useFeature(FEATURES.MODULES.PRESCRIPTIONS);
   const { isEnabled: hasSuppliers } = useFeature(FEATURES.MODULES.SUPPLIERS);
-  const { isEnabled: hasCashReconciliation } = useFeature(FEATURES.MODULES.CASH_RECONCILIATION);
+  const { isEnabled: hasCashReconciliation, loading: cashFeatureLoading } = useFeature(FEATURES.MODULES.CASH_RECONCILIATION);
   const { isEnabled: hasExpiryAlerts } = useFeature(FEATURES.MODULES.EXPIRY_ALERTS);
   const { isEnabled: hasLowStockAlerts } = useFeature(FEATURES.MODULES.LOW_STOCK_ALERTS);
   const { isEnabled: hasPurchaseOrders } = useFeature(FEATURES.MODULES.PURCHASE_ORDERS);
   const { isEnabled: hasGoodsReceiving } = useFeature(FEATURES.MODULES.GOODS_RECEIVING);
   const { isEnabled: hasSupplierInvoicing } = useFeature(FEATURES.MODULES.SUPPLIER_INVOICING);
+
+  // Cash Reconciliation switched off (the plan, licence enforcement or
+  // Settings > Features) while a till is open: the page stays in the menu, and
+  // lets that till be closed. Checked again as the user moves on while one is
+  // open, so the entry goes once it is closed.
+  const canUseTill = hasPermission('pos.access');
+  const canCloseOthers = hasPermission('cash_sessions.view_all') && hasPermission('cash_sessions.close_others');
+  const lookForOpenTill = !cashFeatureLoading && !hasCashReconciliation && Boolean(branchId && user?.id) && (canUseTill || canCloseOthers);
+  const [tillLeftOpen, setTillLeftOpen] = useState(false);
+  const recheckOn = tillLeftOpen ? location.pathname : null;
+  useEffect(() => {
+    if (!lookForOpenTill) return undefined;
+    let cancelled = false;
+    hasTillToClose({ branchId, userId: user.id, canUseTill, canCloseOthers })
+      .then((open) => {
+        if (!cancelled) setTillLeftOpen(open);
+      })
+      .catch(() => {
+        // The menu stays as it is
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lookForOpenTill, branchId, user?.id, canUseTill, canCloseOthers, recheckOn]);
 
   const menuItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/', alwaysShow: true },
@@ -56,7 +81,7 @@ export const Sidebar = ({ isOpen }) => {
     { id: 'customers', label: 'Customers', icon: Users, path: '/customers', alwaysShow: false, feature: hasCustomers },
     { id: 'prescriptions', label: 'Prescriptions', icon: Pill, path: '/prescriptions', alwaysShow: false, feature: hasPrescriptions },
     { id: 'reports', label: 'Reports', icon: BarChart3, path: '/reports', alwaysShow: true },
-    { id: 'cash', label: 'Cash Reconciliation', icon: Wallet, path: '/cash-reconciliation', alwaysShow: false, feature: hasCashReconciliation },
+    { id: 'cash', label: 'Cash Reconciliation', icon: Wallet, path: '/cash-reconciliation', alwaysShow: false, feature: hasCashReconciliation || (lookForOpenTill && tillLeftOpen) },
     { id: 'expiry', label: 'Expiry Alerts', icon: AlertTriangle, path: '/expiry-alerts', alwaysShow: false, feature: hasExpiryAlerts },
     { id: 'lowstock', label: 'Low Stock Alerts', icon: TrendingDown, path: '/low-stock-alerts', alwaysShow: false, feature: hasLowStockAlerts },
   ];

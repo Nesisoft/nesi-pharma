@@ -224,6 +224,31 @@ describe('Settings', () => {
     expect(screen.getByText('Gold')).toBeInTheDocument();
   });
 
+  it('locks the switches outside the free plan while licence enforcement has the pharmacy on it, and says why', async () => {
+    license.current = {
+      active: true,
+      licensed: true,
+      tier: 'basic',
+      planCode: 'gold_tier',
+      tierName: 'Gold',
+      downgraded: true,
+      enforcement: { state: 'downgraded', kind: 'revoked', since: '2026-11-10T22:00:00.000Z', downgradeOn: null },
+      // The backend's entitlement: the free plan, plus backups that were on
+      features: { stockAdjustments: true, backupRestore: true },
+      featuresKnown: true,
+      limits: { users: 1, branches: 1, products: 50 },
+    };
+    useBackend({ feature_config: json({ stockAdjustments: true, backupRestore: true }) });
+    renderTab('features');
+
+    const customers = await screen.findByRole('checkbox', { name: 'Customer Management' });
+    await waitFor(() => expect(screen.getAllByText('Off while on the free plan').length).toBeGreaterThan(0));
+    expect(customers).toBeDisabled();
+    expect(screen.queryByText('Not in your plan')).not.toBeInTheDocument();
+    expect(screen.getByText('On the free plan')).toBeInTheDocument();
+    expect(screen.getByText(/The licence server keeps refusing this licence/)).toBeInTheDocument();
+  });
+
   it('lets a PC without a licence switch on only what the free plan includes', async () => {
     license.current.features = { barcodeScanning: true };
     useBackend({ feature_config: json({}) });
@@ -423,6 +448,39 @@ describe('Settings', () => {
       expect(screen.getByTestId('licence-check')).toHaveTextContent("Licence server's answer: Revoked");
       // Still shown as active (warn only)
       expect(screen.getByText('Active')).toBeInTheDocument();
+    });
+
+    it('counts down to the day features outside the free plan are switched off', async () => {
+      useBackend({});
+      const downgradeOn = new Date(Date.now() + 10 * 24 * 3600 * 1000 - 60 * 1000).toISOString();
+      license.current = goldLicence({ checkStatus: 'revoked', enforcement: { state: 'warning', kind: 'revoked', since: recently(), downgradeOn } });
+
+      renderTab('license');
+
+      expect(await screen.findByTestId('licence-enforcement')).toHaveTextContent(
+        `Features outside the free plan switch off on: ${new Date(downgradeOn).toLocaleDateString()}`
+      );
+      expect(screen.getByText(/Unless it is sorted out, features outside the free plan will be switched off on .+ \(in 10 days\)/)).toBeInTheDocument();
+      expect(screen.getByText('Active')).toBeInTheDocument();
+    });
+
+    it('says the pharmacy is on the free plan once licence enforcement switched features off', async () => {
+      useBackend({});
+      const since = '2026-11-10T22:00:00.000Z';
+      license.current = goldLicence({
+        checkStatus: 'revoked',
+        downgraded: true,
+        enforcement: { state: 'downgraded', kind: 'revoked', since, downgradeOn: null },
+        features: { stockAdjustments: true, backupRestore: true },
+        limits: { users: 1, branches: 1, products: 50 },
+      });
+
+      renderTab('license');
+
+      expect(await screen.findByText(/On the free plan since .+: features outside it are switched off/)).toBeInTheDocument();
+      expect(screen.getByTestId('licence-enforcement')).toHaveTextContent(`On the free plan since: ${new Date(since).toLocaleDateString()}`);
+      expect(screen.getByText(/Features outside the free plan were switched off on .+\. Your data is kept and backups still run\./)).toBeInTheDocument();
+      expect(screen.queryByText('Active')).not.toBeInTheDocument();
     });
 
     it('warns when the licence could not be verified for 30 days, and says the server was unreachable', async () => {

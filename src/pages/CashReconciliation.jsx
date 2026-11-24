@@ -339,22 +339,184 @@ export const CashReconciliation = () => {
     );
   }
 
-  // Show upgrade page if feature is not enabled
-  if (!cashReconciliationEnabled) {
-    return <FeatureUpgradePage feature="cashReconciliation" featureName="Cash Reconciliation" icon={Wallet} />;
-  }
-
-  const ownStats = stats?.scope === 'own';
-  const netVariance = roundMoney(toAmount(stats?.netVariance));
-  const netTone = netVariance < 0 ? 'red' : 'green';
-  const NetIcon = netVariance < 0 ? TrendingDown : TrendingUp;
-
   const closingOwnSession = closeTarget && closeTarget.user_id === user?.id;
   const counted = closingBalance === '' ? null : parseFloat(closingBalance);
   const difference = closeFigures && counted !== null && Number.isFinite(counted)
     ? roundMoney(counted - toAmount(closeFigures.expectedBalance))
     : null;
   const differenceView = difference === null ? null : describeDifference(difference);
+
+  // Close Session Modal: the page's, and the close-only page's below
+  const closeSessionModal = (
+    <Modal
+      isOpen={Boolean(closeTarget)}
+      onClose={stopClosing}
+      title={closingOwnSession ? 'End Cash Session' : `Close ${closeTarget?.user_name || 'another user'}'s Cash Session`}
+      size="md"
+    >
+      {closeTarget && (
+        <form onSubmit={handleCloseSession} className="space-y-4">
+          {/* Session Summary, worked out by the server just now */}
+          <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-3">
+            <div className="flex justify-between text-sm text-slate-500 dark:text-slate-400">
+              <span>Session {closeTarget.session_number}</span>
+              <span>Opened {formatDateTime(closeTarget.opened_at)}</span>
+            </div>
+            {closeFiguresError ? (
+              <p className="text-sm text-red-600">
+                The expected cash could not be worked out ({closeFiguresError}). You can still close the session: the difference is worked out when it closes.
+              </p>
+            ) : !closeFigures ? (
+              <p className="text-sm text-slate-500">Working out the expected cash...</p>
+            ) : (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-slate-600 dark:text-slate-300">Opening Balance:</span>
+                  <span className="font-medium">{formatCurrency(closeFigures.openingBalance)}</span>
+                </div>
+                <div className="flex justify-between text-green-600">
+                  <span>Cash Sales:</span>
+                  <span className="font-medium">+{formatCurrency(closeFigures.cashSales)}</span>
+                </div>
+                <div className="flex justify-between text-red-600">
+                  <span>Cash Refunds:</span>
+                  <span className="font-medium">-{formatCurrency(closeFigures.cashRefunds)}</span>
+                </div>
+                <div className="flex justify-between pt-3 border-t border-slate-200 dark:border-slate-700">
+                  <span className="font-medium text-slate-900 dark:text-white">Expected Balance:</span>
+                  <span className="font-bold text-lg" data-testid="close-expected">{formatCurrency(closeFigures.expectedBalance)}</span>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="closing-balance" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+              Actual Cash in Drawer <span className="text-red-500">*</span>
+            </label>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">GHS</span>
+              <input
+                id="closing-balance"
+                type="number"
+                min="0"
+                step="0.01"
+                value={closingBalance}
+                onChange={(e) => setClosingBalance(e.target.value)}
+                className="w-full pl-14 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                placeholder="0.00"
+                required
+              />
+            </div>
+          </div>
+
+          {/* Over/short against the server's expected cash */}
+          {differenceView && (
+            <div className={`rounded-lg p-4 ${differenceView.tone === 'red' ? 'bg-red-50 border border-red-200' : 'bg-green-50 border border-green-200'}`}>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <differenceView.Icon className={`w-5 h-5 ${differenceView.tone === 'red' ? 'text-red-600' : 'text-green-600'}`} />
+                  <span className="font-medium" data-testid="close-difference-label">{differenceView.label}</span>
+                </div>
+                <span className={`text-xl font-bold ${differenceView.tone === 'red' ? 'text-red-600' : 'text-green-600'}`}>
+                  {formatCurrency(difference)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+              Notes (Optional)
+            </label>
+            <textarea
+              value={closingNotes}
+              onChange={(e) => setClosingNotes(e.target.value)}
+              placeholder="Explain any difference..."
+              rows={2}
+              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            />
+          </div>
+
+          <div className="flex justify-end gap-3 pt-4">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={stopClosing}
+              disabled={isProcessing}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              icon={Square}
+              disabled={isProcessing || (!closeFigures && !closeFiguresError)}
+            >
+              {isProcessing ? 'Closing...' : closingOwnSession ? 'End Session' : 'Close Session'}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+
+  if (!cashReconciliationEnabled) {
+    // Switched off (the plan, licence enforcement or Settings > Features)
+    // while tills were open: those can still be counted and closed, so no
+    // cash is left in an open session; nothing new can be opened
+    const tillsToClose = [
+      ...(currentSession ? [currentSession] : []),
+      ...(canCloseOthers ? otherOpenTills : []),
+    ];
+    if (tillsToClose.length === 0) {
+      return <FeatureUpgradePage feature="cashReconciliation" featureName="Cash Reconciliation" icon={Wallet} />;
+    }
+    const closeOnlyColumns = [
+      {
+        header: 'Session',
+        accessor: 'session_number',
+        render: (row) => <span className="font-mono text-sm">{row.session_number}</span>,
+      },
+      { header: 'Cashier', accessor: 'user_name', render: (row) => (row.user_id === user?.id ? 'You' : row.user_name) },
+      { header: 'Opened', accessor: 'opened_at', render: (row) => formatDateTime(row.opened_at) },
+      {
+        header: '',
+        accessor: 'id',
+        render: (row) => (
+          <Button size="sm" variant="secondary" icon={Square} onClick={() => startClosing(row)}>
+            Close
+          </Button>
+        ),
+      },
+    ];
+    return (
+      <div>
+        <div className="mb-6">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Cash Reconciliation</h1>
+        </div>
+        <div
+          role="status"
+          className="mb-6 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100"
+        >
+          <AlertTriangle className="w-5 h-5 mt-0.5 flex-shrink-0" />
+          <p>
+            Cash Reconciliation is switched off for this pharmacy, but {tillsToClose.length === 1 ? 'a cash session is' : 'cash sessions are'} still open.
+            Count the drawer and close {tillsToClose.length === 1 ? 'it' : 'them'}. New sessions can't be opened while it is off.
+          </p>
+        </div>
+        <Card title="Open cash sessions">
+          <Table columns={closeOnlyColumns} data={tillsToClose} />
+        </Card>
+        {closeSessionModal}
+      </div>
+    );
+  }
+
+  const ownStats = stats?.scope === 'own';
+  const netVariance = roundMoney(toAmount(stats?.netVariance));
+  const netTone = netVariance < 0 ? 'red' : 'green';
+  const NetIcon = netVariance < 0 ? TrendingDown : TrendingUp;
 
   return (
     <div>
@@ -651,118 +813,7 @@ export const CashReconciliation = () => {
         </form>
       </Modal>
 
-      {/* Close Session Modal */}
-      <Modal
-        isOpen={Boolean(closeTarget)}
-        onClose={stopClosing}
-        title={closingOwnSession ? 'End Cash Session' : `Close ${closeTarget?.user_name || 'another user'}'s Cash Session`}
-        size="md"
-      >
-        {closeTarget && (
-          <form onSubmit={handleCloseSession} className="space-y-4">
-            {/* Session Summary, worked out by the server just now */}
-            <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-3">
-              <div className="flex justify-between text-sm text-slate-500 dark:text-slate-400">
-                <span>Session {closeTarget.session_number}</span>
-                <span>Opened {formatDateTime(closeTarget.opened_at)}</span>
-              </div>
-              {closeFiguresError ? (
-                <p className="text-sm text-red-600">
-                  The expected cash could not be worked out ({closeFiguresError}). You can still close the session: the difference is worked out when it closes.
-                </p>
-              ) : !closeFigures ? (
-                <p className="text-sm text-slate-500">Working out the expected cash...</p>
-              ) : (
-                <>
-                  <div className="flex justify-between">
-                    <span className="text-slate-600 dark:text-slate-300">Opening Balance:</span>
-                    <span className="font-medium">{formatCurrency(closeFigures.openingBalance)}</span>
-                  </div>
-                  <div className="flex justify-between text-green-600">
-                    <span>Cash Sales:</span>
-                    <span className="font-medium">+{formatCurrency(closeFigures.cashSales)}</span>
-                  </div>
-                  <div className="flex justify-between text-red-600">
-                    <span>Cash Refunds:</span>
-                    <span className="font-medium">-{formatCurrency(closeFigures.cashRefunds)}</span>
-                  </div>
-                  <div className="flex justify-between pt-3 border-t border-slate-200 dark:border-slate-700">
-                    <span className="font-medium text-slate-900 dark:text-white">Expected Balance:</span>
-                    <span className="font-bold text-lg" data-testid="close-expected">{formatCurrency(closeFigures.expectedBalance)}</span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div>
-              <label htmlFor="closing-balance" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                Actual Cash in Drawer <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">GHS</span>
-                <input
-                  id="closing-balance"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={closingBalance}
-                  onChange={(e) => setClosingBalance(e.target.value)}
-                  className="w-full pl-14 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  placeholder="0.00"
-                  required
-                />
-              </div>
-            </div>
-
-            {/* Over/short against the server's expected cash */}
-            {differenceView && (
-              <div className={`rounded-lg p-4 ${differenceView.tone === 'red' ? 'bg-red-50 border border-red-200' : 'bg-green-50 border border-green-200'}`}>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <differenceView.Icon className={`w-5 h-5 ${differenceView.tone === 'red' ? 'text-red-600' : 'text-green-600'}`} />
-                    <span className="font-medium" data-testid="close-difference-label">{differenceView.label}</span>
-                  </div>
-                  <span className={`text-xl font-bold ${differenceView.tone === 'red' ? 'text-red-600' : 'text-green-600'}`}>
-                    {formatCurrency(difference)}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                Notes (Optional)
-              </label>
-              <textarea
-                value={closingNotes}
-                onChange={(e) => setClosingNotes(e.target.value)}
-                placeholder="Explain any difference..."
-                rows={2}
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              />
-            </div>
-
-            <div className="flex justify-end gap-3 pt-4">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={stopClosing}
-                disabled={isProcessing}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                variant="danger"
-                icon={Square}
-                disabled={isProcessing || (!closeFigures && !closeFiguresError)}
-              >
-                {isProcessing ? 'Closing...' : closingOwnSession ? 'End Session' : 'Close Session'}
-              </Button>
-            </div>
-          </form>
-        )}
-      </Modal>
+      {closeSessionModal}
     </div>
   );
 };

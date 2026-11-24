@@ -37,8 +37,9 @@ export function planTitle(name) {
 /**
  * The message for a locked feature (pure).
  *
- * entitlement: { planCode, features, known } - what the pharmacy's plan
- *   includes (getPlanEntitlement); undefined while it loads
+ * entitlement: { planCode, features, known, downgraded } - what the
+ *   pharmacy's plan includes (getPlanEntitlement); undefined while it loads.
+ *   downgraded: licence enforcement put the pharmacy on the free plan
  * comparison: the plans on offer (getPlanComparisonSync)
  * canSeePlans: the user may open Settings (settings.view)
  * canSwitchOn: the user may open Settings and save Settings > Features
@@ -115,6 +116,20 @@ export function upgradeHint(featureKey, { entitlement, comparison, canSeePlans =
 		};
 	}
 
+	if (entitlement?.downgraded) {
+		// Its licence's plan may well include it: the licence is the problem
+		const message = `${subject || planTableName} is switched off while this pharmacy's licence is on the free plan.`;
+		const note = canSeePlans ? null : "Ask your administrator about the licence.";
+		return {
+			...base,
+			featureName: planTableName,
+			message,
+			action: canSeePlans ? { label: "Open licence settings", to: PLANS_LINK } : null,
+			note,
+			text: `${message} ${note || "Settings > License says why."}`,
+		};
+	}
+
 	// Plans are data, not nested tiers: name the plan, never "X or higher"
 	const plan = planForFeature(featureKey, comparison, { currentPlanCode: entitlement?.planCode });
 	const planName = plan?.name || null;
@@ -135,7 +150,7 @@ export function upgradeHint(featureKey, { entitlement, comparison, canSeePlans =
 let entitlementRequest = null;
 
 /**
- * What the pharmacy's plan includes: { planCode, features, known }, read
+ * What the pharmacy's plan includes: { planCode, features, known, downgraded }, read
  * from GET /licenses/current (any signed-in role) once per session and again
  * after the features change (an activation, a licence check, the free plan).
  * Only asked when a locked feature is shown. known is false when the plan's
@@ -150,8 +165,9 @@ export function getPlanEntitlement() {
 				planCode: info?.planCode || null,
 				features: info?.features || null,
 				known: info?.featuresKnown === true,
+				downgraded: info?.downgraded === true,
 			}))
-			.catch(() => ({ planCode: null, features: null, known: false }))
+			.catch(() => ({ planCode: null, features: null, known: false, downgraded: false }))
 			.then((entitlement) => {
 				if (!entitlement.known && entitlementRequest === request) entitlementRequest = null;
 				return entitlement;
