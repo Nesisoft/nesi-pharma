@@ -5,6 +5,7 @@ import {
   refundCashPaidOut,
   getSaleForRefund,
   processRefund,
+  previewRefund,
   getReturns,
   getReturn,
   getReturnDetails,
@@ -22,6 +23,7 @@ vi.mock('../../api/client', () => ({
       list: vi.fn(),
       get: vi.fn(),
       create: vi.fn(),
+      preview: vi.fn(),
     },
     get: vi.fn(),
   },
@@ -190,6 +192,32 @@ describe('Returns Service', () => {
       await expect(
         processRefund({ saleId: 1, items: [{ id: 1 }], reason: '' })
       ).rejects.toThrow('Refund reason is required');
+    });
+  });
+
+  describe('previewRefund', () => {
+    it('asks the server for the amounts and adds up a line sent twice', async () => {
+      api.returns.preview.mockResolvedValue({
+        success: true,
+        data: {
+          total_refund_amount: 18.3,
+          is_full_refund: false,
+          items: [
+            { sale_item_id: 'a', quantity_returned: 1, refund_amount: 9.1 },
+            { sale_item_id: 'a', quantity_returned: 1, refund_amount: 9.2 },
+          ],
+        },
+      });
+
+      const preview = await previewRefund({ saleId: 's1', items: [{ saleItemId: 'a', quantityToReturn: 2 }] });
+
+      expect(api.returns.preview).toHaveBeenCalledWith({ sale_id: 's1', items: [{ sale_item_id: 'a', quantity_returned: 2 }] });
+      expect(preview).toEqual({ totalRefundAmount: 18.3, isFullRefund: false, lineAmounts: { a: 18.3 } });
+    });
+
+    it('passes the server error on', async () => {
+      api.returns.preview.mockRejectedValue(new Error('Sale not found'));
+      await expect(previewRefund({ saleId: 'x', items: [{ saleItemId: 'a', quantityToReturn: 1 }] })).rejects.toThrow('Sale not found');
     });
   });
 

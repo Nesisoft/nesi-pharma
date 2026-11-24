@@ -109,4 +109,58 @@ describe('POST /returns', () => {
     assert.equal(updated.net_amount, 0);
     assert.equal(updated.status, 'refunded');
   });
+
+  it('previews the refund with discounts, line by line, without booking anything', async () => {
+    // 2 x 10 + 1 x 10 = 30, less 3 discount = 27 paid: each unit refunds 9
+    const { sale, batches, itemFor } = await makeSale([2, 1], { discount_amount: 3 });
+    const returnsBefore = await t.count('returns');
+    const items = [
+      { sale_item_id: itemFor(batches[0]).id, quantity_returned: 1 },
+      { sale_item_id: itemFor(batches[1]).id, quantity_returned: 1 },
+    ];
+
+    const preview = await t.request('POST', '/returns/preview', { as: 'pharmacist', body: { sale_id: sale.id, items } });
+
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.data.total_refund_amount, 18);
+    assert.equal(preview.body.data.is_full_refund, false);
+    assert.deepEqual(preview.body.data.items.map((line) => line.refund_amount), [9, 9]);
+    // Nothing written: no return, no stock back, the sale unchanged
+    assert.equal(await t.count('returns'), returnsBefore);
+    assert.equal(await t.stockOf(batches[0]), 18);
+    assert.equal((await t.db('sales').where('id', sale.id).first()).status, 'completed');
+
+    // The refund then pays exactly what the preview showed
+    const booked = await t.request('POST', '/returns', { body: { sale_id: sale.id, items } });
+    assert.equal(booked.status, 201, JSON.stringify(booked.body));
+    assert.equal(booked.body.data.total_refund_amount, preview.body.data.total_refund_amount);
+    assert.deepEqual(booked.body.data.items.map((line) => line.refund_amount), [9, 9]);
+
+    // The last unit: the preview gives what is left of the 27, as the refund will
+    const last = [{ sale_item_id: itemFor(batches[0]).id, quantity_returned: 1 }];
+    const lastPreview = await t.request('POST', '/returns/preview', { body: { sale_id: sale.id, items: last } });
+    assert.equal(lastPreview.body.data.total_refund_amount, 9);
+    assert.equal(lastPreview.body.data.is_full_refund, true);
+  });
+
+  it('refuses a preview the refund would refuse, and needs sales.process_refund', async () => {
+    const { sale, batches, itemFor } = await makeSale([1]);
+    const tooMany = await t.request('POST', '/returns/preview', {
+      body: { sale_id: sale.id, items: [{ sale_item_id: itemFor(batches[0]).id, quantity_returned: 2 }] },
+    });
+    assert.equal(tooMany.status, 400);
+    assert.match(tooMany.body.error.message, /Cannot return more than was sold/);
+
+    assert.equal((await t.request('POST', '/returns/preview', { body: { sale_id: sale.id, items: [] } })).status, 400);
+    assert.equal((await t.request('POST', '/returns/preview', {
+      body: { sale_id: 'missing', items: [{ sale_item_id: 'x', quantity_returned: 1 }] },
+    })).status, 404);
+
+    // The cashier role has no sales.process_refund by default
+    const cashier = await t.request('POST', '/returns/preview', {
+      as: 'cashier',
+      body: { sale_id: sale.id, items: [{ sale_item_id: itemFor(batches[0]).id, quantity_returned: 1 }] },
+    });
+    assert.equal(cashier.status, 403);
+  });
 });

@@ -78,18 +78,113 @@ router.get('/:id', requirePermission('sales.process_refund', 'sales.view'), asyn
   }
 });
 
+/**
+ * The returned lines of a refund request: each needs a sale item and a
+ * quantity above zero. Throws a 400 otherwise.
+ */
+function readReturnLines({ sale_id, items }) {
+  if (!sale_id || !Array.isArray(items) || items.length === 0) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Sale ID and at least one item are required');
+  }
+  return items.map(item => {
+    const quantity = parseNumber(item?.quantity_returned);
+    if (!item?.sale_item_id || quantity === null || quantity <= 0) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Each returned item needs a sale item and a quantity above zero');
+    }
+    return { saleItemId: item.sale_item_id, quantity, restoreInventory: item.restore_inventory !== false };
+  });
+}
+
+/**
+ * What returning these lines of a sale pays back, line by line and in total.
+ * Reads only: POST / books the refund with these amounts and POST /preview
+ * shows them in the refund dialog first, so the two never disagree.
+ */
+async function priceReturn(trx, req, saleId, lines) {
+  const sale = await trx('sales as s')
+    .join('branches as b', 's.branch_id', 'b.id')
+    .where('s.id', saleId)
+    .where('b.organization_id', req.organizationId)
+    .select('s.*')
+    .first();
+  if (!sale) {
+    throw new ApiError(404, 'NOT_FOUND', 'Sale not found');
+  }
+
+  // A refund is booked, restocked and paid in the sale's branch: only an
+  // admin may refund another branch's sale (services/branchWrites.js)
+  await assertBranchWritable(trx, req, sale.branch_id, SALE_OF_ANOTHER_BRANCH);
+
+  if (sale.status === 'refunded') {
+    throw new ApiError(400, 'INVALID_STATUS', 'Sale has already been fully refunded');
+  }
+
+  const saleItems = await trx('sale_items').where('sale_id', sale.id);
+  const saleItemMap = {};
+  saleItems.forEach(si => {
+    saleItemMap[si.id] = { ...si, remaining: parseFloat(si.quantity) - parseFloat(si.quantity_refunded || 0) };
+  });
+
+  // Refunds give back what was paid: a cart discount is spread over the
+  // lines in proportion to their value
+  const linesTotal = saleItems.reduce((sum, si) => sum + parseFloat(si.subtotal), 0);
+  const paidRatio = linesTotal > 0 ? parseFloat(sale.total_amount) / linesTotal : 0;
+
+  const returnLines = lines.map(line => {
+    const saleItem = saleItemMap[line.saleItemId];
+    if (!saleItem) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'A returned item is not part of this sale');
+    }
+    if (line.quantity > saleItem.remaining + 1e-9) {
+      throw new ApiError(400, 'VALIDATION_ERROR', `Cannot return more than was sold (${saleItem.remaining} left to return for batch ${saleItem.batch_number})`);
+    }
+    saleItem.remaining -= line.quantity;
+    const paidPerUnit = (parseFloat(saleItem.subtotal) / parseFloat(saleItem.quantity)) * paidRatio;
+    return { ...line, saleItem, refundAmount: roundMoney(line.quantity * paidPerUnit) };
+  });
+
+  const previousRefunds = parseFloat(sale.refund_total || 0);
+  const fullyReturned = Object.values(saleItemMap).every(si => si.remaining <= 1e-9);
+  let totalRefund = roundMoney(returnLines.reduce((sum, line) => sum + line.refundAmount, 0));
+  if (fullyReturned) {
+    // Whatever rounding left over goes with the last return
+    totalRefund = roundMoney(parseFloat(sale.total_amount) - previousRefunds);
+  }
+  return { sale, returnLines, totalRefund, previousRefunds, fullyReturned };
+}
+
+// POST /api/v1/returns/preview - what a refund of these lines would pay
+// back, line by line, without booking it. The refund dialog shows these
+// amounts: they take line and cart discounts into account.
+router.post('/preview', requirePermission('sales.process_refund'), async (req, res, next) => {
+  try {
+    const lines = readReturnLines(req.body);
+    const priced = await db.transaction(trx => priceReturn(trx, req, req.body.sale_id, lines));
+    res.json(successResponse({
+      sale_id: priced.sale.id,
+      items: priced.returnLines.map(line => ({
+        sale_item_id: line.saleItem.id,
+        quantity_returned: line.quantity,
+        refund_amount: line.refundAmount,
+      })),
+      total_refund_amount: priced.totalRefund,
+      is_full_refund: priced.fullyReturned,
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
 // POST /api/v1/returns
 // The return, its items, restored stock and the sale's refund totals are
 // written in one transaction.
 router.post('/', requirePermission('sales.process_refund'), async (req, res, next) => {
   try {
-    const { sale_id, refund_method, notes, items } = req.body;
+    const { sale_id, refund_method, notes } = req.body;
     // The frontend service sends return_reason
     const refundReason = req.body.refund_reason || req.body.return_reason || 'Customer request';
 
-    if (!sale_id || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Sale ID and at least one item are required'));
-    }
+    const lines = readReturnLines(req.body);
 
     // Cash-up takes cash refunds and the cash part of original-method
     // refunds out of the till; store credit pays out no cash
@@ -98,64 +193,8 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Choose how the refund is paid: cash, the original payment method or store credit'));
     }
 
-    const lines = items.map(item => {
-      const quantity = parseNumber(item?.quantity_returned);
-      if (!item?.sale_item_id || quantity === null || quantity <= 0) {
-        throw new ApiError(400, 'VALIDATION_ERROR', 'Each returned item needs a sale item and a quantity above zero');
-      }
-      return { saleItemId: item.sale_item_id, quantity, restoreInventory: item.restore_inventory !== false };
-    });
-
     const result = await db.transaction(async trx => {
-      const sale = await trx('sales as s')
-        .join('branches as b', 's.branch_id', 'b.id')
-        .where('s.id', sale_id)
-        .where('b.organization_id', req.organizationId)
-        .select('s.*')
-        .first();
-      if (!sale) {
-        throw new ApiError(404, 'NOT_FOUND', 'Sale not found');
-      }
-
-      // A refund is booked, restocked and paid in the sale's branch: only an
-      // admin may refund another branch's sale (services/branchWrites.js)
-      await assertBranchWritable(trx, req, sale.branch_id, SALE_OF_ANOTHER_BRANCH);
-
-      if (sale.status === 'refunded') {
-        throw new ApiError(400, 'INVALID_STATUS', 'Sale has already been fully refunded');
-      }
-
-      const saleItems = await trx('sale_items').where('sale_id', sale.id);
-      const saleItemMap = {};
-      saleItems.forEach(si => {
-        saleItemMap[si.id] = { ...si, remaining: parseFloat(si.quantity) - parseFloat(si.quantity_refunded || 0) };
-      });
-
-      // Refunds give back what was paid: a cart discount is spread over the
-      // lines in proportion to their value
-      const linesTotal = saleItems.reduce((sum, si) => sum + parseFloat(si.subtotal), 0);
-      const paidRatio = linesTotal > 0 ? parseFloat(sale.total_amount) / linesTotal : 0;
-
-      const returnLines = lines.map(line => {
-        const saleItem = saleItemMap[line.saleItemId];
-        if (!saleItem) {
-          throw new ApiError(400, 'VALIDATION_ERROR', 'A returned item is not part of this sale');
-        }
-        if (line.quantity > saleItem.remaining + 1e-9) {
-          throw new ApiError(400, 'VALIDATION_ERROR', `Cannot return more than was sold (${saleItem.remaining} left to return for batch ${saleItem.batch_number})`);
-        }
-        saleItem.remaining -= line.quantity;
-        const paidPerUnit = (parseFloat(saleItem.subtotal) / parseFloat(saleItem.quantity)) * paidRatio;
-        return { ...line, saleItem, refundAmount: roundMoney(line.quantity * paidPerUnit) };
-      });
-
-      const previousRefunds = parseFloat(sale.refund_total || 0);
-      const fullyReturned = Object.values(saleItemMap).every(si => si.remaining <= 1e-9);
-      let totalRefund = roundMoney(returnLines.reduce((sum, line) => sum + line.refundAmount, 0));
-      if (fullyReturned) {
-        // Whatever rounding left over goes with the last return
-        totalRefund = roundMoney(parseFloat(sale.total_amount) - previousRefunds);
-      }
+      const { sale, returnLines, totalRefund, previousRefunds, fullyReturned } = await priceReturn(trx, req, sale_id, lines);
 
       // The till the refund is paid from: the user's own open cash session,
       // or the branch's latest open one (a pharmacist refunding at a

@@ -9,7 +9,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
-import { getSaleForRefund, processRefund, refundCashPaidOut, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
+import { getSaleForRefund, processRefund, previewRefund, refundCashPaidOut, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
 import { getRefundTill } from '@/services/cashReconciliation';
 import toast from 'react-hot-toast';
 
@@ -33,6 +33,20 @@ const STATUS_FILTERS = [
 ];
 
 const NO_TILL_INFO = { status: 'idle', data: null };
+// The refund's amounts from the server (POST /returns/preview)
+const NO_REFUND_PREVIEW = { status: 'idle', total: 0, lines: {}, error: null };
+const REFUND_PREVIEW_DELAY_MS = 250;
+
+// "id=2&id=1": the lines being returned, so the preview is asked again only
+// when a quantity changes (not when "Restore to inventory" is ticked)
+const refundQuantitiesKey = (items) => items
+    .filter((item) => item.quantityToReturn > 0)
+    .map((item) => `${item.saleItemId}=${item.quantityToReturn}`)
+    .join('&');
+const parseRefundQuantities = (key) => key.split('&').filter(Boolean).map((pair) => {
+    const [saleItemId, quantity] = pair.split('=');
+    return { saleItemId, quantityToReturn: Number(quantity) };
+});
 
 // The refund dialog's line about the till: which till the cash comes out of,
 // or a warning that none is open (the cash would be in no cash-up, or the
@@ -110,6 +124,40 @@ export const Sales = () => {
     // dialog can warn when none is open and the cash would be in no cash-up
     const [refundTill, setRefundTill] = useState(NO_TILL_INFO);
     const refundTillRequest = useRef(null);
+    // What the refund pays back, worked out by the server with discounts
+    const [refundPreview, setRefundPreview] = useState(NO_REFUND_PREVIEW);
+    const [refundPreviewAttempt, setRefundPreviewAttempt] = useState(0);
+    const refundPreviewRequest = useRef(0);
+    const refundKey = refundQuantitiesKey(refundItems);
+    const refundSaleId = showRefundModal ? refundSale?.id : null;
+
+    // Ask the server what the refund pays back (line and cart discounts,
+    // earlier refunds) once the quantities stop changing. The dialog shows
+    // its amounts and refunds only when they are up to date.
+    useEffect(() => {
+        if (!refundSaleId) return undefined;
+        const request = ++refundPreviewRequest.current;
+        const items = parseRefundQuantities(refundKey);
+        if (items.length === 0) {
+            setRefundPreview({ status: 'ready', total: 0, lines: {}, error: null });
+            return undefined;
+        }
+        // Keep the last total while loading, for the till notice
+        setRefundPreview((previous) => ({ ...previous, status: 'loading', error: null }));
+        const timer = setTimeout(async () => {
+            try {
+                const preview = await previewRefund({ saleId: refundSaleId, items });
+                if (refundPreviewRequest.current !== request) return;
+                setRefundPreview({ status: 'ready', total: preview.totalRefundAmount, lines: preview.lineAmounts, error: null });
+            } catch (error) {
+                if (refundPreviewRequest.current !== request) return;
+                console.error('Error working out the refund:', error);
+                setRefundPreview({ status: 'failed', total: 0, lines: {}, error: error.message || 'The refund amount could not be worked out' });
+            }
+        }, REFUND_PREVIEW_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [refundSaleId, refundKey, refundPreviewAttempt]);
+    const refundReady = refundPreview.status === 'ready';
 
     // The search box asks the server once typing pauses
     useEffect(() => {
@@ -272,6 +320,7 @@ export const Sales = () => {
             setRefundReason('');
             setRefundNotes('');
             setRefundMethod('cash');
+            setRefundPreview(NO_REFUND_PREVIEW);
             setShowRefundModal(true);
             loadRefundTill(saleId);
         } catch (error) {
@@ -316,14 +365,6 @@ export const Sales = () => {
         );
     };
 
-    // Calculate total refund amount
-    const calculateRefundTotal = () => {
-        return refundItems.reduce(
-            (sum, item) => sum + item.unitPrice * item.quantityToReturn,
-            0
-        );
-    };
-
     // Process the refund
     const handleProcessRefund = async () => {
         if (!refundReason) {
@@ -336,6 +377,8 @@ export const Sales = () => {
             toast.error('Please select at least one item to refund');
             return;
         }
+        // Only refund the amount the dialog shows
+        if (!refundReady) return;
 
         setIsProcessingRefund(true);
         try {
@@ -727,8 +770,12 @@ export const Sales = () => {
                                                 </p>
                                             </div>
                                             <div className="text-right">
-                                                <p className="font-medium text-slate-900 dark:text-white">
-                                                    {formatCurrency(item.unitPrice * item.quantityToReturn)}
+                                                <p className="font-medium text-slate-900 dark:text-white" data-testid="refund-line-amount">
+                                                    {item.quantityToReturn === 0
+                                                        ? formatCurrency(0)
+                                                        : refundReady
+                                                            ? formatCurrency(refundPreview.lines[item.saleItemId] || 0)
+                                                            : '…'}
                                                 </p>
                                             </div>
                                         </div>
@@ -814,7 +861,7 @@ export const Sales = () => {
                         <RefundTillNotice
                             info={refundTill}
                             method={refundMethod}
-                            refundTotal={calculateRefundTotal()}
+                            refundTotal={refundPreview.total}
                         />
 
                         {/* Notes */}
@@ -838,10 +885,21 @@ export const Sales = () => {
                                     <AlertTriangle className="w-5 h-5 text-orange-600" />
                                     <span className="font-medium text-orange-900">Total Refund Amount</span>
                                 </div>
-                                <span className="text-2xl font-bold text-orange-900">
-                                    {formatCurrency(calculateRefundTotal())}
+                                <span className="text-2xl font-bold text-orange-900" data-testid="refund-total">
+                                    {refundReady ? formatCurrency(refundPreview.total) : refundPreview.status === 'failed' ? '—' : 'Working out…'}
                                 </span>
                             </div>
+                            <p className="mt-1 text-xs text-orange-800">
+                                What the customer paid for these items, after discounts and earlier refunds.
+                            </p>
+                            {refundPreview.status === 'failed' && (
+                                <div role="alert" className="mt-2 flex items-center justify-between gap-3 text-sm text-red-700">
+                                    <span>{refundPreview.error}</span>
+                                    <Button size="sm" variant="ghost" onClick={() => setRefundPreviewAttempt((attempt) => attempt + 1)}>
+                                        Try again
+                                    </Button>
+                                </div>
+                            )}
                         </div>
 
                         {/* Actions */}
@@ -857,7 +915,7 @@ export const Sales = () => {
                                 variant="danger"
                                 icon={RotateCcw}
                                 onClick={handleProcessRefund}
-                                disabled={isProcessingRefund || calculateRefundTotal() === 0}
+                                disabled={isProcessingRefund || !refundReady || refundPreview.total === 0}
                             >
                                 {isProcessingRefund ? 'Processing...' : 'Process Refund'}
                             </Button>
