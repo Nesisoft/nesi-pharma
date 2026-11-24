@@ -130,7 +130,15 @@ supplier returns with credit notes, reorder-to-PO.
   default to "Restart now" over the POS - non-modal banner, install on quit.
 - Move renderer libraries to devDependencies (Vite bundles them; ~149 MB currently copied
   into app.asar), remove unused deps (react-query is installed but unused - adopt it or
-  drop it, dexie, headlessui, heroicons, marked, puppeteer-core...).
+  drop it, dexie, headlessui, heroicons, marked...).
+- Upgrade Electron to a supported major (the app is on 40.10.6; 45 is current). The open
+  Dependabot alerts on Electron (sandboxed iframes and popups, webview, protocol handlers,
+  certificate trust) are fixed only in 41.10.6-42.11.16 or later. Little of it applies to an
+  app that loads only its own pages, but 40 no longer gets fixes. Test windows, the preload,
+  the closing flow, updates and a fresh install of the installer.
+- electron-builder: its moderate alerts (minimatch, used while building) have no fix in 26.x;
+  never take npm audit's suggested downgrade to 24.x (the NSIS installer crash, see
+  CLAUDE.md). Update when a fixed 26.x or 27 is out.
 - Remove or restrict `file:write` and `shell:openPath` IPC, add a CSP, disable DevTools
   and reload accelerators in production builds, tray icon actually packaged, AppUserModelID.
 - Clamp the window to the display work area (1366x768 laptops), F-key map in menus that
