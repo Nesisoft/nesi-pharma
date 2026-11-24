@@ -4,6 +4,7 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
+import { assertWithinLimit } from '../services/planLimits.js';
 
 const router = express.Router();
 
@@ -75,11 +76,15 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
       created_at: now()
     };
 
-    await db('branches').insert(branch);
+    // Within the plan's branch limit, checked in the same transaction
+    await db.transaction(async (trx) => {
+      await assertWithinLimit(trx, req.organizationId, 'branches');
+      await trx('branches').insert(branch);
+    });
 
     res.status(201).json(successResponse(branch));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -106,13 +111,18 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
     if (is_main !== undefined) updates.is_main = is_main ? 1 : 0;
 
-    await db('branches').where('id', id).update(updates);
+    // Switching a branch back on counts against the plan's branch limit
+    const reactivates = is_active !== undefined && Boolean(is_active) && Number(existing.is_active) !== 1;
+    await db.transaction(async (trx) => {
+      if (reactivates) await assertWithinLimit(trx, req.organizationId, 'branches');
+      await trx('branches').where('id', id).update(updates);
+    });
 
     const branch = await db('branches').where('id', id).first();
 
     res.json(successResponse(branch));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

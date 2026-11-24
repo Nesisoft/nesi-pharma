@@ -18,7 +18,7 @@
  * (effectiveFeatures), so editing feature_config in the database switches
  * nothing on.
  */
-import { APP_FEATURE_KEYS, toAppFeatures } from '../constants/features.js';
+import { APP_FEATURE_KEYS, planLimits, toAppFeatures } from '../constants/features.js';
 import { readFreePlan } from './freePlan.js';
 import { checkLicenceToken } from './licenceToken.js';
 import { getDeviceId } from './deviceId.js';
@@ -63,14 +63,17 @@ export function licenceTrust(licence, { deviceId = getDeviceId(), now = Date.now
 }
 
 /**
- * { features, source: 'free' | 'enforced' | 'licence' | 'unconfirmed',
- * planCode, trust } (trust: { state, until }, null without a licence)
+ * { features, limits, source: 'free' | 'enforced' | 'licence' | 'unconfirmed',
+ * planCode, trust } (trust: { state, until }, null without a licence).
+ * limits: { users, branches, products } (-1 = unlimited), the signed plan's,
+ * or the free plan's whenever the free plan applies; null when the signed
+ * plan has no whole set of limits.
  */
 export async function entitlement(conn, organizationId, options = {}) {
   const licence = await activeLicence(conn, organizationId);
   if (!licence) {
     const free = await readFreePlan(conn, organizationId);
-    return { features: { ...free.features }, source: 'free', planCode: String(free.code).toLowerCase(), trust: null };
+    return { features: { ...free.features }, limits: { ...free.limits }, source: 'free', planCode: String(free.code).toLowerCase(), trust: null };
   }
   const { claims, ...trust } = licenceTrust(licence, options);
   if (licence.enforced_at) {
@@ -78,6 +81,7 @@ export async function entitlement(conn, organizationId, options = {}) {
     const before = parse(licence.features_before_enforcement) || {};
     return {
       features: { ...free.features, backupRestore: free.features.backupRestore === true || before.backupRestore === true },
+      limits: { ...free.limits },
       source: 'enforced',
       planCode: String(free.code).toLowerCase(),
       trust,
@@ -88,13 +92,14 @@ export async function entitlement(conn, organizationId, options = {}) {
     const stored = parse(licence.features) || {};
     return {
       features: { ...free.features, backupRestore: free.features.backupRestore === true || stored.backupRestore === true },
+      limits: { ...free.limits },
       source: 'unconfirmed',
       planCode: String(free.code).toLowerCase(),
       trust,
     };
   }
   const planCode = String(claims.plan || claims.tier || licence.plan_code || licence.tier || '').toLowerCase() || null;
-  return { features: toAppFeatures(claims.features), source: 'licence', planCode, trust };
+  return { features: toAppFeatures(claims.features), limits: planLimits(claims.features), source: 'licence', planCode, trust };
 }
 
 /**

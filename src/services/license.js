@@ -626,45 +626,19 @@ export const deactivateLicense = async () => {
 };
 
 /**
- * Check if organization has reached a limit via API
+ * How many active users, branches and products this pharmacy has, and how
+ * many its plan allows: { users: { used, limit }, branches, products,
+ * planCode } (limit -1 = unlimited, null = not known), or null if the
+ * backend can't say. The backend refuses additions past a limit
+ * (PLAN_LIMIT_REACHED) whatever the screen shows.
  */
-export const checkLimit = async (limitType) => {
-	const license = await getCurrentLicense();
-	const limit = license.limits[limitType];
-
-	if (limit === -1) {
-		return { withinLimit: true, current: 0, limit: "Unlimited" };
+export const getPlanUsage = async () => {
+	try {
+		return (await api.get("/licenses/limits"))?.data || null;
+	} catch (error) {
+		log.warn("Could not read the plan's limits:", error.message);
+		return null;
 	}
-
-	// Get current counts from API
-	const response = await api.get("/licenses/limits");
-	if (!response.success) {
-		return { withinLimit: true, current: 0, limit };
-	}
-
-	const counts = response.data;
-	let current = 0;
-
-	switch (limitType) {
-		case "users":
-			current = counts.users || 0;
-			break;
-		case "branches":
-			current = counts.branches || 0;
-			break;
-		case "products":
-			current = counts.products || 0;
-			break;
-		default:
-			return { withinLimit: true, current: 0, limit };
-	}
-
-	return {
-		withinLimit: current < limit,
-		current,
-		limit,
-		remaining: Math.max(0, limit - current),
-	};
 };
 
 /**
@@ -1065,7 +1039,7 @@ export default {
 	finishPendingActivation,
 	deactivateLicense,
 	clearStoredLicenseKey,
-	checkLimit,
+	getPlanUsage,
 	getLicenseHistory,
 	checkServerConnection,
 	runLicenceCheck,

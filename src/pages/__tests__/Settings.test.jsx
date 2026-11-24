@@ -38,12 +38,13 @@ vi.mock('@/services/notifications', () => ({
   requestNotificationPermission: vi.fn(),
 }));
 vi.mock('@/components/backup/BackupSettings', () => ({ default: () => null }));
-const license = vi.hoisted(() => ({ current: null }));
+const license = vi.hoisted(() => ({ current: null, usage: null }));
 vi.mock('@/services/license', async () => {
   const actual = await vi.importActual('@/services/license');
   return {
     getCurrentLicense: vi.fn(async () => license.current),
     getLicenseHistory: vi.fn(async () => []),
+    getPlanUsage: vi.fn(async () => license.usage),
     applyFreePlanIfUnlicensed: vi.fn(async () => false),
     activateLicense: vi.fn(),
     deactivateLicense: vi.fn(),
@@ -289,6 +290,22 @@ describe('Settings', () => {
     expect(screen.getByRole('checkbox', { name: 'Prescription Management' })).toBeDisabled();
     expect(customers).toBeEnabled();
     expect(screen.queryByText('Not in your plan')).not.toBeInTheDocument();
+  });
+
+  it('shows how many users, branches and products are in use under the plan\'s limits', async () => {
+    useBackend({});
+    license.current = { active: true, tier: 'basic', planCode: 'gold_tier', tierName: 'Gold', features: {}, limits: { users: 10, branches: 3, products: -1 } };
+    license.usage = { planCode: 'gold_tier', users: { used: 4, limit: 4 }, branches: { used: 1, limit: 3 }, products: { used: 1250, limit: -1 } };
+
+    renderTab('license');
+
+    await waitFor(() => expect(screen.getByTestId('plan-usage-users')).toHaveTextContent('4 in use: limit reached'));
+    expect(screen.getByTestId('plan-usage-branches')).toHaveTextContent('1 in use');
+    expect(screen.getByTestId('plan-usage-branches')).not.toHaveTextContent('limit reached');
+    expect(screen.getByTestId('plan-usage-products')).toHaveTextContent('1,250 in use');
+    // The limits shown are the backend's (the signed plan's): 4 users, not the 10 stored
+    expect(screen.getByTestId('plan-usage-users').parentElement).toHaveTextContent(/^4Users/);
+    license.usage = null;
   });
 
   it('marks the current plan by the licence\'s real plan on the License tab', async () => {

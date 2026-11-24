@@ -17,6 +17,7 @@ import { clearPermissionCache, loadPermissions, hasPermission } from '../middlew
 import { isOrganizationBranch } from '../services/branchWrites.js';
 import { temporaryPassword } from '../services/temporaryPassword.js';
 import { CLEAR_LOCKOUT } from '../services/signInLockout.js';
+import { assertWithinLimit } from '../services/planLimits.js';
 import { COUNTED_SALE_STATUSES } from '../services/salesMetrics.js';
 import { fromDbSum, toApi } from '../utils/moneyDb.js';
 import { divRound } from '../constants/money.js';
@@ -209,7 +210,11 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
       updated_at: now()
     };
 
-    await db('users').insert(user);
+    // Within the plan's user limit, checked in the same transaction
+    await db.transaction(async (trx) => {
+      await assertWithinLimit(trx, req.organizationId, 'users');
+      await trx('users').insert(user);
+    });
 
     // Handle custom permissions (diff storage)
     let permissionDiff = [];
@@ -255,7 +260,7 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
       permissions: permissions && permissions.length > 0 ? permissions : ROLE_DEFAULT_PERMISSIONS[role],
     }));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -312,7 +317,12 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
       Object.assign(updates, CLEAR_LOCKOUT);
     }
 
-    await db('users').where('id', id).update(updates);
+    // Switching a user back on counts against the plan's user limit
+    const reactivates = is_active !== undefined && Boolean(is_active) && Number(existing.is_active) !== 1;
+    await db.transaction(async (trx) => {
+      if (reactivates) await assertWithinLimit(trx, req.organizationId, 'users');
+      await trx('users').where('id', id).update(updates);
+    });
     if (changesAccess) {
       clearPermissionCache(id);
     }
@@ -344,7 +354,7 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
 
     res.json(successResponse(user));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -408,7 +418,11 @@ async function setUserActive(req, res, next, active) {
     }
 
     if (Number(existing.is_active) !== (active ? 1 : 0)) {
-      await db('users').where('id', existing.id).update({ is_active: active ? 1 : 0, updated_at: now() });
+      await db.transaction(async (trx) => {
+        // Within the plan's user limit, checked in the same transaction
+        if (active) await assertWithinLimit(trx, req.organizationId, 'users');
+        await trx('users').where('id', existing.id).update({ is_active: active ? 1 : 0, updated_at: now() });
+      });
       clearPermissionCache(existing.id);
       if (!active) {
         await db('sessions').where('user_id', existing.id).delete();

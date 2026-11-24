@@ -25,6 +25,7 @@ import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
 import api from '@/api/client';
 import { resetUserPassword as adminResetPassword } from '@/services/auth';
+import { getPlanUsage } from '@/services/license';
 import {
   createUser,
   updateUser,
@@ -157,8 +158,13 @@ export const Users = () => {
   // The temporary password of the last reset, shown once in the reset dialog
   const [temporaryPassword, setTemporaryPassword] = useState('');
 
+  // The plan's user limit: { used, limit } (limit -1 = unlimited, null = not known)
+  const [userLimit, setUserLimit] = useState(null);
+  const atUserLimit = typeof userLimit?.limit === 'number' && userLimit.limit >= 0 && userLimit.used >= userLimit.limit;
+
   // The cards count every user on the server
   const loadSummary = async () => {
+    getPlanUsage().then((usage) => setUserLimit(usage?.users || null));
     try {
       const response = await api.get('/users/summary');
       setSummary(response.data || null);
@@ -434,6 +440,15 @@ export const Users = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">User Management</h1>
           <p className="text-slate-600 dark:text-slate-300 dark:text-slate-400 mt-1">Manage system users and their roles</p>
+          {typeof userLimit?.limit === 'number' && userLimit.limit >= 0 && (
+            <p
+              className={`text-sm mt-1 ${atUserLimit ? 'text-red-600 dark:text-red-400' : 'text-slate-500 dark:text-slate-400'}`}
+              data-testid="user-limit"
+            >
+              Your plan allows {userLimit.limit} {userLimit.limit === 1 ? 'active user' : 'active users'}: {userLimit.used} in use.
+              {atUserLimit && ' To add someone, deactivate a user or move to a bigger plan in Settings > License.'}
+            </p>
+          )}
         </div>
         <Button
           variant="primary"
@@ -442,7 +457,8 @@ export const Users = () => {
             addUserValidation.resetForm();
             setShowAddModal(true);
           }}
-          disabled={!isAdmin}
+          disabled={!isAdmin || atUserLimit}
+          title={atUserLimit ? "Your plan's user limit is reached" : undefined}
         >
           Add User
         </Button>

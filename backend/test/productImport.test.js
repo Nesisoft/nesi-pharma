@@ -12,6 +12,9 @@ describe('Product import (POST /products/bulk)', () => {
 
   before(async () => {
     t = await startTestServer();
+    // Thousands of products: a paid plan without limits (planLimits.test.js
+    // checks an import against a limit)
+    await t.useFullPlan();
     ({ clearPermissionCache } = await import('../src/middleware/permissions.js'));
   });
 

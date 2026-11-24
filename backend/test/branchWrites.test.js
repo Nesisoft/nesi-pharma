@@ -23,6 +23,8 @@ let supplier;
 
 before(async () => {
   t = await startTestServer();
+  // Several users and branches: a paid plan without limits
+  await t.useFullPlan();
   helpers = await import('../src/utils/helpers.js');
   const { generateId, now } = helpers;
 

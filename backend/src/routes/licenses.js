@@ -29,6 +29,7 @@ import {
   writeSetting,
 } from '../services/licenceCheck.js';
 import { entitlement, effectiveFeatures } from '../services/entitlement.js';
+import { planUsage } from '../services/planLimits.js';
 import { getDeviceId } from '../services/deviceId.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -438,37 +439,15 @@ router.post('/notice/dismiss', requireAdmin, async (req, res, next) => {
 });
 
 // GET /api/v1/licenses/limits
-// Returns current usage counts for license limit checking
+// The plan's limits and what the pharmacy uses (services/planLimits.js), for
+// every signed-in role: { users: { used, limit }, branches, products,
+// planCode } (limit -1 = unlimited, null = not known). Adding past a limit
+// is refused with PLAN_LIMIT_REACHED.
 router.get('/limits', async (req, res, next) => {
   try {
-    // Count users for this organization
-    const usersCount = await db('users')
-      .where('organization_id', req.organizationId)
-      .where('is_deleted', false)
-      .count('id as count')
-      .first();
-
-    // Count branches for this organization
-    const branchesCount = await db('branches')
-      .where('organization_id', req.organizationId)
-      .where('is_deleted', false)
-      .count('id as count')
-      .first();
-
-    // Count products for this organization
-    const productsCount = await db('products')
-      .where('organization_id', req.organizationId)
-      .where('is_deleted', false)
-      .count('id as count')
-      .first();
-
-    res.json(successResponse({
-      users: parseInt(usersCount?.count || 0),
-      branches: parseInt(branchesCount?.count || 0),
-      products: parseInt(productsCount?.count || 0)
-    }));
+    res.json(successResponse(await planUsage(db, req.organizationId)));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
