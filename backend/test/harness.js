@@ -45,7 +45,25 @@ export async function startTestServer({
   const { clearPermissionCache } = await import('../src/middleware/permissions.js');
   const { maintenanceGate } = await import('../src/middleware/maintenance.js');
   const { generateId, now } = await import('../src/utils/helpers.js');
+  const { toDb, fromDb, toApi, MONEY_COLUMNS } = await import('../src/utils/moneyDb.js');
+  const { toPesewas } = await import('../src/constants/money.js');
   const { default: bcrypt } = await import('bcryptjs');
+
+  // Money in tests is written in cedis: stored(12.5) is what the database
+  // holds for 12.50 (whole pesewas), cedis(row.total_amount) reads it back
+  const stored = (amount) => (amount === null || amount === undefined ? amount : toDb(toPesewas(amount)));
+  const cedis = (value) => toApi(fromDb(value));
+  // A row written in cedis, with its money columns as stored; and back
+  const convertRow = (table, row, convert) => {
+    if (!row) return row;
+    const result = { ...row };
+    for (const column of MONEY_COLUMNS[table] || []) {
+      if (column in result) result[column] = convert(result[column]);
+    }
+    return result;
+  };
+  const storedMoney = (table, row) => convertRow(table, row, stored);
+  const cedisRow = (table, row) => convertRow(table, row, cedis);
 
   if (migrate) {
     await db.migrate.latest();
@@ -197,8 +215,9 @@ export async function startTestServer({
       batch_number: fields.batch_number || `B-${Math.random().toString(36).slice(2, 8)}`,
       expiry_date: fields.expiry_date === undefined ? '2099-12-31' : fields.expiry_date,
       quantity_in_stock: fields.quantity ?? 10,
-      cost_price: fields.cost_price ?? 5,
-      selling_price: fields.selling_price ?? 10,
+      // In cedis, stored as money
+      cost_price: stored(fields.cost_price ?? 5),
+      selling_price: stored(fields.selling_price ?? 10),
       is_active: 1,
       created_at: now(),
       updated_at: now(),
@@ -249,6 +268,10 @@ export async function startTestServer({
 
   return {
     db,
+    stored,
+    cedis,
+    storedMoney,
+    cedisRow,
     baseUrl,
     organization,
     branch,

@@ -3,6 +3,12 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
+
+// A supplier account as the API sends it (cedis)
+const accountToApi = (row) => rowToApi(row, MONEY_COLUMNS.supplier_accounts);
+// An empty account, as stored
+const emptyAccount = () => ({ total_invoiced: toDb(0), total_paid: toDb(0), balance_due: toDb(0) });
 import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 
 const router = express.Router();
@@ -114,11 +120,11 @@ router.get('/accounts', async (req, res, next) => {
       .first();
 
     res.json({
-      ...paginatedResponse(accounts, Number(total.count) || 0, list.page, list.limit),
+      ...paginatedResponse(accounts.map(accountToApi), Number(total.count) || 0, list.page, list.limit),
       summary: {
-        total_invoiced: parseFloat(totals.total_invoiced) || 0,
-        total_paid: parseFloat(totals.total_paid) || 0,
-        total_balance_due: parseFloat(totals.total_balance_due) || 0,
+        total_invoiced: toApi(fromDbSum(totals.total_invoiced)),
+        total_paid: toApi(fromDbSum(totals.total_paid)),
+        total_balance_due: toApi(fromDbSum(totals.total_balance_due)),
         suppliers_with_balance: parseInt(totals.suppliers_with_balance) || 0,
       },
     });
@@ -144,7 +150,7 @@ router.get('/:id', async (req, res, next) => {
       .where('supplier_id', supplier.id)
       .first();
 
-    res.json(successResponse({ ...supplier, account }));
+    res.json(successResponse({ ...supplier, account: accountToApi(account) }));
   } catch (error) {
     next(error);
   }
@@ -181,9 +187,7 @@ router.post('/', requireRole('admin', 'pharmacist'), async (req, res, next) => {
       id: generateId(),
       organization_id: req.organizationId,
       supplier_id: supplier.id,
-      total_invoiced: 0,
-      total_paid: 0,
-      balance_due: 0,
+      ...emptyAccount(),
       created_at: now(),
       updated_at: now()
     });
@@ -310,11 +314,11 @@ router.get('/:id/stats', async (req, res, next) => {
       .where('organization_id', req.organizationId)
       .select(
         db.raw('COUNT(*) as total_orders'),
-        db.raw('SUM(CASE WHEN status = "received" OR status = "closed" THEN total_estimated_cost ELSE 0 END) as total_spent'),
-        db.raw('SUM(CASE WHEN status = "draft" THEN 1 ELSE 0 END) as draft_orders'),
-        db.raw('SUM(CASE WHEN status = "approved" OR status = "sent" THEN 1 ELSE 0 END) as pending_orders'),
-        db.raw('SUM(CASE WHEN status = "received" OR status = "closed" THEN 1 ELSE 0 END) as completed_orders'),
-        db.raw('SUM(CASE WHEN status = "cancelled" THEN 1 ELSE 0 END) as cancelled_orders')
+        db.raw("SUM(CASE WHEN status = 'received' OR status = 'closed' THEN total_estimated_cost ELSE 0 END) as total_spent"),
+        db.raw("SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as draft_orders"),
+        db.raw("SUM(CASE WHEN status = 'approved' OR status = 'sent' THEN 1 ELSE 0 END) as pending_orders"),
+        db.raw("SUM(CASE WHEN status = 'received' OR status = 'closed' THEN 1 ELSE 0 END) as completed_orders"),
+        db.raw("SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_orders")
       )
       .first();
 
@@ -324,8 +328,8 @@ router.get('/:id/stats', async (req, res, next) => {
       .where('organization_id', req.organizationId)
       .select(
         db.raw('COUNT(*) as total_receipts'),
-        db.raw('SUM(CASE WHEN status = "posted" THEN total_received_cost ELSE 0 END) as total_received_value'),
-        db.raw('SUM(CASE WHEN status = "posted" THEN 1 ELSE 0 END) as posted_receipts')
+        db.raw("SUM(CASE WHEN status = 'posted' THEN total_received_cost ELSE 0 END) as total_received_value"),
+        db.raw("SUM(CASE WHEN status = 'posted' THEN 1 ELSE 0 END) as posted_receipts")
       )
       .first();
 
@@ -335,9 +339,9 @@ router.get('/:id/stats', async (req, res, next) => {
       .where('organization_id', req.organizationId)
       .select(
         db.raw('COUNT(*) as total_invoices'),
-        db.raw('SUM(CASE WHEN status IN ("posted", "partial", "paid") THEN total_amount ELSE 0 END) as total_invoiced'),
-        db.raw('SUM(CASE WHEN status = "paid" THEN 1 ELSE 0 END) as paid_invoices'),
-        db.raw('SUM(CASE WHEN status IN ("posted", "partial") THEN balance_due ELSE 0 END) as outstanding_balance')
+        db.raw("SUM(CASE WHEN status IN ('posted', 'partial', 'paid') THEN total_amount ELSE 0 END) as total_invoiced"),
+        db.raw("SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) as paid_invoices"),
+        db.raw("SUM(CASE WHEN status IN ('posted', 'partial') THEN balance_due ELSE 0 END) as outstanding_balance")
       )
       .first();
 
@@ -353,20 +357,20 @@ router.get('/:id/stats', async (req, res, next) => {
 
     res.json(successResponse({
       total_orders: parseInt(poStats.total_orders) || 0,
-      total_spent: parseFloat(poStats.total_spent) || 0,
+      total_spent: toApi(fromDbSum(poStats.total_spent)),
       draft_orders: parseInt(poStats.draft_orders) || 0,
       pending_orders: parseInt(poStats.pending_orders) || 0,
       completed_orders: parseInt(poStats.completed_orders) || 0,
       cancelled_orders: parseInt(poStats.cancelled_orders) || 0,
       avg_order_value: avgOrderValue,
       total_receipts: parseInt(grnStats.total_receipts) || 0,
-      total_received_value: parseFloat(grnStats.total_received_value) || 0,
+      total_received_value: toApi(fromDbSum(grnStats.total_received_value)),
       posted_receipts: parseInt(grnStats.posted_receipts) || 0,
       total_invoices: parseInt(invoiceStats.total_invoices) || 0,
-      total_invoiced: parseFloat(invoiceStats.total_invoiced) || 0,
+      total_invoiced: toApi(fromDbSum(invoiceStats.total_invoiced)),
       paid_invoices: parseInt(invoiceStats.paid_invoices) || 0,
-      outstanding_balance: parseFloat(invoiceStats.outstanding_balance) || 0,
-      account_balance: account ? parseFloat(account.balance_due) || 0 : 0,
+      outstanding_balance: toApi(fromDbSum(invoiceStats.outstanding_balance)),
+      account_balance: account ? toApi(fromDbSum(account.balance_due)) : 0,
     }));
   } catch (error) {
     next(error);
@@ -500,7 +504,7 @@ router.get('/:id/purchase-orders', async (req, res, next) => {
       .limit(limit)
       .offset(offset);
 
-    res.json(paginatedResponse(orders, Number(total.count) || 0, page, limit));
+    res.json(paginatedResponse(rowsToApi(orders, MONEY_COLUMNS.purchase_orders), Number(total.count) || 0, page, limit));
   } catch (error) {
     next(error);
   }
@@ -538,7 +542,7 @@ router.get('/:id/goods-receipts', async (req, res, next) => {
       .limit(limit)
       .offset(offset);
 
-    res.json(paginatedResponse(receipts, Number(total.count) || 0, page, limit));
+    res.json(paginatedResponse(rowsToApi(receipts, MONEY_COLUMNS.goods_receipts), Number(total.count) || 0, page, limit));
   } catch (error) {
     next(error);
   }
@@ -587,7 +591,7 @@ router.get('/:id/purchases', async (req, res, next) => {
       .limit(limit)
       .offset(offset);
 
-    res.json(paginatedResponse(purchases, Number(total.count) || 0, page, limit));
+    res.json(paginatedResponse(rowsToApi(purchases, MONEY_COLUMNS.goods_receipt_items), Number(total.count) || 0, page, limit));
   } catch (error) {
     next(error);
   }
@@ -617,17 +621,15 @@ router.get('/:id/account', async (req, res, next) => {
         id: generateId(),
         organization_id: req.organizationId,
         supplier_id: id,
-        total_invoiced: 0,
-        total_paid: 0,
-        balance_due: 0,
+        ...emptyAccount(),
         created_at: now(),
         updated_at: now()
       };
       await db('supplier_accounts').insert(newAccount);
-      return res.json(successResponse(newAccount));
+      return res.json(successResponse(accountToApi(newAccount)));
     }
 
-    res.json(successResponse(account));
+    res.json(successResponse(accountToApi(account)));
   } catch (error) {
     next(error);
   }

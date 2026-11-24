@@ -4,23 +4,18 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { successResponse, errorResponse, generateId, now } from '../utils/helpers.js';
 import syncManager from '../utils/syncManager.js';
-import { createLogger } from '../utils/logger.js';
-
-const log = createLogger('sync');
 
 const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
 // Sync is raw table access (used only by the one-off IndexedDB migration);
-// letting other roles use it would bypass every permission check
+// letting other roles use it would bypass every permission check. Rows are
+// sent as stored: money in whole pesewas from migration 029. Writing rows
+// (/import, /push) was removed in 1.3.0: nothing used it, and it bypassed
+// the routes' checks and money conversion.
 router.use(requireRole('admin'));
 
-// Tables that must only change through their own routes (validation, audit log)
-const PROTECTED_TABLES = new Set([
-  'users', 'sessions', 'user_permissions', 'licenses', 'system_settings',
-  'audit_logs', 'organizations', 'branches', 'knex_migrations', 'knex_migrations_lock'
-]);
 
 // GET /api/v1/sync/changes - Get changes since timestamp (for polling)
 router.get('/changes', async (req, res, next) => {
@@ -163,68 +158,6 @@ router.post('/ack', async (req, res, next) => {
   }
 });
 
-// POST /api/v1/sync/import/:table - Import data from frontend migration
-router.post('/import/:table', requireRole('admin'), async (req, res, next) => {
-  try {
-    const { table } = req.params;
-    const { records } = req.body;
-
-    if (!records || !Array.isArray(records) || records.length === 0) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Records array is required'));
-    }
-
-    const allowedTables = [
-      'organizations', 'branches', 'users', 'product_categories', 'products',
-      'product_barcodes', 'suppliers', 'customers', 'inventory', 'stock_movements',
-      'purchase_orders', 'purchase_order_items', 'goods_receipts', 'goods_receipt_items',
-      'supplier_invoices', 'supplier_invoice_items', 'supplier_accounts', 'supplier_payments',
-      'prescriptions', 'prescription_items', 'sales', 'sale_items', 'sale_payments',
-      'returns', 'return_items', 'cash_sessions', 'held_carts', 'notifications',
-      'audit_logs', 'system_settings', 'licenses'
-    ];
-
-    if (!allowedTables.includes(table)) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Invalid table name'));
-    }
-
-    // Insert records in batches
-    const batchSize = 100;
-    let imported = 0;
-    let skipped = 0;
-    const errors = [];
-
-    for (let i = 0; i < records.length; i += batchSize) {
-      const batch = records.slice(i, i + batchSize);
-      try {
-        await db(table).insert(batch).onConflict('id').merge();
-        imported += batch.length;
-      } catch (e) {
-        log.error({ table, err: e }, 'Error importing to table');
-        // Try individual inserts for failed batch
-        for (const record of batch) {
-          try {
-            await db(table).insert(record).onConflict('id').merge();
-            imported++;
-          } catch (individualError) {
-            skipped++;
-            errors.push({ id: record.id, error: individualError.message });
-          }
-        }
-      }
-    }
-
-    res.json(successResponse({
-      table,
-      imported,
-      skipped,
-      total: records.length,
-      errors: errors.length > 0 ? errors.slice(0, 10) : undefined // Return first 10 errors
-    }));
-  } catch (error) {
-    next(error);
-  }
-});
-
 // GET /api/v1/sync/migration-status - Check migration status
 router.get('/migration-status', async (req, res, next) => {
   try {
@@ -287,42 +220,6 @@ router.post('/verify-migration', requireRole('admin'), async (req, res, next) =>
       verified: allMatch,
       results
     }));
-  } catch (error) {
-    next(error);
-  }
-});
-
-// POST /api/v1/sync/push - Push offline changes (Enterprise tier)
-router.post('/push', async (req, res, next) => {
-  try {
-    const { entity_type, entity_id, operation, data, client_timestamp } = req.body;
-
-    if (typeof entity_type !== 'string' || !/^[a-z_]+$/.test(entity_type) || PROTECTED_TABLES.has(entity_type)) {
-      return res.status(403).json(errorResponse('FORBIDDEN', `Cannot sync ${entity_type}`));
-    }
-
-    // Check for conflicts
-    const existing = await db(entity_type).where('id', entity_id).first();
-
-    if (existing && existing.updated_at && new Date(existing.updated_at) > new Date(client_timestamp)) {
-      return res.json({
-        success: false,
-        conflict: true,
-        server_version: existing,
-        message: 'Server has newer version'
-      });
-    }
-
-    // Apply change
-    if (operation === 'create') {
-      await db(entity_type).insert(data).onConflict('id').ignore();
-    } else if (operation === 'update') {
-      await db(entity_type).where('id', entity_id).update(data);
-    } else if (operation === 'delete') {
-      await db(entity_type).where('id', entity_id).update({ is_active: 0 });
-    }
-
-    res.json(successResponse({ message: 'Change applied successfully' }));
   } catch (error) {
     next(error);
   }

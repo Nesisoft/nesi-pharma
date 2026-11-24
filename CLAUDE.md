@@ -304,17 +304,23 @@ changes to backups/restore (they rely on Windows file locking).
   `opening_stock` stock movement. It is all or nothing, `dryRun: true` is the screen's
   check step, and batches already in stock are skipped so a file can be imported twice.
   Dates are day first (31/03/2027).
-- Money is still stored as floats (REAL), in cedis. The rules live in ONE module shared by
-  the backend and the app, `backend/src/constants/money.js` (no imports): round half away
-  from zero to the pesewa (`roundMoney`, `toPesewas`), work in whole pesewas
-  (`multiply`, `percentOf`, `share`, `allocate` with the largest remainder, `sum`), and
-  read typed or sent amounts with `parseMoney` (refuses 3 decimals, text, negatives).
-  The app imports it through `src/utils/money.js`. Round amounts the server computes with
-  `roundMoney()`, running totals updated in SQL with `roundMoneySql()`, and read other
-  request numbers with `parseNumber()` (`backend/src/utils/helpers.js`). Prices set on
-  batches must be whole pesewas (a price like 1.005 blocked the till); changing a batch's
-  selling price needs `inventory.edit_prices`. The refund dialog shows the server's amounts
-  (`POST /returns/preview`, the same pricing as `POST /returns`).
+- Money is stored as whole pesewas (12.50 cedis = 1250) since migration 029: the columns
+  are still REAL, guard triggers refuse anything else (`MONEY_NOT_PESEWAS`), and
+  `database_info.money_unit = 'pesewas'` marks it (checked at every start and after a
+  restore by `checkMoneyStorage()`). The API's JSON still carries cedis. Server code works
+  in pesewas and touches stored money only through `backend/src/utils/moneyDb.js`:
+  `fromDb`/`fromDbSum` to read, `toDb` to write, `toApi`/`rowToApi`/`moneyToApi` when
+  a response is built (`MONEY_COLUMNS` lists each table's money columns), `moneySql` for
+  running totals updated in SQL. Request amounts: `parseMoney` / `toPesewas`. The rules
+  live in ONE module shared with the app, `backend/src/constants/money.js` (no imports):
+  half away from zero, `multiply`, `percentOf`, `share`, `allocate` (largest remainder),
+  `sum`, `formatMoney`; the app imports it through `src/utils/money.js`. Audit entries
+  and held carts' items JSON stay in cedis. Tests write money in cedis: `t.stored(12.5)`,
+  `t.storedMoney(table, row)` to insert, `t.cedis()` / `t.cedisRow()` to read rows back.
+  Batch prices must be whole pesewas; changing a selling price needs
+  `inventory.edit_prices`. The refund dialog shows the server's amounts
+  (`POST /returns/preview`). A customer's total purchases are worked out from their sales
+  when read (the stored column is no longer updated).
 - Backups (`backend/src/services/backups.js`, routes `/api/v1/backups`, first-run restore
   under `/api/v1/setup/restore`): complete `.db` copies made with better-sqlite3
   `backup()` on the app's own connection, checked (quick_check + row counts) and rotated.

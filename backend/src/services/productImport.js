@@ -19,6 +19,8 @@
  * - Missing categories are created only for users who may manage categories.
  */
 import { generateId, now, roundMoney, createAuditLog } from '../utils/helpers.js';
+import { toPesewas } from '../constants/money.js';
+import { toDb } from '../utils/moneyDb.js';
 
 export const MAX_IMPORT_ROWS = 5000;
 
@@ -607,8 +609,9 @@ export async function applyImport(trx, plan, { organizationId, branchId, userId,
       batch_number: stock.batch_number,
       expiry_date: stock.expiry_date,
       quantity_in_stock: stock.quantity,
-      cost_price: stock.cost_price,
-      selling_price: stock.selling_price,
+      // The file's prices are read in cedis (parseMoney above); stored as money
+      cost_price: toDb(toPesewas(stock.cost_price ?? 0)),
+      selling_price: toDb(toPesewas(stock.selling_price ?? 0)),
       date_received: today,
       is_active: 1,
       created_at: timestamp,

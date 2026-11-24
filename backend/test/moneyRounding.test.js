@@ -39,7 +39,7 @@ describe('Rounding money to the pesewa', () => {
       assert.equal(status, 201, JSON.stringify(body));
       assert.equal(body.data.total_estimated_cost, 40.48);
       const items = await t.db('purchase_order_items').where('po_id', body.data.id).orderBy('expected_quantity');
-      assert.deepEqual(items.map((item) => item.unit_cost).sort(), [1.1, 1.15, 2.68]);
+      assert.deepEqual(items.map((item) => t.cedis(item.unit_cost)).sort(), [1.1, 1.15, 2.68]);
     });
 
     it('refuses a line with no unit cost, a bad quantity or no product, instead of a database error', async () => {
@@ -73,7 +73,7 @@ describe('Rounding money to the pesewa', () => {
       assert.equal(refused.status, 400);
       assert.equal(await t.count('purchase_order_items', { po_id: id }), 1);
       const order = await t.db('purchase_orders').where('id', id).first();
-      assert.equal(order.total_estimated_cost, 3.3);
+      assert.equal(t.cedis(order.total_estimated_cost), 3.3);
     });
   });
 
@@ -119,6 +119,9 @@ describe('Rounding money to the pesewa', () => {
       return created.body.data;
     }
 
+    // The supplier's account, in cedis
+    const accountOf = async () => t.cedisRow('supplier_accounts', await t.db('supplier_accounts').where('supplier_id', supplier.id).first());
+
     function pay(invoice, amount) {
       return t.request('POST', '/supplier-payments', { body: { invoice_id: invoice.id, amount, payment_method: 'cash' } });
     }
@@ -127,14 +130,14 @@ describe('Rounding money to the pesewa', () => {
       // 0.1 + 0.2 - 0.1 - 0.2 is 2.7755575615628914e-17 in floats
       const first = await postedInvoice(0.1);
       const second = await postedInvoice(0.2);
-      let account = await t.db('supplier_accounts').where('supplier_id', supplier.id).first();
+      let account = await accountOf();
       assert.equal(account.total_invoiced, 0.3);
       assert.equal(account.balance_due, 0.3);
 
       assert.equal((await pay(first, 0.1)).status, 201);
       assert.equal((await pay(second, 0.2)).status, 201);
 
-      account = await t.db('supplier_accounts').where('supplier_id', supplier.id).first();
+      account = await accountOf();
       assert.equal(account.total_paid, 0.3);
       assert.equal(account.balance_due, 0);
 
@@ -146,10 +149,10 @@ describe('Rounding money to the pesewa', () => {
 
     it('rounds when a posted invoice is cancelled', async () => {
       const invoice = await postedInvoice(0.7);
-      const before = await t.db('supplier_accounts').where('supplier_id', supplier.id).first();
+      const before = await accountOf();
       const { status, body } = await t.request('POST', `/supplier-invoices/${invoice.id}/cancel`, { body: {} });
       assert.equal(status, 200, JSON.stringify(body));
-      const after = await t.db('supplier_accounts').where('supplier_id', supplier.id).first();
+      const after = await accountOf();
       assert.equal(after.total_invoiced, Math.round((before.total_invoiced - 0.7) * 100) / 100);
       assert.equal(after.balance_due, Math.round((before.balance_due - 0.7) * 100) / 100);
     });

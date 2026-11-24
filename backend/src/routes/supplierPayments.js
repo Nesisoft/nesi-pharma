@@ -3,7 +3,9 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError, roundMoneySql } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { toPesewas, formatPlain } from '../constants/money.js';
+import { fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 
 const router = express.Router();
@@ -42,7 +44,7 @@ router.get('/', requirePermission('supplier_payments.view'), async (req, res, ne
       .limit(list.limit)
       .offset(list.offset);
 
-    res.json(paginatedResponse(payments, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(rowsToApi(payments, MONEY_COLUMNS.supplier_payments), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -62,7 +64,8 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
     if (amount === null || amount <= 0) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Payment amount must be a number above zero'));
     }
-    const paymentAmount = roundMoney(amount);
+    // In pesewas
+    const paymentAmount = toPesewas(amount);
 
     const payment = await db.transaction(async trx => {
       const invoice = await trx('supplier_invoices')
@@ -82,13 +85,13 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         throw new ApiError(400, 'INVALID_STATUS', 'Can only pay posted invoices');
       }
 
-      const balanceDue = roundMoney(invoice.balance_due);
+      const balanceDue = fromDbOr0(invoice.balance_due);
       if (paymentAmount > balanceDue) {
-        throw new ApiError(400, 'VALIDATION_ERROR', `Payment amount exceeds balance due (${balanceDue.toFixed(2)})`);
+        throw new ApiError(400, 'VALIDATION_ERROR', `Payment amount exceeds balance due (${formatPlain(balanceDue)})`);
       }
 
-      const newAmountPaid = roundMoney(parseFloat(invoice.amount_paid || 0) + paymentAmount);
-      const newBalance = roundMoney(parseFloat(invoice.total_amount) - newAmountPaid);
+      const newAmountPaid = fromDbOr0(invoice.amount_paid) + paymentAmount;
+      const newBalance = fromDbOr0(invoice.total_amount) - newAmountPaid;
 
       // Guarded on the balance read above: a payment that raced this one
       // changes it, and then this one is refused instead of overpaying
@@ -97,8 +100,8 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         .where('balance_due', invoice.balance_due)
         .whereIn('status', ['posted', 'partial'])
         .update({
-          amount_paid: newAmountPaid,
-          balance_due: newBalance,
+          amount_paid: toDb(newAmountPaid),
+          balance_due: toDb(newBalance),
           status: newBalance <= 0 ? 'paid' : 'partial',
           updated_at: now()
         });
@@ -115,7 +118,7 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         supplier_id: invoice.supplier_id,
         invoice_id: invoice.id,
         payment_reference: paymentRef,
-        amount: paymentAmount,
+        amount: toDb(paymentAmount),
         payment_method,
         payment_date: payment_date || new Date().toISOString().split('T')[0],
         reference_number: reference_number || null,
@@ -130,8 +133,8 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         .where('supplier_id', invoice.supplier_id)
         .where('organization_id', req.organizationId)
         .update({
-          total_paid: trx.raw(roundMoneySql('COALESCE(total_paid, 0) + ?'), [paymentAmount]),
-          balance_due: trx.raw(roundMoneySql('COALESCE(balance_due, 0) - ?'), [paymentAmount]),
+          total_paid: trx.raw(moneySql('COALESCE(total_paid, 0) + ?'), [toDb(paymentAmount)]),
+          balance_due: trx.raw(moneySql('COALESCE(balance_due, 0) - ?'), [toDb(paymentAmount)]),
           last_payment_date: payment.payment_date,
           updated_at: now()
         });
@@ -145,8 +148,9 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         entityType: 'supplier_payment',
         entityId: payment.id,
         action: 'create',
-        description: `Recorded payment ${payment.payment_reference} of ${paymentAmount.toFixed(2)} to ${supplier?.name || 'supplier'}`,
-        newValues: { payment_reference: payment.payment_reference, amount: paymentAmount, payment_method, invoice_number: invoice.invoice_number },
+        description: `Recorded payment ${payment.payment_reference} of ${formatPlain(paymentAmount)} to ${supplier?.name || 'supplier'}`,
+        // Audit entries keep cedis
+        newValues: { payment_reference: payment.payment_reference, amount: toApi(paymentAmount), payment_method, invoice_number: invoice.invoice_number },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
@@ -154,7 +158,7 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
       return payment;
     });
 
-    res.status(201).json(successResponse(payment));
+    res.status(201).json(successResponse(rowToApi(payment, MONEY_COLUMNS.supplier_payments)));
   } catch (error) {
     handleRouteError(error, res, next);
   }

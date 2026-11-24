@@ -93,7 +93,7 @@ async function refund(sold, lines, { at, method = 'cash', restore = true } = {})
 // /sync import could leave one (no sale_payments rows)
 async function legacySale(branch, fields) {
   const total = fields.total_amount;
-  await t.db('sales').insert({
+  await t.db('sales').insert(t.storedMoney('sales', {
     id: helpers.generateId(),
     branch_id: branch.id,
     sale_number: `OLD-${Math.random().toString(36).slice(2, 8)}`,
@@ -107,7 +107,7 @@ async function legacySale(branch, fields) {
     created_at: helpers.now(),
     updated_at: helpers.now(),
     ...fields,
-  });
+  }));
 }
 
 async function get(path, { branch, as = 'admin', status = 200 } = {}) {
@@ -682,7 +682,7 @@ describe('Who sees what', () => {
   it('covers every branch of the pharmacy, and only those, for a user without a branch', async () => {
     const foreignItem = await stock(foreign, { price: 1000 });
     await t.db('inventory').where('id', foreignItem.batch.id).update({ branch_id: foreign.id });
-    await t.db('sales').insert({
+    await t.db('sales').insert(t.storedMoney('sales', {
       id: helpers.generateId(),
       branch_id: foreign.id,
       sale_number: 'OTHER-1',
@@ -698,7 +698,7 @@ describe('Who sees what', () => {
       created_by: t.users.admin.id,
       created_at: helpers.now(),
       updated_at: helpers.now(),
-    });
+    }));
 
     await t.db('users').where('id', t.users.accountant.id).update({ branch_id: null });
     try {
@@ -710,7 +710,7 @@ describe('Who sees what', () => {
         .whereNot('status', 'voided')
         .sum('total_amount as total')
         .first();
-      assert.equal(everywhere.totalRevenue, helpers.roundMoney(expected.total));
+      assert.equal(everywhere.totalRevenue, t.cedis(expected.total));
       assert.ok(everywhere.totalRevenue > 100 && everywhere.totalRevenue < 1000);
       const alerts = await t.request('GET', '/alerts/stock/summary', { as: 'accountant' });
       assert.equal(alerts.status, 200);

@@ -12,12 +12,21 @@ import {
 	nextDocumentNumber,
 	createAuditLog,
 	today,
-	roundMoney,
-	roundMoneySql,
 	parseNumber,
 	ApiError,
 	handleRouteError,
 } from "../utils/helpers.js";
+import { toPesewas, multiply, sum, formatPlain } from "../constants/money.js";
+import {
+	fromDb,
+	fromDbOr0,
+	toDb,
+	toApi,
+	rowToApi,
+	rowsToApi,
+	moneyToApi,
+	MONEY_COLUMNS,
+} from "../utils/moneyDb.js";
 import {
 	parseListQuery,
 	applySort,
@@ -30,7 +39,7 @@ import {
 	assertExportWindow,
 } from "../utils/listQuery.js";
 import { findTillSession } from "../services/cashSessions.js";
-import { whereCounted } from "../services/salesMetrics.js";
+import { whereCounted, TAKINGS_MONEY, paymentsToApi } from "../services/salesMetrics.js";
 import { reportScope, canSeeStockCost } from "../services/reportAccess.js";
 import { windowDates, PERIOD_LABELS } from "../services/reportPeriods.js";
 import {
@@ -46,6 +55,11 @@ import { tillBranch } from "../services/branchWrites.js";
 import { cashSessionRequired } from "../services/runtimeSettings.js";
 
 const router = express.Router();
+
+// A sale, its lines and its payments as the API sends them (cedis)
+const saleToApi = (sale) => rowToApi(sale, MONEY_COLUMNS.sales);
+const saleItemsToApi = (items) => rowsToApi(items, MONEY_COLUMNS.sale_items);
+const paymentsRowsToApi = (payments) => rowsToApi(payments, MONEY_COLUMNS.sale_payments);
 
 router.use(authenticate);
 router.use(tenantIsolation);
@@ -127,7 +141,7 @@ router.get("/", requirePermission("sales.view", "sales.view_all"), async (req, r
 			).map((row) => [row.sale_id, parseInt(row.item_count) || 0])
 		);
 		const rows = sales.map((sale) => ({
-			...sale,
+			...saleToApi(sale),
 			item_count: itemCounts.get(sale.id) || sale.net_item_count || 0,
 		}));
 
@@ -157,7 +171,7 @@ router.get("/summary", requirePermission("sales.view", "sales.view_all"), async 
 			);
 		}
 
-		const summary = await salesSummary(db, viewer, window);
+		const { payments, ...totals } = await salesSummary(db, viewer, window);
 		res.json(
 			successResponse({
 				period: window.period,
@@ -165,7 +179,8 @@ router.get("/summary", requirePermission("sales.view", "sales.view_all"), async 
 				...windowDates(window),
 				days: window.days,
 				own: viewer.own,
-				...summary,
+				...moneyToApi(totals, TAKINGS_MONEY),
+				payments: paymentsToApi(payments),
 			})
 		);
 	} catch (error) {
@@ -310,9 +325,9 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 				batch_number: record.batch_number,
 				expiry_date: record.expiry_date,
 				stock: parseFloat(record.stock) || 0,
-				price: parseFloat(record.price) || 0,
+				price: toApi(fromDbOr0(record.price)),
 			};
-			if (withCost) batch.cost_price = parseFloat(record.cost_price) || 0;
+			if (withCost) batch.cost_price = toApi(fromDbOr0(record.cost_price));
 			return batch;
 		};
 		const productMap = new Map();
@@ -336,7 +351,7 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 					// Aggregated values
 					stock: parseFloat(record.stock) || 0,
 					// Use price from earliest expiry batch (FEFO)
-					price: parseFloat(record.price) || 0,
+					price: toApi(fromDbOr0(record.price)),
 					earliest_expiry: record.expiry_date,
 					batches: [batchOf(record)],
 				});
@@ -410,7 +425,7 @@ router.get("/:id/receipt", requirePermission(...SALE_READ_PERMISSIONS), async (r
 		// Get payments
 		const payments = await db("sale_payments").where("sale_id", sale.id);
 
-		res.json(successResponse({ ...sale, items, payments }));
+		res.json(successResponse({ ...saleToApi(sale), items: saleItemsToApi(items), payments: paymentsRowsToApi(payments) }));
 	} catch (error) {
 		next(error);
 	}
@@ -442,7 +457,7 @@ router.get("/:id", requirePermission(...SALE_READ_PERMISSIONS), async (req, res,
 		// Get payments
 		const payments = await db("sale_payments").where("sale_id", sale.id);
 
-		res.json(successResponse({ ...sale, items, payments }));
+		res.json(successResponse({ ...saleToApi(sale), items: saleItemsToApi(items), payments: paymentsRowsToApi(payments) }));
 	} catch (error) {
 		next(error);
 	}
@@ -471,33 +486,36 @@ function parseSaleItems(items) {
 			product_id: item.product_id,
 			batch_number: String(item.batch_number),
 			quantity,
-			discount_amount: roundMoney(discount),
+			// In pesewas
+			discount_amount: toPesewas(discount),
 		};
 	});
 }
 
-// Read the tenders of a sale (payments[] of { method, amount, reference }, or
-// just payment_method for one tender of the whole total). They must add up to
-// the sale total exactly.
+// Read the tenders of a sale (payments[] of { method, amount, reference } in
+// cedis, or just payment_method for one tender of the whole total). They
+// must add up to the sale total exactly. total and the amounts returned are
+// in pesewas.
 function parseTenders(payments, paymentMethod, total) {
 	const list =
 		Array.isArray(payments) && payments.length > 0
 			? payments
-			: [{ method: paymentMethod, amount: total }];
+			: [{ method: paymentMethod, pesewas: total }];
 
 	const tenders = list.map((payment) => {
 		const method = typeof payment?.method === "string" ? payment.method.trim() : "";
 		if (!method) {
 			throw new ApiError(400, "VALIDATION_ERROR", "Each payment needs a payment method");
 		}
-		const amount = parseNumber(payment.amount);
+		const cedis = payment.pesewas === undefined ? parseNumber(payment.amount) : null;
+		const amount = payment.pesewas ?? (cedis === null ? null : toPesewas(cedis));
 		// A sale discounted to 0.00 still records its one tender
 		if (amount === null || amount < 0 || (amount === 0 && total > 0)) {
 			throw new ApiError(400, "VALIDATION_ERROR", `The ${method} payment needs an amount above zero`);
 		}
 		return {
 			method,
-			amount: roundMoney(amount),
+			amount,
 			reference: payment.reference ? String(payment.reference).trim() || null : null,
 		};
 	});
@@ -508,12 +526,12 @@ function parseTenders(payments, paymentMethod, total) {
 		throw new ApiError(400, "VALIDATION_ERROR", "Each payment method can only be used once in a sale");
 	}
 
-	const paid = roundMoney(tenders.reduce((sum, tender) => sum + tender.amount, 0));
+	const paid = sum(tenders.map((tender) => tender.amount));
 	if (paid !== total) {
 		throw new ApiError(
 			400,
 			"PAYMENT_MISMATCH",
-			`Payments add up to ${paid.toFixed(2)} but the sale total is ${total.toFixed(2)}`
+			`Payments add up to ${formatPlain(paid)} but the sale total is ${formatPlain(total)}`
 		);
 	}
 	return tenders;
@@ -567,12 +585,14 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 		}
 
 		const lines = parseSaleItems(items);
-		const cartDiscount = parseNumber(discount_amount || 0);
-		if (cartDiscount === null || cartDiscount < 0) {
+		const cartDiscountCedis = parseNumber(discount_amount || 0);
+		if (cartDiscountCedis === null || cartDiscountCedis < 0) {
 			return res
 				.status(400)
 				.json(errorResponse("VALIDATION_ERROR", "Discounts must be zero or more"));
 		}
+		// Money from here on is in pesewas
+		const cartDiscount = toPesewas(cartDiscountCedis);
 		const hasDiscount =
 			cartDiscount > 0 || lines.some((line) => line.discount_amount > 0);
 		if (hasDiscount && !hasPermission(req, "pos.apply_discount")) {
@@ -583,15 +603,17 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				);
 		}
 
-		const clientTotal =
+		const clientTotalCedis =
 			total_amount === undefined || total_amount === null
 				? null
 				: parseNumber(total_amount);
-		if (total_amount !== undefined && total_amount !== null && clientTotal === null) {
+		if (total_amount !== undefined && total_amount !== null && clientTotalCedis === null) {
 			return res
 				.status(400)
 				.json(errorResponse("VALIDATION_ERROR", "total_amount must be a number"));
 		}
+
+		const clientTotal = clientTotalCedis === null ? null : toPesewas(clientTotalCedis);
 
 		// Always the seller's own branch: a different branch_id in the body is
 		// ignored (services/branchWrites.js)
@@ -616,7 +638,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 						"sale_id",
 						existing.id
 					);
-					return { sale: { ...existing, payments: existingPayments }, replayed: true };
+					return { sale: { ...saleToApi(existing), payments: paymentsRowsToApi(existingPayments) }, replayed: true };
 				}
 			}
 
@@ -682,8 +704,8 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					);
 				}
 
-				const unitPrice = roundMoney(batch.selling_price);
-				const lineTotal = roundMoney(line.quantity * unitPrice);
+				const unitPrice = fromDbOr0(batch.selling_price);
+				const lineTotal = multiply(unitPrice, line.quantity);
 				if (line.discount_amount > lineTotal) {
 					throw new ApiError(
 						400,
@@ -696,17 +718,13 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					batch,
 					unitPrice,
 					lineTotal,
-					subtotal: roundMoney(lineTotal - line.discount_amount),
+					subtotal: lineTotal - line.discount_amount,
 				});
 			}
 
-			const subtotal = roundMoney(
-				pricedLines.reduce((sum, line) => sum + line.lineTotal, 0)
-			);
-			const discountTotal = roundMoney(
-				pricedLines.reduce((sum, line) => sum + line.discount_amount, 0) +
-					cartDiscount
-			);
+			const subtotal = sum(pricedLines.map((line) => line.lineTotal));
+			const discountTotal =
+				sum(pricedLines.map((line) => line.discount_amount)) + cartDiscount;
 			if (discountTotal > subtotal) {
 				throw new ApiError(
 					400,
@@ -714,13 +732,13 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					"The discount is more than the sale subtotal"
 				);
 			}
-			const total = roundMoney(subtotal - discountTotal);
+			const total = subtotal - discountTotal;
 
-			if (clientTotal !== null && roundMoney(clientTotal) !== total) {
+			if (clientTotal !== null && clientTotal !== total) {
 				throw new ApiError(
 					409,
 					"PRICE_CHANGED",
-					`The sale total is ${total.toFixed(2)}, not ${roundMoney(clientTotal).toFixed(2)}. Prices may have changed: reload the products and try again.`
+					`The sale total is ${formatPlain(total)}, not ${formatPlain(clientTotal)}. Prices may have changed: reload the products and try again.`
 				);
 			}
 
@@ -736,15 +754,16 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				tenders[0].method.toLowerCase() === "cash" &&
 				cashHandedOver !== null
 			) {
-				if (roundMoney(cashHandedOver) < total) {
+				const handedOver = toPesewas(cashHandedOver);
+				if (handedOver < total) {
 					throw new ApiError(
 						400,
 						"VALIDATION_ERROR",
 						"Amount tendered is less than the sale total"
 					);
 				}
-				amountTendered = roundMoney(cashHandedOver);
-				changeAmount = roundMoney(cashHandedOver - total);
+				amountTendered = handedOver;
+				changeAmount = handedOver - total;
 			}
 
 			const saleNumber = await nextDocumentNumber(trx, "sale", targetBranch);
@@ -762,19 +781,19 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				sale_date: now(),
 				customer_id: customer_id || null,
 				prescription_id: prescription_id || null,
-				subtotal,
-				discount_amount: discountTotal,
-				tax_amount: 0,
-				total_amount: total,
+				subtotal: toDb(subtotal),
+				discount_amount: toDb(discountTotal),
+				tax_amount: toDb(0),
+				total_amount: toDb(total),
 				payment_method: isMixedPayment
 					? `Mixed (${tenders.map((tender) => tender.method).join(", ")})`
 					: tenders[0].method,
 				is_mixed_payment: isMixedPayment,
-				amount_tendered: amountTendered,
-				change_amount: changeAmount,
+				amount_tendered: toDb(amountTendered),
+				change_amount: toDb(changeAmount),
 				status: "completed",
-				refund_total: 0,
-				net_amount: total,
+				refund_total: toDb(0),
+				net_amount: toDb(total),
 				net_item_count: pricedLines.reduce((sum, line) => sum + line.quantity, 0),
 				idempotency_key: idempotencyKey,
 				cash_session_id: cashSessionId,
@@ -814,10 +833,11 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					batch_number: line.batch_number,
 					expiry_date: line.batch.expiry_date,
 					quantity: line.quantity,
-					cost_price: line.batch.cost_price,
-					unit_price: line.unitPrice,
-					discount_amount: line.discount_amount,
-					subtotal: line.subtotal,
+					// The batch cost as stored
+					cost_price: toDb(fromDb(line.batch.cost_price)),
+					unit_price: toDb(line.unitPrice),
+					discount_amount: toDb(line.discount_amount),
+					subtotal: toDb(line.subtotal),
 					created_at: now(),
 				});
 
@@ -845,20 +865,11 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				id: generateId(),
 				sale_id: sale.id,
 				payment_method: tender.method,
-				amount: tender.amount,
+				amount: toDb(tender.amount),
 				reference: tender.reference,
 				created_at: now(),
 			}));
 			await trx("sale_payments").insert(salePayments);
-
-			if (customer_id) {
-				await trx("customers")
-					.where("id", customer_id)
-					.update({
-						total_purchases: trx.raw(roundMoneySql("COALESCE(total_purchases, 0) + ?"), [total]),
-						updated_at: now(),
-					});
-			}
 
 			await createAuditLog(trx, {
 				organizationId: req.organizationId,
@@ -867,10 +878,11 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				entityType: "sale",
 				entityId: sale.id,
 				action: "create",
-				description: `Sale ${sale.sale_number} completed for ${total.toFixed(2)}`,
+				// Audit entries keep cedis
+				description: `Sale ${sale.sale_number} completed for ${formatPlain(total)}`,
 				newValues: {
 					sale_number: sale.sale_number,
-					total_amount: total,
+					total_amount: toApi(total),
 					payment_method: sale.payment_method,
 					item_count: pricedLines.length,
 				},
@@ -878,7 +890,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				userAgent: req.headers["user-agent"],
 			});
 
-			return { sale: { ...sale, payments: salePayments }, replayed: false };
+			return { sale: { ...saleToApi(sale), payments: paymentsRowsToApi(salePayments) }, replayed: false };
 		});
 
 		res.status(result.replayed ? 200 : 201).json(successResponse(result.sale));

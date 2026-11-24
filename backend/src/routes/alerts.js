@@ -3,7 +3,9 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
-import { successResponse, roundMoney, ApiError, handleRouteError } from '../utils/helpers.js';
+import { successResponse, ApiError, handleRouteError } from '../utils/helpers.js';
+import { toPesewas, multiply, sum } from '../constants/money.js';
+import { fromDbOr0, fromDbSum, toApi } from '../utils/moneyDb.js';
 import { computeSessionCash } from '../services/cashSessions.js';
 import { STOCK_STATUS, STOCK_STATUS_LABELS, REORDER_STATUSES } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
@@ -115,16 +117,16 @@ router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.v
         expiry_category = 'warning';
       }
 
-      const total_value = parseFloat(item.quantity_in_stock || 0) * parseFloat(item.cost_price || 0);
+      const costPrice = fromDbOr0(item.cost_price);
 
       return {
         ...item,
         days_until_expiry: daysUntilExpiry,
         expiry_category,
         expiry_date_formatted: formatDate(item.expiry_date),
-        total_value: parseFloat(total_value.toFixed(2)),
-        cost_price: parseFloat(item.cost_price || 0),
-        selling_price: parseFloat(item.selling_price || 0),
+        total_value: toApi(multiply(costPrice, parseFloat(item.quantity_in_stock || 0))),
+        cost_price: toApi(costPrice),
+        selling_price: toApi(fromDbOr0(item.selling_price)),
         quantity_in_stock: parseFloat(item.quantity_in_stock || 0)
       };
     });
@@ -197,34 +199,35 @@ router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inv
                        (parseInt(warning.count) || 0) + (parseInt(upcoming.count) || 0);
     const totalUnits = (parseFloat(expired.units) || 0) + (parseFloat(critical.units) || 0) +
                        (parseFloat(warning.units) || 0) + (parseFloat(upcoming.units) || 0);
-    const totalValue = (parseFloat(expired.value) || 0) + (parseFloat(critical.value) || 0) +
-                       (parseFloat(warning.value) || 0) + (parseFloat(upcoming.value) || 0);
+    // Stock at cost, in pesewas until the answer
+    const valueOf = (row) => fromDbSum(row.value);
+    const totalValue = valueOf(expired) + valueOf(critical) + valueOf(warning) + valueOf(upcoming);
 
     const summary = {
       expired: {
         count: parseInt(expired.count) || 0,
         units: parseFloat(expired.units) || 0,
-        value: parseFloat(expired.value) || 0
+        value: toApi(valueOf(expired))
       },
       critical: {
         count: parseInt(critical.count) || 0,
         units: parseFloat(critical.units) || 0,
-        value: parseFloat(critical.value) || 0
+        value: toApi(valueOf(critical))
       },
       warning: {
         count: parseInt(warning.count) || 0,
         units: parseFloat(warning.units) || 0,
-        value: parseFloat(warning.value) || 0
+        value: toApi(valueOf(warning))
       },
       upcoming: {
         count: parseInt(upcoming.count) || 0,
         units: parseFloat(upcoming.units) || 0,
-        value: parseFloat(upcoming.value) || 0
+        value: toApi(valueOf(upcoming))
       },
       total: {
         count: totalCount,
         units: totalUnits,
-        value: totalValue
+        value: toApi(totalValue)
       }
     };
 
@@ -258,9 +261,10 @@ function stockAlertRow(level, showCost) {
     stock_status: level.status,
     status: level.status,
     priority: STOCK_STATUS_LABELS[level.status],
-    unit_cost: showCost ? level.unitCost : null,
-    restock_cost: showCost ? roundMoney(unitsNeeded * level.unitCost) : null,
-    estimated_cost: showCost ? roundMoney(suggestedOrder * level.unitCost) : null,
+    // level.unitCost is in pesewas
+    unit_cost: showCost ? toApi(level.unitCost) : null,
+    restock_cost: showCost ? toApi(multiply(level.unitCost, unitsNeeded)) : null,
+    estimated_cost: showCost ? toApi(multiply(level.unitCost, suggestedOrder)) : null,
   };
 }
 
@@ -294,7 +298,7 @@ router.get('/stock/summary', requirePermission('dashboard.view_analytics', 'inve
 
     const tally = (list) => ({
       count: list.length,
-      restock_cost: showCost ? roundMoney(list.reduce((sum, row) => sum + row.restock_cost, 0)) : null,
+      restock_cost: showCost ? toApi(sum(list.map((row) => toPesewas(row.restock_cost)))) : null,
     });
     res.json(successResponse({
       out_of_stock: tally(rows.filter((row) => row.stock_status === STOCK_STATUS.OUT_OF_STOCK)),
@@ -412,12 +416,12 @@ router.get('/cash-session', requirePermission('cash_sessions.view_all', 'pos.acc
 
       alerts.push({
         ...session,
-        opening_balance: roundMoney(Number(session.opening_balance) || 0),
-        cash_sales: figures ? figures.cashSales : null,
-        cash_refunds: figures ? figures.cashRefunds : null,
+        opening_balance: toApi(fromDbOr0(session.opening_balance)),
+        cash_sales: figures ? toApi(figures.cashSales) : null,
+        cash_refunds: figures ? toApi(figures.cashRefunds) : null,
         transaction_count: figures ? figures.transactionCount : null,
         refund_count: figures ? figures.refundCount : null,
-        expected_balance: figures ? figures.expectedBalance : null,
+        expected_balance: figures ? toApi(figures.expectedBalance) : null,
         hours_open: Math.round(hoursOpen * 10) / 10,
         severity,
         message: severity === 'critical'

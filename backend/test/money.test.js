@@ -71,6 +71,10 @@ describe('Arithmetic in pesewas', () => {
     assert.equal(multiply(115, 30), 3450);
     assert.equal(multiply(333, 1.5), 500); // 4.995 -> 5.00
     assert.equal(multiply(110, 3), 330);
+    // Any quantity, as stock moves by it
+    assert.equal(multiply(1000, 0.333), 333);
+    assert.equal(multiply(1001, 0.35), 350); // 350.35
+    assert.equal(multiply(-115, 3), -345);
   });
 
   it('takes a percentage and a share to the pesewa', () => {

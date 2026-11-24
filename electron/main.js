@@ -100,6 +100,10 @@ const EXTERNAL_BACKEND_URL = isDev ? process.env.BACKEND_URL : undefined;
 const BACKEND_INSTANCE_ID = crypto.randomUUID();
 const BACKEND_CLIENT_TOKEN = crypto.randomBytes(32).toString('hex');
 const BACKEND_READY_TIMEOUT_MS = 60000;
+// A start that is updating the data (a long migration, the safety copy
+// before it) says so with progress messages: each one gives it another
+// BACKEND_READY_TIMEOUT_MS, up to this long in all
+const BACKEND_UPDATE_TIMEOUT_MS = 15 * 60 * 1000;
 // Short, so the backend is gone before the NSIS updater force-closes the app.
 // This kill is what bounds a stop: the backend's own 1.5 s exit timer can't
 // fire while a big backup step runs on its main thread.
@@ -337,10 +341,23 @@ function spawnBackend(nodeExecutable, port) {
     let ready = false;
     let recentStderr = '';
 
-    const timer = setTimeout(() => {
-      fail(new Error(`The backend did not start within ${BACKEND_READY_TIMEOUT_MS / 1000} seconds.`));
-      child.kill();
-    }, BACKEND_READY_TIMEOUT_MS);
+    const startedAt = Date.now();
+    let updating = false;
+    let timer = null;
+    // (Re)start the wait for 'ready'; never past BACKEND_UPDATE_TIMEOUT_MS
+    function armTimer() {
+      clearTimeout(timer);
+      const left = BACKEND_UPDATE_TIMEOUT_MS - (Date.now() - startedAt);
+      timer = setTimeout(() => {
+        fail(new Error(
+          updating
+            ? `Updating your data did not finish within ${BACKEND_UPDATE_TIMEOUT_MS / 60000} minutes. Your data is safe: the update carries on where it stopped the next time the app opens.`
+            : `The backend did not start within ${BACKEND_READY_TIMEOUT_MS / 1000} seconds.`
+        ));
+        child.kill();
+      }, Math.max(0, Math.min(BACKEND_READY_TIMEOUT_MS, left)));
+    }
+    armTimer();
 
     function succeed(actualPort) {
       if (settled) return;
@@ -368,12 +385,22 @@ function spawnBackend(nodeExecutable, port) {
     });
 
     child.on('message', async (message) => {
-      if (message?.type === 'job') {
+      if (message?.type === 'progress') {
+        // A long migration at start-up (backend/src/db/migrations): keep
+        // waiting while it reports, and show how far it is
+        if (!settled) {
+          updating = true;
+          armTimer();
+          const percent = message.total > 0 ? Math.min(100, Math.floor((message.done / message.total) * 100)) : null;
+          sendSplashStatus(`${message.label || 'Updating your data...'}${percent === null ? '' : ` ${percent}%`} Please don't turn off the PC.`);
+        }
+      } else if (message?.type === 'job') {
         // A backup or restore started, changed phase or ended (also while
         // the backend starts: the safety copy before an update)
         if (backendProcess === child) {
           setBackendJob(message);
         }
+        if (!settled) armTimer();
       } else if (message?.type === 'close-backup-stage' || message?.type === 'close-backup-result') {
         handleBackendAnswer(child, message);
       } else if (message?.type === 'ready') {

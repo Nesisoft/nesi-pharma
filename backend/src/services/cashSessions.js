@@ -22,9 +22,18 @@
  * Expected cash = opening float + cash taken - cash refunded (there are no
  * pay-ins or pay-outs yet). The preview and the close both use
  * computeSessionCash(), so the figure shown before closing is the one saved.
- * Money is still REAL (docs/ROADMAP.md): every amount is rounded here.
+ * Every amount here is in pesewas (utils/moneyDb.js); the routes send cedis
+ * (CASH_MONEY, SUMMARY_MONEY).
  */
-import { roundMoney } from '../utils/helpers.js';
+import { roundHalfAwayFromZero } from '../constants/money.js';
+import { fromDbOr0, fromDbSum } from '../utils/moneyDb.js';
+
+const round = (pesewas) => roundHalfAwayFromZero(pesewas) || 0;
+
+// The money keys of computeSessionCash() / storedSessionCash() and of
+// summarizeClosedSessions(), for moneyToApi
+export const CASH_MONEY = ['openingBalance', 'cashSales', 'cashRefunds', 'expectedBalance'];
+export const SUMMARY_MONEY = ['totalCashHandled', 'netVariance', 'totalShort', 'totalOver', 'averageVariance'];
 
 // Sales that took money. A refunded sale still took its cash; the refund is
 // counted separately when it is paid out
@@ -91,12 +100,23 @@ function saleCashColumns(knex) {
  * the old till saved the cash part as amount_tendered.
  */
 export function cashPaidOnSale(sale) {
-  const total = toNumber(sale.total_amount);
-  if (toNumber(sale.tender_count) > 0) return toNumber(sale.cash_paid);
+  const total = fromDbOr0(sale.total_amount);
+  if (toNumber(sale.tender_count) > 0) return round(fromDbSum(sale.cash_paid));
   const method = String(sale.payment_method || '').trim().toLowerCase();
   if (method === 'cash') return total;
   if (method.startsWith('mixed') && method.includes('cash')) {
-    return Math.min(Math.max(toNumber(sale.amount_tendered), 0), total);
+    return Math.min(Math.max(fromDbOr0(sale.amount_tendered), 0), total);
+  }
+  return 0;
+}
+
+// The cash a refund of amount pays out, all in pesewas (see cashPaidOutOnRefund)
+function cashOfRefund({ amount, method, saleTotal, cash, before }) {
+  if (method === 'cash') return amount;
+  if (method === 'original_method') {
+    if (saleTotal <= 0) return 0;
+    const cashShareOf = (refunded) => round(cash * Math.min(refunded / saleTotal, 1));
+    return cashShareOf(Math.max(before, 0) + amount) - cashShareOf(Math.max(before, 0));
   }
   return 0;
 }
@@ -111,18 +131,14 @@ export function cashPaidOnSale(sale) {
  * 1.00 cash of a 3.00 sale comes back as 0.33 + 0.33 + 0.34, not 0.99.
  */
 export function cashPaidOutOnRefund(refund) {
-  const amount = toNumber(refund.total_refund_amount);
   const method = String(refund.refund_method || '').trim().toLowerCase();
-  if (method === 'cash') return amount;
-  if (method === 'original_method') {
-    const saleTotal = toNumber(refund.total_amount);
-    if (saleTotal <= 0) return 0;
-    const cash = cashPaidOnSale(refund);
-    const before = Math.max(toNumber(refund.refunded_before), 0);
-    const cashShareOf = (refunded) => roundMoney(cash * Math.min(refunded / saleTotal, 1));
-    return roundMoney(cashShareOf(before + amount) - cashShareOf(before));
-  }
-  return 0;
+  return cashOfRefund({
+    amount: fromDbOr0(refund.total_refund_amount),
+    method,
+    saleTotal: fromDbOr0(refund.total_amount),
+    cash: method === 'original_method' ? cashPaidOnSale(refund) : 0,
+    before: round(fromDbSum(refund.refunded_before)),
+  });
 }
 
 // What the sale of a refund (on "returns as r") had refunded before it.
@@ -174,7 +190,7 @@ export async function computeSessionCash(db, session) {
   let cashSales = 0;
   let transactionCount = 0;
   for (const sale of sales) {
-    const cash = roundMoney(cashPaidOnSale(sale));
+    const cash = cashPaidOnSale(sale);
     if (cash > 0) {
       cashSales += cash;
       transactionCount += 1;
@@ -184,22 +200,20 @@ export async function computeSessionCash(db, session) {
   let cashRefunds = 0;
   let refundCount = 0;
   for (const refund of refunds) {
-    const cash = roundMoney(cashPaidOutOnRefund(refund));
+    const cash = cashPaidOutOnRefund(refund);
     if (cash > 0) {
       cashRefunds += cash;
       refundCount += 1;
     }
   }
 
-  const openingBalance = roundMoney(toNumber(session.opening_balance));
-  cashSales = roundMoney(cashSales);
-  cashRefunds = roundMoney(cashRefunds);
+  const openingBalance = fromDbOr0(session.opening_balance);
 
   return {
     openingBalance,
     cashSales,
     cashRefunds,
-    expectedBalance: roundMoney(openingBalance + cashSales - cashRefunds),
+    expectedBalance: openingBalance + cashSales - cashRefunds,
     // Sales and refunds that moved cash; salesCount is every sale in the session
     transactionCount,
     refundCount,
@@ -214,13 +228,13 @@ export async function computeSessionCash(db, session) {
  */
 export function storedSessionCash(session) {
   return {
-    openingBalance: roundMoney(toNumber(session.opening_balance)),
-    cashSales: roundMoney(toNumber(session.cash_sales)),
-    cashRefunds: roundMoney(toNumber(session.cash_refunds)),
+    openingBalance: fromDbOr0(session.opening_balance),
+    cashSales: fromDbOr0(session.cash_sales),
+    cashRefunds: fromDbOr0(session.cash_refunds),
     expectedBalance:
       session.expected_balance === null || session.expected_balance === undefined
         ? null
-        : roundMoney(toNumber(session.expected_balance)),
+        : fromDbOr0(session.expected_balance),
     transactionCount: toNumber(session.transaction_count),
     refundCount: toNumber(session.refund_count),
     salesCount: null,
@@ -255,13 +269,13 @@ export async function cashSalesOutsideSessions(db, { branchId, userId = null, fr
   let count = 0;
   let cashTotal = 0;
   for (const sale of await query) {
-    const cash = roundMoney(cashPaidOnSale(sale));
+    const cash = cashPaidOnSale(sale);
     if (cash > 0) {
       count += 1;
       cashTotal += cash;
     }
   }
-  return { count, cashTotal: roundMoney(cashTotal) };
+  return { count, cashTotal };
 }
 
 /**
@@ -295,13 +309,13 @@ export async function refundsOutsideSessions(db, { branchId, userId = null, from
   let count = 0;
   let cashTotal = 0;
   for (const refund of await query) {
-    const cash = roundMoney(cashPaidOutOnRefund(refund));
+    const cash = cashPaidOutOnRefund(refund);
     if (cash > 0) {
       count += 1;
       cashTotal += cash;
     }
   }
-  return { count, cashTotal: roundMoney(cashTotal) };
+  return { count, cashTotal };
 }
 
 /**
@@ -316,26 +330,25 @@ export async function saleCashForRefund(knex, saleId) {
   if (!sale) return null;
   return {
     sale,
-    totalAmount: roundMoney(toNumber(sale.total_amount)),
-    cashPaid: roundMoney(cashPaidOnSale(sale)),
-    refundedSoFar: roundMoney(toNumber(sale.refund_total)),
+    totalAmount: fromDbOr0(sale.total_amount),
+    cashPaid: cashPaidOnSale(sale),
+    refundedSoFar: fromDbOr0(sale.refund_total),
   };
 }
 
 /**
- * The cash a refund of `amount` by `method` would pay out on the sale whose
- * saleCashForRefund() is `saleCash` (the same rule as cash-up)
+ * The cash a refund of `amount` (pesewas) by `method` would pay out on the
+ * sale whose saleCashForRefund() is `saleCash` (the same rule as cash-up)
  */
 export function refundCashPaidOut(saleCash, { amount, method }) {
   if (!saleCash) return 0;
-  return roundMoney(
-    cashPaidOutOnRefund({
-      ...saleCash.sale,
-      total_refund_amount: amount,
-      refund_method: method,
-      refunded_before: saleCash.refundedSoFar,
-    })
-  );
+  return cashOfRefund({
+    amount,
+    method,
+    saleTotal: saleCash.totalAmount,
+    cash: saleCash.cashPaid,
+    before: saleCash.refundedSoFar,
+  });
 }
 
 /**
@@ -355,12 +368,12 @@ export function summarizeClosedSessions(sessions) {
   let withFigures = 0;
 
   for (const session of sessions) {
-    cashHandled += toNumber(session.cash_sales);
+    cashHandled += fromDbOr0(session.cash_sales);
     if (session.variance === null || session.variance === undefined) continue;
     const raw = Number(session.variance);
     if (!Number.isFinite(raw)) continue;
     withFigures += 1;
-    const variance = roundMoney(raw);
+    const variance = fromDbOr0(raw);
     net += variance;
     if (variance < 0) {
       short -= variance;
@@ -375,15 +388,15 @@ export function summarizeClosedSessions(sessions) {
 
   return {
     totalSessions: sessions.length,
-    totalCashHandled: roundMoney(cashHandled),
-    netVariance: roundMoney(net),
-    totalShort: roundMoney(short),
-    totalOver: roundMoney(over),
+    totalCashHandled: cashHandled,
+    netVariance: net,
+    totalShort: short,
+    totalOver: over,
     sessionsShort,
     sessionsOver,
     sessionsWithVariance: sessionsShort + sessionsOver,
     // The average size of a difference, short or over
-    averageVariance: withFigures > 0 ? roundMoney((short + over) / withFigures) : 0,
+    averageVariance: withFigures > 0 ? round((short + over) / withFigures) : 0,
     // Share of sessions that balanced exactly; null when there is none to rate
     accuracyRate: withFigures > 0 ? Math.round((balanced / withFigures) * 1000) / 10 : null,
   };

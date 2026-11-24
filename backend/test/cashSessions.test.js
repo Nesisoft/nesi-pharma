@@ -100,8 +100,8 @@ async function newBranch() {
       batch_number: batchNumber,
       expiry_date: '2099-12-31',
       quantity_in_stock: 100,
-      cost_price: price / 2,
-      selling_price: price,
+      cost_price: t.stored(price / 2),
+      selling_price: t.stored(price),
       is_active: 1,
       created_at: now(),
       updated_at: now(),
@@ -151,7 +151,7 @@ async function newBranch() {
       updated_at: now(),
       ...fields,
     };
-    await t.db('sales').insert(sale);
+    await t.db('sales').insert(t.storedMoney('sales', sale));
     return sale;
   }
 
@@ -168,7 +168,7 @@ async function newBranch() {
       created_at: now(),
       ...fields,
     };
-    await t.db('returns').insert(refundRow);
+    await t.db('returns').insert(t.storedMoney('returns', refundRow));
     return refundRow;
   }
 
@@ -186,7 +186,7 @@ async function newBranch() {
       updated_at: now(),
       ...fields,
     };
-    await t.db('cash_sessions').insert(session);
+    await t.db('cash_sessions').insert(t.storedMoney('cash_sessions', session));
     return session;
   }
 
@@ -499,8 +499,8 @@ describe('Cash-up', () => {
         status: 'closed',
       });
       const row = await t.db('cash_sessions').where('id', old.id).first();
-      assert.equal(row.expected_balance, 90);
-      assert.equal(row.variance, 20);
+      assert.equal(t.cedis(row.expected_balance), 90);
+      assert.equal(t.cedis(row.variance), 20);
     });
   });
 
@@ -566,8 +566,8 @@ describe('Cash-up', () => {
       assert.equal(loser.body.error.code, 'INVALID_STATUS');
 
       const row = await t.db('cash_sessions').where('id', session.id).first();
-      assert.equal(row.closing_balance, winner.body.data.closing_balance);
-      assert.equal(row.variance, winner.body.data.variance);
+      assert.equal(t.cedis(row.closing_balance), winner.body.data.closing_balance);
+      assert.equal(t.cedis(row.variance), winner.body.data.variance);
       assert.equal(await t.count('audit_logs', { entity_id: session.id, action: 'close' }), 1);
     });
 

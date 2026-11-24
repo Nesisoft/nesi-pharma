@@ -10,7 +10,8 @@ import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAc
 import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
 import { productStockLevels, byUrgency } from '../services/stockLevels.js';
 import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
-import { parseMoney, toPesewas, fromPesewas, formatPlain } from '../constants/money.js';
+import { parseMoney, formatPlain } from '../constants/money.js';
+import { fromDb, fromDbOr0, toDb, toApi, rowToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 
 const BATCH_OF_ANOTHER_BRANCH = 'This stock batch belongs to another branch: change it there.';
 
@@ -20,20 +21,23 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 /**
- * A price from the request in cedis, rounded to the pesewa; null when it was
- * not sent. Throws a 400 for anything else (text, a negative, 3 decimals).
+ * A price from the request (cedis) in pesewas; null when it was not sent.
+ * Throws a 400 for anything else (text, a negative, 3 decimals).
  */
 function readPrice(input, label, { allowZero = true } = {}) {
   if (input === undefined || input === null || input === '') return null;
   const { value, error } = parseMoney(input, { label, allowZero });
   if (error) throw new ApiError(400, 'VALIDATION_ERROR', error);
-  return fromPesewas(value);
+  return value;
 }
 
-/** Two cedi amounts are the same price when they are the same in pesewas */
-function samePrice(a, b) {
-  return toPesewas(a) === toPesewas(b);
+/** A price in pesewas is the stored price */
+function samePrice(pesewas, stored) {
+  return pesewas === fromDb(stored);
 }
+
+// A batch as the API sends it (cedis)
+const batchToApi = (row) => rowToApi(row, MONEY_COLUMNS.inventory);
 
 // Batches of a product in a branch that can be sold (alias x): active and
 // not expired (the till's rule)
@@ -55,7 +59,8 @@ const INVENTORY_SORTS = {
 // (default 90) from today; expired: batches with stock past their expiry
 const INVENTORY_STATUSES = ['low', 'out', 'expiring', 'expired'];
 
-// Cost prices only for users who may see stock at cost
+// Cost prices only for users who may see stock at cost (rows already in
+// cedis: batchToApi first)
 function withoutCost(row) {
   const { cost_price: _costPrice, ...rest } = row;
   return rest;
@@ -171,7 +176,7 @@ router.get('/', requirePermission('inventory.view'), async (req, res, next) => {
     const inventory = rows.map(({ product_is_active, product_deleted_at, ...row }) => {
       const productStock = stock.get(`${row.product_id}|${row.branch_id}`) || 0;
       const line = {
-        ...row,
+        ...batchToApi(row),
         product_stock: productStock,
         product_stock_status:
           Number(product_is_active) === 1 && !product_deleted_at ? stockStatus(productStock, row.reorder_level) : null,
@@ -233,7 +238,7 @@ router.get('/:id', requirePermission('inventory.view', 'inventory.adjust_stock',
       return res.status(404).json(errorResponse('NOT_FOUND', 'Inventory record not found'));
     }
 
-    res.json(successResponse(canSeeStockCost(req) ? inventory : withoutCost(inventory)));
+    res.json(successResponse(canSeeStockCost(req) ? batchToApi(inventory) : withoutCost(batchToApi(inventory))));
   } catch (error) {
     next(error);
   }
@@ -319,7 +324,7 @@ router.post('/adjust', requirePermission('inventory.adjust_stock'), async (req, 
       return trx('inventory').where('id', inventory.id).first();
     });
 
-    res.json(successResponse(updated));
+    res.json(successResponse(batchToApi(updated)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -381,7 +386,7 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
         if (sellingPrice !== null && !samePrice(sellingPrice, existing.selling_price)
           && !hasPermission(req, 'inventory.edit_prices')) {
           throw new ApiError(403, 'FORBIDDEN',
-            `Batch ${batch_number} already sells at ${formatPlain(toPesewas(existing.selling_price))}. `
+            `Batch ${batch_number} already sells at ${formatPlain(fromDbOr0(existing.selling_price))}. `
             + 'Changing its selling price needs the "Change Selling Prices" permission: '
             + 'enter the same price, or ask an administrator.');
         }
@@ -390,8 +395,8 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
           .where('id', inventoryId)
           .update({
             quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
-            cost_price: costPrice ?? existing.cost_price,
-            selling_price: sellingPrice ?? existing.selling_price,
+            cost_price: costPrice === null ? existing.cost_price : toDb(costPrice),
+            selling_price: sellingPrice === null ? existing.selling_price : toDb(sellingPrice),
             updated_at: now()
           });
       } else {
@@ -406,8 +411,8 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
           batch_number,
           expiry_date: expiry_date || null,
           quantity_in_stock: quantity,
-          cost_price: costPrice ?? 0,
-          selling_price: sellingPrice,
+          cost_price: toDb(costPrice ?? 0),
+          selling_price: toDb(sellingPrice),
           supplier_id: supplier_id || null,
           date_received: date_received || now().split('T')[0],
           invoice_number: invoice_number || null,
@@ -442,7 +447,8 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
         entityId: inventoryId,
         action: 'receive',
         description: `Received stock for ${product.name} (${batch_number}): ${quantity} units`,
-        newValues: { batch_number, quantity, cost_price: costPrice, selling_price: sellingPrice },
+        // Audit entries keep cedis
+        newValues: { batch_number, quantity, cost_price: toApi(costPrice), selling_price: toApi(sellingPrice) },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
@@ -457,7 +463,7 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
       return { status: existing ? 200 : 201, inventory };
     });
 
-    res.status(status).json(successResponse(inventory));
+    res.status(status).json(successResponse(batchToApi(inventory)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -484,7 +490,8 @@ router.get('/product/:productId', requirePermission('inventory.view', 'pos.acces
 
     const inventory = await query.orderBy('i.expiry_date', 'asc');
 
-    res.json(successResponse(canSeeStockCost(req) ? inventory : inventory.map(withoutCost)));
+    const batches = inventory.map(batchToApi);
+    res.json(successResponse(canSeeStockCost(req) ? batches : batches.map(withoutCost)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -513,7 +520,7 @@ router.patch('/:id', requirePermission('inventory.edit_prices'), async (req, res
 
     const oldPrice = inventory.selling_price;
     const updates = { updated_at: now() };
-    if (newPrice !== null) updates.selling_price = newPrice;
+    if (newPrice !== null) updates.selling_price = toDb(newPrice);
 
     await db.transaction(async (trx) => {
       await trx('inventory').where('id', id).update(updates);
@@ -527,15 +534,16 @@ router.patch('/:id', requirePermission('inventory.edit_prices'), async (req, res
         entityId: id,
         action: 'price_update',
         description: notes || `Price updated for ${inventory.product_name} (${inventory.batch_number})`,
-        oldValues: { selling_price: oldPrice },
-        newValues: { selling_price: newPrice },
+        // Audit entries keep cedis
+        oldValues: { selling_price: toApi(fromDb(oldPrice)) },
+        newValues: { selling_price: toApi(newPrice) },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
     });
 
     const updated = await db('inventory').where('id', id).first();
-    res.json(successResponse(updated));
+    res.json(successResponse(batchToApi(updated)));
   } catch (error) {
     handleRouteError(error, res, next);
   }

@@ -7,7 +7,12 @@ import { generateId, now, successResponse, errorResponse, paginatedResponse, han
 import { parseListQuery, applySort } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { tillBranch } from '../services/branchWrites.js';
-import { toPesewas, fromPesewas, multiply, sum } from '../constants/money.js';
+import { toPesewas, multiply, sum } from '../constants/money.js';
+import { toDb, rowToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
+
+// A held cart as the API sends it (cedis). Its items JSON is the till's
+// snapshot and stays in cedis as sent.
+const cartToApi = (row) => rowToApi(row, MONEY_COLUMNS.held_carts);
 
 const router = express.Router();
 
@@ -27,7 +32,8 @@ function cartTotals(items) {
   });
   return {
     itemCount: quantities.reduce((total, quantity) => total + quantity, 0),
-    subtotal: fromPesewas(sum(lines)),
+    // In pesewas
+    subtotal: sum(lines),
   };
 }
 
@@ -58,7 +64,7 @@ router.get('/', requirePermission('pos.hold_cart', 'pos.access'), async (req, re
       items: typeof cart.items === 'string' ? JSON.parse(cart.items) : cart.items
     }));
 
-    res.json(paginatedResponse(cartsWithParsedItems, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(cartsWithParsedItems.map(cartToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -89,7 +95,7 @@ router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
       phone: phone || null,
       items: JSON.stringify(items),
       item_count: itemCount,
-      subtotal,
+      subtotal: toDb(subtotal),
       created_at: now()
     };
 
@@ -97,7 +103,7 @@ router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
 
     cart.items = items;
 
-    res.status(201).json(successResponse(cart));
+    res.status(201).json(successResponse(cartToApi(cart)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -143,7 +149,7 @@ router.get('/:id', requirePermission('pos.hold_cart', 'pos.access'), async (req,
 
     cart.items = typeof cart.items === 'string' ? JSON.parse(cart.items) : cart.items;
 
-    res.json(successResponse(cart));
+    res.json(successResponse(cartToApi(cart)));
   } catch (error) {
     next(error);
   }
@@ -168,7 +174,7 @@ router.put('/:id', requirePermission('pos.hold_cart'), async (req, res, next) =>
       const totals = cartTotals(items);
       updates.items = JSON.stringify(items);
       updates.item_count = totals.itemCount;
-      updates.subtotal = totals.subtotal;
+      updates.subtotal = toDb(totals.subtotal);
     }
 
     await db('held_carts').where('id', id).update(updates);
@@ -176,7 +182,7 @@ router.put('/:id', requirePermission('pos.hold_cart'), async (req, res, next) =>
     const cart = await db('held_carts').where('id', id).first();
     cart.items = typeof cart.items === 'string' ? JSON.parse(cart.items) : cart.items;
 
-    res.json(successResponse(cart));
+    res.json(successResponse(cartToApi(cart)));
   } catch (error) {
     next(error);
   }

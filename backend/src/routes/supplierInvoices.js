@@ -3,7 +3,9 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, roundMoneySql, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { toPesewas, sum, formatPlain } from '../constants/money.js';
+import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
@@ -12,6 +14,9 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+
+// An invoice, its lines and payments as the API sends them (cedis)
+const invoiceToApi = (row) => rowToApi(row, MONEY_COLUMNS.supplier_invoices);
 
 // Overdue: posted or part-paid, something still to pay, and due before
 // today (this PC's local day). One rule for the list and the statistics.
@@ -56,7 +61,7 @@ router.get('/', requirePermission('supplier_invoices.view'), async (req, res, ne
       .limit(list.limit)
       .offset(list.offset);
 
-    res.json(paginatedResponse(invoices, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(invoices.map(invoiceToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -120,16 +125,16 @@ router.get('/statistics', requirePermission('supplier_invoices.view'), async (re
 
     res.json(successResponse({
       totalInvoices: parseInt(stats.total_invoices) || 0,
-      totalInvoiced: parseFloat(stats.total_invoiced) || 0,
-      totalPaid: parseFloat(stats.total_paid) || 0,
-      totalOutstanding: parseFloat(stats.total_outstanding) || 0,
+      totalInvoiced: toApi(fromDbSum(stats.total_invoiced)),
+      totalPaid: toApi(fromDbSum(stats.total_paid)),
+      totalOutstanding: toApi(fromDbSum(stats.total_outstanding)),
       draftInvoices: parseInt(stats.draft_count) || 0,
       postedInvoices: parseInt(stats.posted_count) || 0,
       partialInvoices: parseInt(stats.partial_count) || 0,
       paidInvoices: parseInt(stats.paid_count) || 0,
       cancelledInvoices: parseInt(stats.cancelled_count) || 0,
       overdueCount: parseInt(overdueStats?.overdue_count) || 0,
-      overdueAmount: parseFloat(overdueStats?.overdue_amount) || 0,
+      overdueAmount: toApi(fromDbSum(overdueStats?.overdue_amount)),
       period
     }));
   } catch (error) {
@@ -162,7 +167,11 @@ router.get('/:id', requirePermission('supplier_invoices.view'), async (req, res,
       .where('invoice_id', invoice.id)
       .orderBy('payment_date', 'desc');
 
-    res.json(successResponse({ ...invoice, items, payments }));
+    res.json(successResponse({
+      ...invoiceToApi(invoice),
+      items: rowsToApi(items, MONEY_COLUMNS.supplier_invoice_items),
+      payments: rowsToApi(payments, MONEY_COLUMNS.supplier_payments),
+    }));
   } catch (error) {
     next(error);
   }
@@ -185,17 +194,20 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
       if (!item?.product_id || quantity === null || quantity <= 0 || unitCost === null || unitCost < 0) {
         throw new ApiError(400, 'VALIDATION_ERROR', 'Each item needs a product, a quantity above zero and a unit cost of zero or more');
       }
-      return { ...item, quantity, unit_cost: roundMoney(unitCost), line_total: roundMoney(quantity * unitCost) };
+      // In pesewas: the line total is the quantity times the cost as entered
+      return { ...item, quantity, unit_cost: toPesewas(unitCost), line_total: toPesewas(quantity * unitCost) };
     });
 
-    const taxAmount = parseNumber(req.body.tax_amount || 0);
-    const discountAmount = parseNumber(req.body.discount_amount || 0);
-    if (taxAmount === null || taxAmount < 0 || discountAmount === null || discountAmount < 0) {
+    const taxCedis = parseNumber(req.body.tax_amount || 0);
+    const discountCedis = parseNumber(req.body.discount_amount || 0);
+    if (taxCedis === null || taxCedis < 0 || discountCedis === null || discountCedis < 0) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Tax and discount must be zero or more'));
     }
+    const taxAmount = toPesewas(taxCedis);
+    const discountAmount = toPesewas(discountCedis);
 
-    const subtotal = roundMoney(invoiceItems.reduce((sum, item) => sum + item.line_total, 0));
-    const totalAmount = roundMoney(subtotal + taxAmount - discountAmount);
+    const subtotal = sum(invoiceItems.map(item => item.line_total));
+    const totalAmount = subtotal + taxAmount - discountAmount;
     if (totalAmount < 0) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'The discount is more than the invoice total'));
     }
@@ -225,12 +237,12 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
         status: 'draft',
         invoice_date: invoice_date || new Date().toISOString().split('T')[0],
         due_date: due_date || null,
-        subtotal,
-        tax_amount: roundMoney(taxAmount),
-        discount_amount: roundMoney(discountAmount),
-        total_amount: totalAmount,
-        amount_paid: 0,
-        balance_due: totalAmount,
+        subtotal: toDb(subtotal),
+        tax_amount: toDb(taxAmount),
+        discount_amount: toDb(discountAmount),
+        total_amount: toDb(totalAmount),
+        amount_paid: toDb(0),
+        balance_due: toDb(totalAmount),
         notes: notes || null,
         created_by: req.user.id,
         created_at: now(),
@@ -247,8 +259,8 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
           grn_item_id: item.grn_item_id || null,
           description: item.description || null,
           quantity: item.quantity,
-          unit_cost: item.unit_cost,
-          line_total: item.line_total,
+          unit_cost: toDb(item.unit_cost),
+          line_total: toDb(item.line_total),
           created_at: now()
         });
       }
@@ -260,8 +272,9 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
         entityType: 'supplier_invoice',
         entityId: invoice.id,
         action: 'create',
-        description: `Created supplier invoice ${invoice.invoice_number} for ${totalAmount.toFixed(2)}`,
-        newValues: { invoice_number: invoice.invoice_number, supplier_id, total_amount: totalAmount },
+        description: `Created supplier invoice ${invoice.invoice_number} for ${formatPlain(totalAmount)}`,
+        // Audit entries keep cedis
+        newValues: { invoice_number: invoice.invoice_number, supplier_id, total_amount: toApi(totalAmount) },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
@@ -269,7 +282,7 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
       return invoice;
     });
 
-    res.status(201).json(successResponse(invoice));
+    res.status(201).json(successResponse(invoiceToApi(invoice)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -308,8 +321,8 @@ router.post('/:id/post', requirePermission('supplier_invoices.manage'), async (r
         .update({
           // Rounded to the pesewa every time: unrounded REAL sums drifted,
           // and a fully paid supplier was listed as owing 0.0000000001
-          total_invoiced: trx.raw(roundMoneySql('COALESCE(total_invoiced, 0) + ?'), [invoice.total_amount]),
-          balance_due: trx.raw(roundMoneySql('COALESCE(balance_due, 0) + ?'), [invoice.total_amount]),
+          total_invoiced: trx.raw(moneySql('COALESCE(total_invoiced, 0) + ?'), [toDb(fromDb(invoice.total_amount))]),
+          balance_due: trx.raw(moneySql('COALESCE(balance_due, 0) + ?'), [toDb(fromDb(invoice.total_amount))]),
           last_invoice_date: invoice.invoice_date,
           updated_at: now()
         });
@@ -321,7 +334,7 @@ router.post('/:id/post', requirePermission('supplier_invoices.manage'), async (r
         entityType: 'supplier_invoice',
         entityId: id,
         action: 'post',
-        description: `Posted supplier invoice ${invoice.invoice_number} for ${invoice.total_amount}`,
+        description: `Posted supplier invoice ${invoice.invoice_number} for ${formatPlain(fromDbOr0(invoice.total_amount))}`,
         oldValues: { status: 'draft' },
         newValues: { status: 'posted' },
         ipAddress: req.ip || req.connection?.remoteAddress,
@@ -331,7 +344,7 @@ router.post('/:id/post', requirePermission('supplier_invoices.manage'), async (r
       return trx('supplier_invoices').where('id', id).first();
     });
 
-    res.json(successResponse(updated));
+    res.json(successResponse(invoiceToApi(updated)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -358,7 +371,7 @@ router.post('/:id/cancel', requirePermission('supplier_invoices.void'), async (r
       }
       // Cancelling would take the invoice off the account but leave its
       // payments counted as paid (the app only cancels drafts)
-      if ((parseFloat(invoice.amount_paid) || 0) > 0) {
+      if (fromDbOr0(invoice.amount_paid) > 0) {
         throw new ApiError(409, 'INVOICE_HAS_PAYMENTS',
           'This invoice has payments recorded against it, so it can\'t be cancelled. Void it instead.');
       }
@@ -387,8 +400,8 @@ router.post('/:id/cancel', requirePermission('supplier_invoices.void'), async (r
           .where('supplier_id', invoice.supplier_id)
           .where('organization_id', req.organizationId)
           .update({
-            total_invoiced: trx.raw(roundMoneySql('COALESCE(total_invoiced, 0) - ?'), [invoice.total_amount]),
-            balance_due: trx.raw(roundMoneySql('COALESCE(balance_due, 0) - ?'), [invoice.balance_due]),
+            total_invoiced: trx.raw(moneySql('COALESCE(total_invoiced, 0) - ?'), [toDb(fromDb(invoice.total_amount))]),
+            balance_due: trx.raw(moneySql('COALESCE(balance_due, 0) - ?'), [toDb(fromDb(invoice.balance_due))]),
             updated_at: now()
           });
       }
@@ -396,7 +409,7 @@ router.post('/:id/cancel', requirePermission('supplier_invoices.void'), async (r
       return trx('supplier_invoices').where('id', id).first();
     });
 
-    res.json(successResponse(updated));
+    res.json(successResponse(invoiceToApi(updated)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -462,9 +475,9 @@ router.put('/:id/void', requirePermission('supplier_invoices.void'), async (req,
         await trx('supplier_accounts')
           .where('id', account.id)
           .update({
-            total_invoiced: Math.max(0, roundMoney(parseFloat(account.total_invoiced) - parseFloat(invoice.total_amount))),
-            total_paid: Math.max(0, roundMoney(parseFloat(account.total_paid) - parseFloat(invoice.amount_paid))),
-            balance_due: Math.max(0, roundMoney(parseFloat(account.balance_due) - parseFloat(invoice.balance_due))),
+            total_invoiced: toDb(Math.max(0, fromDbOr0(account.total_invoiced) - fromDbOr0(invoice.total_amount))),
+            total_paid: toDb(Math.max(0, fromDbOr0(account.total_paid) - fromDbOr0(invoice.amount_paid))),
+            balance_due: toDb(Math.max(0, fromDbOr0(account.balance_due) - fromDbOr0(invoice.balance_due))),
             updated_at: now()
           });
       }
@@ -484,7 +497,7 @@ router.put('/:id/void', requirePermission('supplier_invoices.void'), async (req,
         entityId: id,
         action: 'void',
         description: `Voided supplier invoice ${invoice.invoice_number} - ${reason}`,
-        oldValues: { status: invoice.status, total_amount: invoice.total_amount },
+        oldValues: { status: invoice.status, total_amount: toApi(fromDb(invoice.total_amount)) },
         newValues: { status: 'voided', void_reason: reason },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
@@ -493,7 +506,7 @@ router.put('/:id/void', requirePermission('supplier_invoices.void'), async (req,
       return trx('supplier_invoices').where('id', id).first();
     });
 
-    res.json(successResponse(updated));
+    res.json(successResponse(invoiceToApi(updated)));
   } catch (error) {
     handleRouteError(error, res, next);
   }

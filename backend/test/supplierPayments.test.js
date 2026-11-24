@@ -41,7 +41,7 @@ describe('Supplier invoices and payments', () => {
   }
 
   async function account() {
-    return t.db('supplier_accounts').where('supplier_id', supplier.id).first();
+    return t.cedisRow('supplier_accounts', await t.db('supplier_accounts').where('supplier_id', supplier.id).first());
   }
 
   it('computes subtotal and total from the items', async () => {
@@ -50,7 +50,8 @@ describe('Supplier invoices and payments', () => {
     assert.equal(invoice.subtotal, 23.8);
     assert.equal(invoice.total_amount, 25);
     assert.equal(invoice.balance_due, 25);
-    const items = await t.db('supplier_invoice_items').where('invoice_id', invoice.id).orderBy('line_total');
+    const items = (await t.db('supplier_invoice_items').where('invoice_id', invoice.id).orderBy('line_total'))
+      .map((item) => t.cedisRow('supplier_invoice_items', item));
     assert.deepEqual(items.map((i) => i.line_total), [3.3, 20.5]);
   });
 
@@ -66,7 +67,7 @@ describe('Supplier invoices and payments', () => {
 
     assert.equal(status, 201, JSON.stringify(body));
     assert.equal(body.data.supplier_id, supplier.id);
-    const updated = await t.db('supplier_invoices').where('id', invoice.id).first();
+    const updated = t.cedisRow('supplier_invoices', await t.db('supplier_invoices').where('id', invoice.id).first());
     assert.equal(updated.amount_paid, 10);
     assert.equal(updated.balance_due, 13.8);
     assert.equal(updated.status, 'partial');
@@ -85,7 +86,7 @@ describe('Supplier invoices and payments', () => {
     const results = await Promise.all([pay(), pay()]);
 
     assert.deepEqual(results.map((r) => r.status).sort(), [201, 400]);
-    const updated = await t.db('supplier_invoices').where('id', invoice.id).first();
+    const updated = t.cedisRow('supplier_invoices', await t.db('supplier_invoices').where('id', invoice.id).first());
     assert.equal(updated.amount_paid, 15);
     assert.equal(await t.count('supplier_payments', { invoice_id: invoice.id }), 1);
   });

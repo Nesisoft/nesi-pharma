@@ -29,8 +29,12 @@ These produce wrong numbers or lost data today. Do them before new features.
      permission; purchase-order and held-cart totals computed line by line on the server;
      supplier account running totals rounded in SQL; a part-paid supplier invoice can't
      be cancelled; the refund dialog shows the server's amounts (`POST /returns/preview`).
-   - Step 2: store whole pesewas (migration 029, REAL columns holding integers, guard
-     triggers, a `database_info` money_unit marker); the API's JSON stays in cedis.
+   - Done (step 2): money stored as whole pesewas (migration 029: REAL columns holding
+     integers, guard triggers, a `database_info` money_unit marker, chunked with progress
+     so the desktop app keeps waiting on big databases; return lines and supplier
+     accounts repaired). The server works in pesewas through `utils/moneyDb.js`; the
+     API's JSON stays in cedis. Customer totals are worked out on read. /sync import and
+     push removed.
    - Step 3: allocate each sale's total over its lines (`sale_items.paid_amount`) so
      refunds, receipts and reports read the same exact numbers.
    - Step 4: one formatter (`formatMoney`, 'GHS 1,250.50') across the app.

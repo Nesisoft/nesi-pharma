@@ -3,7 +3,9 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
-import { successResponse, handleRouteError, roundMoney, today as localToday, ApiError } from '../utils/helpers.js';
+import { successResponse, handleRouteError, today as localToday, ApiError } from '../utils/helpers.js';
+import { roundHalfAwayFromZero } from '../constants/money.js';
+import { fromDbOr0, fromDbSum, toApi, rowsToApi, moneyToApi } from '../utils/moneyDb.js';
 import { STOCK_STATUS, needsReorder } from '../constants/stockLevels.js';
 import {
   PERIOD_LABELS,
@@ -30,6 +32,10 @@ import {
   growth,
   margin,
   roundQuantity,
+  TOTALS_MONEY,
+  LINE_MONEY,
+  HOUR_MONEY,
+  paymentsToApi,
 } from '../services/salesMetrics.js';
 import { productStockLevels, byUrgency, SELLABLE_BATCH, EXPIRED_BATCH } from '../services/stockLevels.js';
 
@@ -54,6 +60,12 @@ const financialOnly = (req, object) => (canSeeFinancial(req) ? object : omit(obj
 
 const periodWindow = (period, fallback) => localPeriod(period === undefined || period === '' ? fallback : String(period));
 
+// Money is worked out in pesewas (salesMetrics, utils/moneyDb.js) and sent
+// in cedis: toApi / moneyToApi where each answer is built
+const round = (pesewas) => roundHalfAwayFromZero(pesewas) || 0;
+// The sum of a money column times a quantity over rows, in pesewas
+const sumOf = (rows, quantity, price) => rows.reduce((sum, row) => sum + (Number(row[quantity]) || 0) * fromDbOr0(row[price]), 0);
+
 // GET /api/v1/reports/dashboard-stats
 // Sales figures need reports.view_basic or dashboard.view_analytics; the
 // stock figures are also shown to users who can see stock (inventory.view).
@@ -73,11 +85,11 @@ router.get(
         .select('s.id', 's.sale_number', 's.sale_date', 's.total_amount', 's.refund_total', 's.net_amount', 's.payment_method', 's.status');
       sales = {
         // Net: sales made today less refunds made today
-        todaySales: today.netRevenue,
-        todayGrossSales: today.totalRevenue,
-        todayRefunds: today.totalRefunds,
+        todaySales: toApi(today.netRevenue),
+        todayGrossSales: toApi(today.totalRevenue),
+        todayRefunds: toApi(today.totalRefunds),
         todayTransactions: today.transactions,
-        recentSales,
+        recentSales: rowsToApi(recentSales, ['total_amount', 'refund_total', 'net_amount']),
       };
     }
 
@@ -134,7 +146,7 @@ router.get(
     const scope = await reportScope(db, req);
     const days = intParam(req.query.days, { name: 'days', min: 1, max: 366, fallback: 7 });
     const rows = await dailyTrend(db, scope, lastDays(days));
-    return rows.map((row) => financialOnly(req, row));
+    return rows.map((row) => financialOnly(req, moneyToApi(row, LINE_MONEY)));
   })
 );
 
@@ -152,16 +164,16 @@ router.get(
     return {
       ...windowDates(window),
       days: window.days,
-      ...current,
-      avgDailyRevenue: roundMoney(current.netRevenue / window.days),
-      avgDailyProfit: roundMoney(current.grossProfit / window.days),
+      ...moneyToApi(current, TOTALS_MONEY),
+      avgDailyRevenue: toApi(current.netRevenue / window.days),
+      avgDailyProfit: toApi(current.grossProfit / window.days),
       // Against the same number of days just before (null: nothing to compare with)
       revenueGrowth: growth(current.netRevenue, previous.netRevenue),
       profitGrowth: growth(current.grossProfit, previous.grossProfit),
       previous: {
         ...windowDates(before),
-        netRevenue: previous.netRevenue,
-        grossProfit: previous.grossProfit,
+        netRevenue: toApi(previous.netRevenue),
+        grossProfit: toApi(previous.grossProfit),
       },
     };
   })
@@ -182,7 +194,7 @@ router.get(
 
     return categories.map((category) => ({
       name: category.name,
-      value: category.grossSales,
+      value: toApi(category.grossSales),
       quantity: category.unitsSold,
       percentage: total > 0 ? ((category.grossSales / total) * 100).toFixed(1) : '0.0',
     }));
@@ -201,16 +213,16 @@ router.get(
 
     return {
       ...windowDates(window),
-      totalRevenue: totals.totalRevenue,
-      totalDiscounts: totals.totalDiscounts,
-      totalRefunds: totals.totalRefunds,
+      totalRevenue: toApi(totals.totalRevenue),
+      totalDiscounts: toApi(totals.totalDiscounts),
+      totalRefunds: toApi(totals.totalRefunds),
       refundCount: totals.refundCount,
-      netRevenue: totals.netRevenue,
+      netRevenue: toApi(totals.netRevenue),
       totalTransactions: totals.transactions,
-      averageTransaction: totals.averageTransaction,
+      averageTransaction: toApi(totals.averageTransaction),
       itemsSold: totals.itemsSold,
-      paymentBreakdown: await paymentBreakdown(db, scope, window),
-      dailyTrend: trend.map((row) => omit(row, ['cost', 'profit'])),
+      paymentBreakdown: paymentsToApi(await paymentBreakdown(db, scope, window)),
+      dailyTrend: trend.map((row) => omit(moneyToApi(row, LINE_MONEY), ['cost', 'profit'])),
     };
   })
 );
@@ -234,7 +246,7 @@ router.get(
       .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue)
       .slice(0, limit);
 
-    return products.map((product) => financialOnly(req, product));
+    return products.map((product) => financialOnly(req, moneyToApi(product, LINE_MONEY)));
   })
 );
 
@@ -257,7 +269,7 @@ router.get(
         status: level.status,
         expiredStock: level.expiredStock,
         batchCount: level.batchCount,
-        ...(showCost ? { costPrice: level.unitCost } : {}),
+        ...(showCost ? { costPrice: toApi(level.unitCost) } : {}),
       }));
   })
 );
@@ -323,22 +335,22 @@ router.get(
     const categoryBreakdown = {};
     for (const category of categories) {
       categoryBreakdown[category.category] = {
-        costValue: roundMoney(Number(category.cost_value) || 0),
-        retailValue: roundMoney(Number(category.retail_value) || 0),
+        costValue: toApi(fromDbSum(category.cost_value)),
+        retailValue: toApi(fromDbSum(category.retail_value)),
         units: Number(category.units) || 0,
       };
     }
 
-    const totalCostValue = roundMoney(Number(summary.cost_value) || 0);
-    const totalRetailValue = roundMoney(Number(summary.retail_value) || 0);
+    const totalCostValue = round(fromDbSum(summary.cost_value));
+    const totalRetailValue = round(fromDbSum(summary.retail_value));
     return {
-      totalCostValue,
-      totalRetailValue,
-      ...(canSeeFinancial(req) ? { potentialProfit: roundMoney(totalRetailValue - totalCostValue) } : {}),
+      totalCostValue: toApi(totalCostValue),
+      totalRetailValue: toApi(totalRetailValue),
+      ...(canSeeFinancial(req) ? { potentialProfit: toApi(totalRetailValue - totalCostValue) } : {}),
       totalItems: Number(summary.items) || 0,
       totalUnits: Number(summary.units) || 0,
-      expiredCostValue: roundMoney(Number(summary.expired_cost) || 0),
-      expiredRetailValue: roundMoney(Number(summary.expired_retail) || 0),
+      expiredCostValue: toApi(fromDbSum(summary.expired_cost)),
+      expiredRetailValue: toApi(fromDbSum(summary.expired_retail)),
       expiredUnits: Number(summary.expired_units) || 0,
       categoryBreakdown,
     };
@@ -351,7 +363,8 @@ router.get(
   requirePermission('reports.view_advanced'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
-    return salesByHour(db, scope, periodWindow(req.query.period, 'week'));
+    const hours = await salesByHour(db, scope, periodWindow(req.query.period, 'week'));
+    return hours.map((hour) => moneyToApi(hour, HOUR_MONEY));
   })
 );
 
@@ -363,11 +376,11 @@ router.get(
     const scope = await reportScope(db, req);
     const totals = await salesTotals(db, scope, periodWindow(req.query.period, 'month'));
     return {
-      totalRevenue: totals.totalRevenue,
-      totalRefunds: totals.totalRefunds,
-      netRevenue: totals.netRevenue,
-      totalCost: totals.totalCost,
-      grossProfit: totals.grossProfit,
+      totalRevenue: toApi(totals.totalRevenue),
+      totalRefunds: toApi(totals.totalRefunds),
+      netRevenue: toApi(totals.netRevenue),
+      totalCost: toApi(totals.totalCost),
+      grossProfit: toApi(totals.grossProfit),
       profitMargin: margin(totals.grossProfit, totals.netRevenue, 2),
     };
   })
@@ -391,16 +404,17 @@ router.get(
 
     const totalGross = categories.reduce((sum, category) => sum + category.grossSales, 0);
     const totalRefunds = categories.reduce((sum, category) => sum + category.refunds, 0);
+    const totalCost = categories.reduce((sum, category) => sum + category.cost, 0);
     const totals = {
-      totalRevenue: roundMoney(totalGross),
-      totalRefunds: roundMoney(totalRefunds),
-      netRevenue: roundMoney(totalGross - totalRefunds),
+      totalRevenue: toApi(totalGross),
+      totalRefunds: toApi(totalRefunds),
+      netRevenue: toApi(totalGross - totalRefunds),
       totalQuantity: roundQuantity(categories.reduce((sum, category) => sum + category.quantity, 0)),
       totalCategories: categories.length,
     };
     if (canSeeFinancial(req)) {
-      totals.totalCost = roundMoney(categories.reduce((sum, category) => sum + category.cost, 0));
-      totals.totalProfit = roundMoney(totals.netRevenue - totals.totalCost);
+      totals.totalCost = toApi(totalCost);
+      totals.totalProfit = toApi(totalGross - totalRefunds - totalCost);
     }
 
     return {
@@ -408,11 +422,11 @@ router.get(
         financialOnly(req, {
           category: category.category,
           quantity: category.quantity,
-          grossSales: category.grossSales,
-          refunds: category.refunds,
-          revenue: category.revenue,
-          cost: category.cost,
-          profit: category.profit,
+          grossSales: toApi(category.grossSales),
+          refunds: toApi(category.refunds),
+          revenue: toApi(category.revenue),
+          cost: toApi(category.cost),
+          profit: toApi(category.profit),
           profitMargin: category.profitMargin,
           // Share of gross sales, so it is never negative
           revenuePercentage: totalGross > 0 ? ((category.grossSales / totalGross) * 100).toFixed(1) : '0.0',
@@ -481,8 +495,8 @@ router.get(
         category: b.category || 'Uncategorized',
         batchNumber: b.batch_number,
         quantity: b.quantity_in_stock || 0,
-        ...(showCost ? { costPrice: parseFloat(b.cost_price) || 0 } : {}),
-        sellingPrice: parseFloat(b.selling_price) || 0,
+        ...(showCost ? { costPrice: toApi(fromDbOr0(b.cost_price)) } : {}),
+        sellingPrice: toApi(fromDbOr0(b.selling_price)),
         expiryDate: b.expiry_date,
         expiryStatus,
         daysUntilExpiry,
@@ -493,10 +507,8 @@ router.get(
       totalBatches: formattedBatches.length,
       totalProducts: new Set(batches.map((b) => b.product_name)).size,
       totalUnits: formattedBatches.reduce((sum, b) => sum + (b.quantity || 0), 0),
-      ...(showCost
-        ? { totalCostValue: roundMoney(formattedBatches.reduce((sum, b) => sum + (b.quantity * b.costPrice || 0), 0)) }
-        : {}),
-      totalRetailValue: roundMoney(formattedBatches.reduce((sum, b) => sum + (b.quantity * b.sellingPrice || 0), 0)),
+      ...(showCost ? { totalCostValue: toApi(sumOf(batches, 'quantity_in_stock', 'cost_price')) } : {}),
+      totalRetailValue: toApi(sumOf(batches, 'quantity_in_stock', 'selling_price')),
       expiredBatches: formattedBatches.filter((b) => b.expiryStatus === 'expired').length,
       criticalBatches: formattedBatches.filter((b) => b.expiryStatus === 'critical').length,
     };
@@ -551,8 +563,8 @@ router.get(
         batchNumber: item.batch_number,
         expiryDate: item.expiry_date,
         currentStock: item.quantity_in_stock || 0,
-        sellingPrice: parseFloat(item.selling_price) || 0,
-        ...(showCost ? { costPrice: parseFloat(item.cost_price) || 0 } : {}),
+        sellingPrice: toApi(fromDbOr0(item.selling_price)),
+        ...(showCost ? { costPrice: toApi(fromDbOr0(item.cost_price)) } : {}),
         daysUntilExpiry,
         isExpired: daysUntilExpiry < 0,
       };
@@ -619,16 +631,16 @@ router.get(
         ...figureLine(figure),
       }))
       .sort((a, b) => (financial ? b.profit - a.profit : 0) || b.revenue - a.revenue);
-    const products = ranked.map((product) => financialOnly(req, omit(product, ['quantity', 'unitsSold'])));
+    const products = ranked.map((product) => financialOnly(req, omit(moneyToApi(product, LINE_MONEY), ['quantity', 'unitsSold'])));
 
     // Totals for the whole period (the same figures as profit-analysis)
     const totals = await salesTotals(db, scope, window);
     const summary = financialOnly(req, {
-      totalRevenue: totals.totalRevenue,
-      totalRefunds: totals.totalRefunds,
-      netRevenue: totals.netRevenue,
-      totalCost: totals.totalCost,
-      totalProfit: totals.grossProfit,
+      totalRevenue: toApi(totals.totalRevenue),
+      totalRefunds: toApi(totals.totalRefunds),
+      netRevenue: toApi(totals.netRevenue),
+      totalCost: toApi(totals.totalCost),
+      totalProfit: toApi(totals.grossProfit),
       avgProfitMargin: totals.profitMargin,
     });
     if (!financial) {
@@ -675,10 +687,11 @@ router.get(
       .select(columns)
       .orderBy('i.expiry_date', 'asc');
 
-    const value = (items) => roundMoney(items.reduce((sum, item) => sum + item.quantity_in_stock * item.selling_price, 0));
+    const value = (items) => toApi(sumOf(items, 'quantity_in_stock', 'selling_price'));
+    const itemsToApi = (items) => rowsToApi(items, ['selling_price']);
     return {
-      expired: { items: expired, count: expired.length, value: value(expired) },
-      expiring_soon: { items: expiringSoon, count: expiringSoon.length, value: value(expiringSoon), days_ahead: daysAhead },
+      expired: { items: itemsToApi(expired), count: expired.length, value: value(expired) },
+      expiring_soon: { items: itemsToApi(expiringSoon), count: expiringSoon.length, value: value(expiringSoon), days_ahead: daysAhead },
     };
   })
 );
@@ -755,20 +768,21 @@ router.get(
       group.batches.push({
         batchNumber: item.batch_number,
         quantity,
-        ...(showCost ? { costPrice: parseFloat(item.cost_price) || 0 } : {}),
-        sellingPrice: parseFloat(item.selling_price) || 0,
+        ...(showCost ? { costPrice: toApi(fromDbOr0(item.cost_price)) } : {}),
+        sellingPrice: toApi(fromDbOr0(item.selling_price)),
         expiryDate: item.expiry_date,
       });
+      // In pesewas until the answer is built
       group.totalQuantity += quantity;
-      group.totalCostValue += quantity * (parseFloat(item.cost_price) || 0);
-      group.totalRetailValue += quantity * (parseFloat(item.selling_price) || 0);
+      group.totalCostValue += quantity * fromDbOr0(item.cost_price);
+      group.totalRetailValue += quantity * fromDbOr0(item.selling_price);
     }
 
     const products = Object.values(productGroups).map((product) => {
       const rounded = {
         ...product,
-        totalCostValue: roundMoney(product.totalCostValue),
-        totalRetailValue: roundMoney(product.totalRetailValue),
+        totalCostValue: toApi(product.totalCostValue),
+        totalRetailValue: toApi(product.totalRetailValue),
       };
       return showCost ? rounded : omit(rounded, ['totalCostValue']);
     });
@@ -779,9 +793,9 @@ router.get(
         totalProducts: products.length,
         totalUnits: products.reduce((sum, p) => sum + p.totalQuantity, 0),
         ...(showCost
-          ? { totalCostValue: roundMoney(Object.values(productGroups).reduce((sum, p) => sum + p.totalCostValue, 0)) }
+          ? { totalCostValue: toApi(Object.values(productGroups).reduce((sum, p) => sum + p.totalCostValue, 0)) }
           : {}),
-        totalRetailValue: roundMoney(Object.values(productGroups).reduce((sum, p) => sum + p.totalRetailValue, 0)),
+        totalRetailValue: toApi(Object.values(productGroups).reduce((sum, p) => sum + p.totalRetailValue, 0)),
         thresholdDays: days,
       },
     };
@@ -818,14 +832,14 @@ router.get(
       return financialOnly(req, {
         label,
         ...windowDates(range),
-        totalRevenue: totals.totalRevenue,
-        totalRefunds: totals.totalRefunds,
-        netRevenue: totals.netRevenue,
+        totalRevenue: toApi(totals.totalRevenue),
+        totalRefunds: toApi(totals.totalRefunds),
+        netRevenue: toApi(totals.netRevenue),
         transactions: totals.transactions,
         itemsSold: totals.itemsSold,
-        avgTransaction: totals.averageTransaction,
-        cost: totals.totalCost,
-        profit: totals.grossProfit,
+        avgTransaction: toApi(totals.averageTransaction),
+        cost: toApi(totals.totalCost),
+        profit: toApi(totals.grossProfit),
         profitMargin: totals.profitMargin,
       });
     };

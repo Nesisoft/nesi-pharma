@@ -20,7 +20,7 @@ describe('Batch prices', () => {
 
   async function priceOf(batch) {
     const row = await t.db('inventory').where('id', batch.id).first('selling_price', 'cost_price');
-    return row;
+    return t.cedisRow('inventory', row);
   }
 
   it('refuses a selling price with 3 decimals, text, a negative or zero, and keeps the old price', async () => {
