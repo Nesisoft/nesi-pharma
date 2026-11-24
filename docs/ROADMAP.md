@@ -155,10 +155,9 @@ supplier returns with credit notes, reorder-to-PO.
   - The backend is plain JavaScript in `resources/backend`, so someone can still edit
     it, start the app with `--remote-debugging-port` or `--inspect`, run it as Node
     (`ELECTRON_RUN_AS_NODE`; the Electron fuses are left at their defaults, and turning them
-    off needs a full installer and update test), or start an installed app with
-    `NODE_ENV=development` and `BACKEND_URL` (`isDev` in `electron/main.js` reads
-    `NODE_ENV`, so it then uses a backend of their own). Client-side licensing can't stop
-    code changes; fuses, `isDev` by `app.isPackaged` only, and code signing raise the bar.
+    off needs a full installer and update test). Client-side licensing can't stop code
+    changes; fuses and code signing raise the bar. (Since 1.4.0 an installed app is never
+    a development run, so it ignores `NODE_ENV` and `BACKEND_URL`: `electron/runMode.js`.)
   - A PC clock set back keeps a lease running (it never counts from before the licence
     was issued, and a check online ends the trick).
   - Limits (users, branches, products) aren't checked (see section 4); a downgraded

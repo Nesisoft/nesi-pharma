@@ -51,7 +51,10 @@ changes to backups/restore (they rely on Windows file locking).
   `ipcRenderer.sendSync('backend:getConnection')` in the preload; `src/api/client.js`
   sends `X-Client-Token` on every request. The backend rejects requests without it
   (except `/api/v1/health`) and non-loopback `Host` headers.
-- `BACKEND_URL=http://127.0.0.1:3001` (dev only) makes Electron use a backend you started.
+- `BACKEND_URL=http://127.0.0.1:3001` (development runs only) makes Electron use a backend
+  you started. Development runs are decided by `app.isPackaged` only (`electron/runMode.js`):
+  an installed app ignores `NODE_ENV` and `BACKEND_URL`. Never decide it by an environment
+  variable.
 - `HOST=0.0.0.0` on the backend is the hook for a future LAN server mode.
 
 ## Permissions (single source of truth)

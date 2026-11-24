@@ -96,10 +96,4 @@ contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
 });
 
-// Expose a minimal node API for checking environment
-contextBridge.exposeInMainWorld('nodeEnv', {
-  isProduction: process.env.NODE_ENV === 'production',
-  isDevelopment: process.env.NODE_ENV !== 'production',
-});
-
 console.log('Preload script loaded successfully');
