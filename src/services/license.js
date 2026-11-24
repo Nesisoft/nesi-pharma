@@ -865,17 +865,19 @@ export const licenceWarnings = (info, now = new Date()) => {
 	const unconfirmed = trustWarning(info, now);
 	if (unconfirmed) warnings.push(unconfirmed);
 	const enforcedKind = enforced?.reason || enforced?.kind;
-	// A licence not confirmed for this PC has its own warning, which says what
-	// is switched off ("Your features still work" would not be true then)
-	const answerSaysItAll = Boolean(unconfirmed) && !ENFORCED_ANSWERS.includes(info.checkStatus);
-	if (SERVER_ANSWERS[info.checkStatus] && info.checkStatus !== enforcedKind && !answerSaysItAll) {
+	// "Activated on another PC" is what the warning about a licence signed for
+	// another PC already says
+	const saidAlready = unconfirmed?.kind === "licence_other_device" && info.checkStatus === "activation_other_device";
+	if (SERVER_ANSWERS[info.checkStatus] && info.checkStatus !== enforcedKind && !saidAlready) {
 		// An answer without a countdown: from before licence enforcement, or
-		// one that is a warning only
+		// one that is a warning only. While the PC is on the free plan anyway
+		// (not confirmed for this PC) the features don't all still work.
+		const stillWork = unconfirmed || info.onFreePlan ? "" : "Your features still work. ";
 		warnings.push({
 			kind: info.checkStatus,
 			severity: ["not_found", "pharmacy_pending"].includes(info.checkStatus) ? "warning" : "error",
 			dismissible: true,
-			message: `${SERVER_ANSWERS[info.checkStatus]} Your features still work. ${answerAction(info.checkStatus)}`,
+			message: `${SERVER_ANSWERS[info.checkStatus]} ${stillWork}${answerAction(info.checkStatus)}`,
 		});
 	}
 	if (info.isExpired && info.checkStatus !== "expired" && enforcedKind !== "expired_offline") {
