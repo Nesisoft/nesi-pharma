@@ -140,12 +140,14 @@ changes to backups/restore (they rely on Windows file locking).
   fails the build instead of every customer PC (`npm run verify:package` re-checks
   `release/win-unpacked`). To move to a newer Node, change `NODE_VERSION` and build with
   that major.
-- If `npm run electron:dev` says "Electron failed to install correctly", the Electron
-  binary was never unpacked (for example after `npm ci --ignore-scripts`, or with
-  `ELECTRON_SKIP_BINARY_DOWNLOAD` set, as CI does). Clear that variable and run
-  `node node_modules/electron/install.js`; with it set, the script silently does nothing.
-  It downloads Electron (about 140 MB) unless an earlier npm install left the zip in
-  `%LOCALAPPDATA%\electron\Cache\<hash>\` - it doesn't use the zip electron-builder caches.
+- Electron (45) no longer downloads its binary when `npm install` runs (Electron 42+): the
+  `electron` command fetches it the first time it runs (`npm run electron:dev`, `npx electron
+  --version`), or run `npx install-electron --no`. It downloads about 140 MB unless the zip is
+  already in `%LOCALAPPDATA%\electron\Cache\<hash>\` (not the zip electron-builder caches).
+  Installer builds are unaffected: electron-builder fetches Electron itself. Since Electron 43,
+  open/save dialogs start in Downloads unless the call passes a folder (`defaultPath`).
+  Sandboxed preloads (all three: `preload.js`, `splashPreload.js`, `closingPreload.js`) may
+  `require('electron')` only, and have no `Buffer` or `setImmediate` (Electron 45).
 - electron-builder never copies the top-level `node_modules` of an `extraResources`
   folder, so `backend/node_modules` has its own entry in `build.extraResources` - keep it.
 - Keep `public/icon.png` (and `build/icons/*.png`) at the size their names say, 512 px for
