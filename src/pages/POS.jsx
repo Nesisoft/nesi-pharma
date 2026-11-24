@@ -17,6 +17,7 @@ import { createSale } from '@/services/sales';
 import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals } from '@/utils/cart';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
+import { formatCurrency } from '@/utils/money';
 
 // Simple unique ID generator for payment splits
 const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -736,7 +737,7 @@ export const POS = () => {
                             </div>
                             <div className="flex justify-between items-center mt-3">
                             <span className="text-lg font-bold text-blue-600">
-                                GHS {product.price}
+                                {formatCurrency(product.price)}
                             </span>
                             <Button size="sm" variant="primary">Add</Button>
                             </div>
@@ -802,17 +803,17 @@ export const POS = () => {
                     <div className="space-y-2">
                         <div className="flex justify-between items-center">
                             <span>Subtotal:</span>
-                            <span>GHS {subtotal.toFixed(2)}</span>
+                            <span>{formatCurrency(subtotal)}</span>
                         </div>
                         {discountAmount > 0 && (
                             <div className="flex justify-between items-center text-green-600">
                                 <span>Discount:</span>
-                                <span>-GHS {discountAmount.toFixed(2)}</span>
+                                <span>-{formatCurrency(discountAmount)}</span>
                             </div>
                         )}
                         <div className="flex justify-between items-center text-lg font-bold border-t pt-2">
                             <span>Total Amount:</span>
-                            <span className="text-blue-600">GHS {total.toFixed(2)}</span>
+                            <span className="text-blue-600">{formatCurrency(total)}</span>
                         </div>
                     </div>
                 </div>
@@ -855,7 +856,7 @@ export const POS = () => {
                         <div className="flex justify-between items-center">
                             <span className="font-medium text-green-900">Change:</span>
                             <span className="text-xl font-bold text-green-600">
-                            GHS {change.toFixed(2)}
+                            {formatCurrency(change)}
                             </span>
                         </div>
                         </div>
@@ -927,7 +928,7 @@ export const POS = () => {
                         }`}>
                             <div className="flex justify-between text-sm mb-1">
                                 <span>Total Entered:</span>
-                                <span className="font-medium">GHS {splitTotal.toFixed(2)}</span>
+                                <span className="font-medium">{formatCurrency(splitTotal)}</span>
                             </div>
                             <div className="flex justify-between text-sm">
                                 <span>{remainingAmount > 0 ? 'Remaining:' : 'Overpaid:'}</span>
@@ -938,7 +939,7 @@ export const POS = () => {
                                             ? 'text-yellow-600'
                                             : 'text-red-600'
                                 }`}>
-                                    GHS {Math.abs(remainingAmount).toFixed(2)}
+                                    {formatCurrency(Math.abs(remainingAmount))}
                                 </span>
                             </div>
                             {splitsBalanced && (
@@ -1105,7 +1106,7 @@ export const POS = () => {
                         <div className="flex justify-between items-center mt-2">
                             <span className="text-slate-600 dark:text-slate-300">Total</span>
                             <span className="font-bold text-blue-600">
-                                GHS {subtotal.toFixed(2)}
+                                {formatCurrency(subtotal)}
                             </span>
                         </div>
                     </div>

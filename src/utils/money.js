@@ -6,7 +6,7 @@
  * 1.10 * 3 is 3.3000000000000003 in JavaScript, which used to reject exact cash.
  */
 
-import { roundMoney, toPesewas, fromPesewas, percentOf } from '../../backend/src/constants/money.js';
+import { roundMoney, toPesewas, fromPesewas, percentOf, formatMoney, formatPlain, multiply, sum } from '../../backend/src/constants/money.js';
 
 // The rules are shared with the backend (backend/src/constants/money.js):
 // round to the pesewa, half away from zero (1.005 -> 1.01, -2.345 -> -2.35)
@@ -20,7 +20,42 @@ export {
     allocate,
     multiply,
     percentOf,
+    sum,
 } from '../../backend/src/constants/money.js';
+
+/**
+ * An amount in cedis (as the API sends it) for the screen: 'GHS 1,250.50',
+ * '-GHS 5.00'; anything that isn't a number shows as 'GHS 0.00'. The one
+ * money formatter of the app, receipts included.
+ */
+export function formatCurrency(amount, currency = 'GHS') {
+    return formatMoney(toPesewas(amount), { currency });
+}
+
+/**
+ * A unit price or cost (cedis, as typed) times a quantity, to the pesewa:
+ * the cost is taken to the pesewa first, as the server stores it (purchase
+ * orders, goods receipts, the till). In cedis.
+ */
+export function lineTotal(unitPrice, quantity) {
+    const price = toPesewas(unitPrice);
+    return Number.isFinite(price) ? fromPesewas(multiply(price, Number(quantity) || 0)) : 0;
+}
+
+/** Amounts in cedis (numbers or typed text; blanks count as 0) added up exactly */
+export function addAmounts(values) {
+    return fromPesewas(sum(values.map((value) => {
+        const pesewas = toPesewas(value);
+        return Number.isFinite(pesewas) ? pesewas : 0;
+    })));
+}
+
+/** An amount in cedis as a plain number, for exports: '1250.50' ('' when there is none) */
+export function formatAmount(amount) {
+    if (amount === null || amount === undefined || amount === '') return '';
+    const pesewas = toPesewas(amount);
+    return Number.isFinite(pesewas) ? formatPlain(pesewas) : '';
+}
 
 /**
  * A price less a percentage, to the pesewa (the discount rounds half away

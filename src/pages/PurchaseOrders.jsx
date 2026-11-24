@@ -32,6 +32,7 @@ import {
   getPOStatistics,
 } from '@/services/purchaseOrders';
 import toast from 'react-hot-toast';
+import { formatCurrency, lineTotal, addAmounts } from '@/utils/money';
 
 export const PurchaseOrders = () => {
   const { userId, branchId, organizationId, user } = useAuth();
@@ -288,14 +289,9 @@ export const PurchaseOrders = () => {
     }
   };
 
-  // Calculate item total
-  const calculateTotal = () => {
-    return poItems.reduce((sum, item) => {
-      const qty = parseInt(item.quantity) || 0;
-      const cost = parseFloat(item.unit_cost) || 0;
-      return sum + (qty * cost);
-    }, 0);
-  };
+  // The order's estimated cost, as the server works it out (unit costs to the
+  // pesewa, line by line)
+  const calculateTotal = () => addAmounts(poItems.map((item) => lineTotal(item.unit_cost || 0, parseInt(item.quantity) || 0)));
 
   // Table columns
   const columns = [
@@ -317,7 +313,7 @@ export const PurchaseOrders = () => {
     },
     {
       header: 'Est. Value',
-      render: (row) => `GHS ${(row.total_estimated_cost || 0).toFixed(2)}`,
+      render: (row) => formatCurrency(row.total_estimated_cost || 0),
     },
     {
       header: 'Expected Date',
@@ -444,7 +440,7 @@ export const PurchaseOrders = () => {
               </div>
               <div>
                 <p className="text-sm text-slate-500">Total Value</p>
-                <p className="text-xl font-bold">GHS {(statistics.totalValue || 0).toFixed(2)}</p>
+                <p className="text-xl font-bold">{formatCurrency(statistics.totalValue || 0)}</p>
               </div>
             </div>
           </Card>
@@ -580,7 +576,7 @@ export const PurchaseOrders = () => {
           <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4">
             <div className="flex justify-between items-center">
               <span className="font-medium">Estimated Total:</span>
-              <span className="text-xl font-bold">GHS {calculateTotal().toFixed(2)}</span>
+              <span className="text-xl font-bold">{formatCurrency(calculateTotal())}</span>
             </div>
           </div>
 
@@ -703,10 +699,10 @@ export const PurchaseOrders = () => {
                           </span>
                         </td>
                         <td className="text-right px-4 py-2">
-                          GHS {item.unit_cost.toFixed(2)}
+                          {formatCurrency(item.unit_cost)}
                         </td>
                         <td className="text-right px-4 py-2 font-medium">
-                          GHS {(item.expected_quantity * item.unit_cost).toFixed(2)}
+                          {formatCurrency(lineTotal(item.unit_cost, item.expected_quantity))}
                         </td>
                       </tr>
                     ))}
@@ -717,7 +713,7 @@ export const PurchaseOrders = () => {
                         Estimated Total:
                       </td>
                       <td className="text-right px-4 py-2">
-                        GHS {viewingPO.total_estimated_cost.toFixed(2)}
+                        {formatCurrency(viewingPO.total_estimated_cost)}
                       </td>
                     </tr>
                   </tfoot>

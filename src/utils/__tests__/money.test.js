@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { roundMoney, compareMoney, sumMoney, changeDue, discountedPrice, MONEY_TOLERANCE } from '../money';
+import { roundMoney, compareMoney, sumMoney, changeDue, discountedPrice, formatCurrency, formatAmount, lineTotal, addAmounts, MONEY_TOLERANCE } from '../money';
 
 describe('roundMoney', () => {
   it('removes float noise from totals', () => {
@@ -87,5 +87,44 @@ describe('discountedPrice', () => {
       const price = discountedPrice(13.37, percent);
       expect(Math.round(price * 100) / 100).toBe(price);
     }
+  });
+});
+
+describe('formatCurrency (the one money formatter)', () => {
+  it('shows cedis with thousands separators and 2 decimals', () => {
+    expect(formatCurrency(1250.5)).toBe('GHS 1,250.50');
+    expect(formatCurrency('12.5')).toBe('GHS 12.50');
+    expect(formatCurrency(1234567.891)).toBe('GHS 1,234,567.89');
+    expect(formatCurrency(-5)).toBe('-GHS 5.00');
+    expect(formatCurrency(3.3000000000000003)).toBe('GHS 3.30');
+    expect(formatCurrency(1.005)).toBe('GHS 1.01');
+  });
+
+  it('shows nothing that is not a number as GHS 0.00', () => {
+    expect(formatCurrency(null)).toBe('GHS 0.00');
+    expect(formatCurrency(undefined)).toBe('GHS 0.00');
+    expect(formatCurrency('abc')).toBe('GHS 0.00');
+  });
+});
+
+describe('formatAmount (exports)', () => {
+  it('writes plain amounts', () => {
+    expect(formatAmount(1250.5)).toBe('1250.50');
+    expect(formatAmount(-0.5)).toBe('-0.50');
+    expect(formatAmount(null)).toBe('');
+    expect(formatAmount('abc')).toBe('');
+  });
+});
+
+describe('lineTotal and addAmounts (the server rules for forms)', () => {
+  it('takes the unit cost to the pesewa, then times the quantity', () => {
+    expect(lineTotal(1.15, 30)).toBe(34.5);
+    expect(lineTotal('0.125', 1000)).toBe(130); // 0.13 x 1000, as stored
+    expect(lineTotal('', 3)).toBe(0);
+  });
+
+  it('adds amounts exactly, blanks as 0', () => {
+    expect(addAmounts([0.1, 0.2])).toBe(0.3);
+    expect(addAmounts(['1.10', '', 2.2, -0.3])).toBe(3);
   });
 });

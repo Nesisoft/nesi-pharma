@@ -1,4 +1,4 @@
-import { roundMoney } from './money';
+import { toPesewas, fromPesewas, multiply, percentOf, sum } from './money';
 
 /**
  * Pure POS cart operations. Each takes the current cart and returns a new array without
@@ -99,15 +99,22 @@ export function mergeCartLines(items, incoming) {
 }
 
 /**
- * Cart totals to the pesewa. The discount is an amount in cedis or a percentage of the
- * subtotal; negative discounts count as 0 and a discount never exceeds the subtotal.
+ * Cart totals in cedis, worked out in pesewas by the server's rules (each line price x
+ * quantity to the pesewa, added up), so the total the till sends is the one the server
+ * finds. The discount is an amount in cedis or a percentage of the subtotal; negative
+ * discounts count as 0 and a discount never exceeds the subtotal.
  */
 export function getCartTotals(items, discountValue = 0, discountType = 'amount') {
-    const subtotal = roundMoney(
-        items.reduce((sum, item) => sum + roundMoney(item.quantity * item.price), 0)
-    );
+    const subtotal = sum(items.map((item) => {
+        const price = toPesewas(item.price);
+        return Number.isFinite(price) ? multiply(price, Number(item.quantity) || 0) : 0;
+    }));
     const value = Math.max(0, parseFloat(discountValue) || 0);
-    const discount = discountType === 'percentage' ? (subtotal * Math.min(value, 100)) / 100 : value;
-    const discountAmount = Math.min(roundMoney(discount), subtotal);
-    return { subtotal, discountAmount, total: roundMoney(subtotal - discountAmount) };
+    const discount = discountType === 'percentage' ? percentOf(subtotal, Math.min(value, 100)) : toPesewas(value);
+    const discountAmount = Math.min(discount, subtotal);
+    return {
+        subtotal: fromPesewas(subtotal),
+        discountAmount: fromPesewas(discountAmount),
+        total: fromPesewas(subtotal - discountAmount),
+    };
 }

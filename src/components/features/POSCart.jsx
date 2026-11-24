@@ -2,6 +2,7 @@ import React from 'react';
 import { Trash2, Plus, Minus, Pause, ShoppingCart } from 'lucide-react';
 import { Button, Badge } from '@/components/common';
 import { getCartTotals } from '@/utils/cart';
+import { formatCurrency } from '@/utils/money';
 
 export const POSCart = ({
   items,
@@ -59,7 +60,7 @@ export const POSCart = ({
                     {item.name}
                   </p>
                   <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span>GHS {item.price} each</span>
+                    <span>{formatCurrency(item.price)} each</span>
                     {item.batch_number && (
                       <span className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-700 rounded text-slate-600 dark:text-slate-300">
                         {item.batch_number}
@@ -99,20 +100,20 @@ export const POSCart = ({
             <div className="flex justify-between text-sm">
               <span className="text-slate-600 dark:text-slate-400">Subtotal</span>
               <span className="font-medium text-slate-900 dark:text-white">
-                GHS {subtotal.toFixed(2)}
+                {formatCurrency(subtotal)}
               </span>
             </div>
             {tax > 0 && (
               <div className="flex justify-between text-sm">
                 <span className="text-slate-600 dark:text-slate-400">Tax</span>
                 <span className="font-medium text-slate-900 dark:text-white">
-                  GHS {tax.toFixed(2)}
+                  {formatCurrency(tax)}
                 </span>
               </div>
             )}
             <div className="flex justify-between text-lg font-bold pt-2 border-t border-slate-200 dark:border-slate-700">
               <span className="text-slate-900 dark:text-white">Total</span>
-              <span className="text-blue-600">GHS {total.toFixed(2)}</span>
+              <span className="text-blue-600">{formatCurrency(total)}</span>
             </div>
           </div>
 

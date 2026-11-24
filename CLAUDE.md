@@ -328,6 +328,11 @@ changes to backups/restore (they rely on Windows file locking).
   a refund is the sum of its lines. Product and category reports add up `paid_amount` and
   refund lines, so they equal the sales totals. Receipts (screen, printed, text) all use
   `receiptView()` in `src/services/receipt.js`.
+- The app shows money with ONE formatter, `formatCurrency()` in `src/utils/money.js`
+  ('GHS 1,250.50', '-GHS 5.00'; never `toFixed` or a local copy). Exports mark money
+  columns `{ money: true }` and write plain amounts ('1250.50'). Totals worked out on a
+  screen use the server's rules: `getCartTotals` (`src/utils/cart.js`) for the till,
+  `lineTotal` / `addAmounts` for purchasing forms.
 - Backups (`backend/src/services/backups.js`, routes `/api/v1/backups`, first-run restore
   under `/api/v1/setup/restore`): complete `.db` copies made with better-sqlite3
   `backup()` on the app's own connection, checked (quick_check + row counts) and rotated.

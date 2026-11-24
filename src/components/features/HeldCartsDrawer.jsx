@@ -20,6 +20,7 @@ import {
   searchHeldCarts,
 } from '@/services/heldCarts';
 import toast from 'react-hot-toast';
+import { formatCurrency } from '@/utils/money';
 
 export const HeldCartsDrawer = ({
   isOpen,
@@ -246,7 +247,7 @@ export const HeldCartsDrawer = ({
                       {cart.item_count} item{cart.item_count !== 1 ? 's' : ''}
                     </span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      GHS {cart.subtotal.toFixed(2)}
+                      {formatCurrency(cart.subtotal)}
                     </span>
                   </div>
 
@@ -323,11 +324,11 @@ export const HeldCartsDrawer = ({
                       {item.name}
                     </p>
                     <p className="text-sm text-slate-500 dark:text-slate-400">
-                      GHS {item.price} × {item.quantity}
+                      {formatCurrency(item.price)} × {item.quantity}
                     </p>
                   </div>
                   <span className="font-medium text-slate-900 dark:text-white">
-                    GHS {(item.price * item.quantity).toFixed(2)}
+                    {formatCurrency(item.price * item.quantity)}
                   </span>
                 </div>
               ))}
@@ -336,7 +337,7 @@ export const HeldCartsDrawer = ({
             <div className="flex justify-between items-center pt-4 border-t dark:border-slate-700">
               <span className="font-medium text-slate-900 dark:text-white">Total</span>
               <span className="text-xl font-bold text-blue-600">
-                GHS {showPreview.subtotal.toFixed(2)}
+                {formatCurrency(showPreview.subtotal)}
               </span>
             </div>
 
@@ -377,7 +378,7 @@ export const HeldCartsDrawer = ({
             </p>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
               This will permanently remove {showDeleteConfirm?.item_count} items
-              (GHS {showDeleteConfirm?.subtotal.toFixed(2)})
+              ({formatCurrency(showDeleteConfirm?.subtotal)})
             </p>
           </div>
           <div className="flex justify-end gap-3 pt-4 border-t dark:border-slate-700">

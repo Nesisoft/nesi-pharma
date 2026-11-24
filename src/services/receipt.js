@@ -3,7 +3,7 @@ import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import { createLogger } from "../utils/logger";
 import { getRuntimeSettings } from "./runtimeSettings";
-import { toPesewas, fromPesewas, multiply } from "../utils/money";
+import { toPesewas, fromPesewas, multiply, formatCurrency } from "../utils/money";
 
 const log = createLogger("receipt");
 
@@ -131,10 +131,8 @@ export const generateReceiptData = async (saleId) => {
 	};
 };
 
-// Format currency
-export const formatCurrency = (amount, currency = "GHS") => {
-	return `${currency} ${parseFloat(amount).toFixed(2)}`;
-};
+// The app's one money formatter ('GHS 1,250.50'), here too for the receipt's callers
+export { formatCurrency };
 
 // Format date for receipt
 export const formatReceiptDate = (dateString) => {

@@ -12,10 +12,10 @@ import {
   CRITICAL_SHARE,
 } from '@/services/lowStockAlerts';
 import toast from 'react-hot-toast';
+import { formatCurrency } from '@/utils/money';
 
 const CRITICAL_PERCENT = Math.round(CRITICAL_SHARE * 100);
 
-const formatCurrency = (amount) => `GHS ${(Number(amount) || 0).toFixed(2)}`;
 
 // Out of stock with a reorder level of 0: there is no level to count up to, so
 // the API's 0 units needed (and 0 cost) would read as "nothing to order"
@@ -309,8 +309,8 @@ export const LowStockAlerts = () => {
               { key: 'reorder_level', header: 'Reorder Level' },
               { key: 'units_needed', header: 'Units Needed' },
               ...costColumns([
-                { key: 'unit_cost', header: 'Unit Cost' },
-                { key: 'restock_cost', header: 'Restock Cost' },
+                { key: 'unit_cost', header: 'Unit Cost', money: true },
+                { key: 'restock_cost', header: 'Restock Cost', money: true },
               ]),
               { key: 'priority', header: 'Status' },
             ]}
@@ -326,7 +326,7 @@ export const LowStockAlerts = () => {
               { key: 'current_stock', header: 'Sellable Stock' },
               { key: 'reorder_level', header: 'Reorder Level' },
               { key: 'suggested_order', header: 'Suggested Order Qty' },
-              ...costColumns([{ key: 'estimated_cost', header: 'Estimated Cost' }]),
+              ...costColumns([{ key: 'estimated_cost', header: 'Estimated Cost', money: true }]),
               { key: 'priority', header: 'Priority' },
             ]}
             filename="reorder-list"

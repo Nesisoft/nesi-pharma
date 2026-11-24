@@ -38,6 +38,7 @@ import {
 } from '@/services/supplierInvoicing';
 import { GRN_STATUS } from '@/services/goodsReceiving';
 import toast from 'react-hot-toast';
+import { formatCurrency, toPesewas, fromPesewas, addAmounts } from '@/utils/money';
 
 export const SupplierInvoices = () => {
   const { userId, branchId, organizationId } = useAuth();
@@ -240,21 +241,14 @@ export const SupplierInvoices = () => {
     setInvoiceItems(newItems);
   };
 
-  // Calculate totals
-  const calculateSubtotal = () => {
-    return invoiceItems.reduce((sum, item) => {
-      const qty = parseFloat(item.quantity) || 0;
-      const cost = parseFloat(item.unit_cost) || 0;
-      return sum + (qty * cost);
-    }, 0);
-  };
+  // Totals as the server works them out: each line is the quantity times the
+  // cost as entered, to the pesewa (the supplier's line total); then tax and
+  // discount as entered
+  const calculateSubtotal = () =>
+    addAmounts(invoiceItems.map((item) => fromPesewas(toPesewas((parseFloat(item.quantity) || 0) * (parseFloat(item.unit_cost) || 0)) || 0)));
 
-  const calculateTotal = () => {
-    const subtotal = calculateSubtotal();
-    const tax = parseFloat(formData.taxAmount) || 0;
-    const discount = parseFloat(formData.discountAmount) || 0;
-    return subtotal + tax - discount;
-  };
+  const calculateTotal = () =>
+    addAmounts([calculateSubtotal(), formData.taxAmount || 0, -(parseFloat(formData.discountAmount) || 0)]);
 
   // Handle form submission
   const handleSubmit = async (e, postImmediately = false) => {
@@ -495,13 +489,13 @@ export const SupplierInvoices = () => {
     },
     {
       header: 'Total',
-      render: (row) => `GHS ${(row.total_amount || 0).toFixed(2)}`,
+      render: (row) => formatCurrency(row.total_amount || 0),
     },
     {
       header: 'Balance',
       render: (row) => (
         <span className={row.balance_due > 0 ? 'text-amber-600 font-medium' : 'text-green-600'}>
-          GHS {(row.balance_due || 0).toFixed(2)}
+          {formatCurrency(row.balance_due || 0)}
         </span>
       ),
     },
@@ -573,7 +567,7 @@ export const SupplierInvoices = () => {
               </div>
               <div>
                 <p className="text-sm text-slate-500">Total Invoiced</p>
-                <p className="text-xl font-bold">GHS {(statistics.totalInvoiced || 0).toFixed(2)}</p>
+                <p className="text-xl font-bold">{formatCurrency(statistics.totalInvoiced || 0)}</p>
               </div>
             </div>
           </Card>
@@ -584,7 +578,7 @@ export const SupplierInvoices = () => {
               </div>
               <div>
                 <p className="text-sm text-slate-500">Total Paid</p>
-                <p className="text-xl font-bold">GHS {(statistics.totalPaid || 0).toFixed(2)}</p>
+                <p className="text-xl font-bold">{formatCurrency(statistics.totalPaid || 0)}</p>
               </div>
             </div>
           </Card>
@@ -595,7 +589,7 @@ export const SupplierInvoices = () => {
               </div>
               <div>
                 <p className="text-sm text-slate-500">Outstanding</p>
-                <p className="text-xl font-bold">GHS {(statistics.totalOutstanding || 0).toFixed(2)}</p>
+                <p className="text-xl font-bold">{formatCurrency(statistics.totalOutstanding || 0)}</p>
               </div>
             </div>
           </Card>
@@ -607,7 +601,7 @@ export const SupplierInvoices = () => {
               <div>
                 <p className="text-sm text-slate-500">Overdue</p>
                 <p className="text-xl font-bold text-red-600">
-                  GHS {(statistics.overdueAmount || 0).toFixed(2)}
+                  {formatCurrency(statistics.overdueAmount || 0)}
                 </p>
               </div>
             </div>
@@ -737,7 +731,7 @@ export const SupplierInvoices = () => {
               path="/goods-receipts"
               params={{ status: GRN_STATUS.POSTED, uninvoiced: 1 }}
               placeholder="Search by GRN, invoice or PO number, or supplier..."
-              getOptionLabel={(grn) => `${grn.grn_number} - ${grn.supplier_name || 'No supplier'} (GHS ${(grn.total_received_cost || 0).toFixed(2)})`}
+              getOptionLabel={(grn) => `${grn.grn_number} - ${grn.supplier_name || 'No supplier'} (${formatCurrency(grn.total_received_cost || 0)})`}
               value={formData.grnId}
               onChange={(e) => handleGRNSelection(e.target.value)}
             />
@@ -890,23 +884,23 @@ export const SupplierInvoices = () => {
           <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-2">
             <div className="flex justify-between">
               <span>Subtotal:</span>
-              <span>GHS {calculateSubtotal().toFixed(2)}</span>
+              <span>{formatCurrency(calculateSubtotal())}</span>
             </div>
             {formData.taxAmount && (
               <div className="flex justify-between text-sm">
                 <span>Tax:</span>
-                <span>+ GHS {parseFloat(formData.taxAmount).toFixed(2)}</span>
+                <span>+ {formatCurrency(formData.taxAmount)}</span>
               </div>
             )}
             {formData.discountAmount && (
               <div className="flex justify-between text-sm text-green-600">
                 <span>Discount:</span>
-                <span>- GHS {parseFloat(formData.discountAmount).toFixed(2)}</span>
+                <span>- {formatCurrency(formData.discountAmount)}</span>
               </div>
             )}
             <div className="flex justify-between items-center border-t pt-2 mt-2">
               <span className="font-medium">Total:</span>
-              <span className="text-xl font-bold">GHS {calculateTotal().toFixed(2)}</span>
+              <span className="text-xl font-bold">{formatCurrency(calculateTotal())}</span>
             </div>
           </div>
 
@@ -1059,9 +1053,9 @@ export const SupplierInvoices = () => {
                         <td className="px-4 py-2 font-medium">{item.product_name}</td>
                         <td className="px-4 py-2">{item.description || '-'}</td>
                         <td className="text-right px-4 py-2">{item.quantity}</td>
-                        <td className="text-right px-4 py-2">GHS {item.unit_cost.toFixed(2)}</td>
+                        <td className="text-right px-4 py-2">{formatCurrency(item.unit_cost)}</td>
                         <td className="text-right px-4 py-2 font-medium">
-                          GHS {item.line_total.toFixed(2)}
+                          {formatCurrency(item.line_total)}
                         </td>
                       </tr>
                     ))}
@@ -1069,33 +1063,33 @@ export const SupplierInvoices = () => {
                   <tfoot className="bg-slate-50 dark:bg-slate-800">
                     <tr>
                       <td colSpan="4" className="text-right px-4 py-2">Subtotal:</td>
-                      <td className="text-right px-4 py-2">GHS {viewingInvoice.subtotal.toFixed(2)}</td>
+                      <td className="text-right px-4 py-2">{formatCurrency(viewingInvoice.subtotal)}</td>
                     </tr>
                     {viewingInvoice.tax_amount > 0 && (
                       <tr>
                         <td colSpan="4" className="text-right px-4 py-2">Tax:</td>
-                        <td className="text-right px-4 py-2">GHS {viewingInvoice.tax_amount.toFixed(2)}</td>
+                        <td className="text-right px-4 py-2">{formatCurrency(viewingInvoice.tax_amount)}</td>
                       </tr>
                     )}
                     {viewingInvoice.discount_amount > 0 && (
                       <tr>
                         <td colSpan="4" className="text-right px-4 py-2 text-green-600">Discount:</td>
                         <td className="text-right px-4 py-2 text-green-600">
-                          -GHS {viewingInvoice.discount_amount.toFixed(2)}
+                          -{formatCurrency(viewingInvoice.discount_amount)}
                         </td>
                       </tr>
                     )}
                     <tr className="font-bold">
                       <td colSpan="4" className="text-right px-4 py-2">Total:</td>
-                      <td className="text-right px-4 py-2">GHS {viewingInvoice.total_amount.toFixed(2)}</td>
+                      <td className="text-right px-4 py-2">{formatCurrency(viewingInvoice.total_amount)}</td>
                     </tr>
                     <tr className="text-green-600">
                       <td colSpan="4" className="text-right px-4 py-2">Amount Paid:</td>
-                      <td className="text-right px-4 py-2">GHS {viewingInvoice.amount_paid.toFixed(2)}</td>
+                      <td className="text-right px-4 py-2">{formatCurrency(viewingInvoice.amount_paid)}</td>
                     </tr>
                     <tr className="font-bold text-amber-600">
                       <td colSpan="4" className="text-right px-4 py-2">Balance Due:</td>
-                      <td className="text-right px-4 py-2">GHS {viewingInvoice.balance_due.toFixed(2)}</td>
+                      <td className="text-right px-4 py-2">{formatCurrency(viewingInvoice.balance_due)}</td>
                     </tr>
                   </tfoot>
                 </table>
@@ -1128,7 +1122,7 @@ export const SupplierInvoices = () => {
                             {PAYMENT_METHOD_LABELS[payment.payment_method]}
                           </td>
                           <td className="text-right px-4 py-2 text-green-600 font-medium">
-                            GHS {payment.amount.toFixed(2)}
+                            {formatCurrency(payment.amount)}
                           </td>
                           <td className="px-4 py-2">{payment.created_by_name}</td>
                         </tr>
@@ -1172,7 +1166,7 @@ export const SupplierInvoices = () => {
             <Alert
               type="info"
               title={`Invoice: ${viewingInvoice.invoice_number}`}
-              message={`Balance Due: GHS ${viewingInvoice.balance_due.toFixed(2)}`}
+              message={`Balance Due: ${formatCurrency(viewingInvoice.balance_due)}`}
             />
 
             <Input
