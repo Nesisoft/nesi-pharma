@@ -89,28 +89,29 @@ export function share(pesewas, part, whole) {
 }
 
 /**
- * Split a total in pesewas over weights (e.g. line totals), largest
- * remainder first, so the parts add up to the total exactly. Ties go to the
- * larger weight, then to the earlier line. All-zero weights split evenly.
+ * Split a total in whole pesewas over weights (e.g. line totals in
+ * pesewas), largest remainder first, so the parts add up to the total
+ * exactly. Ties go to the larger weight, then to the earlier line. All-zero
+ * weights split evenly. Worked out in exact integers (BigInt), the same as
+ * migration 030 does in SQL, so both give the same parts.
  */
 export function allocate(total, weights) {
-  const amount = Number(total);
-  const list = weights.map((weight) => Math.max(0, Number(weight) || 0));
+  const amount = Math.round(Number(total) || 0);
+  const list = weights.map((weight) => Math.max(0, Math.round(Number(weight) || 0)));
   if (list.length === 0) return [];
   const sumOfWeights = list.reduce((sum, weight) => sum + weight, 0);
   const basis = sumOfWeights > 0 ? list : list.map(() => 1);
-  const basisSum = sumOfWeights > 0 ? sumOfWeights : list.length;
+  const basisSum = BigInt(sumOfWeights > 0 ? sumOfWeights : list.length);
   const sign = amount < 0 ? -1 : 1;
-  const absolute = Math.abs(amount);
+  const absolute = BigInt(Math.abs(amount));
 
   const parts = basis.map((weight, index) => {
-    const exact = (absolute * weight) / basisSum;
-    const floor = Math.floor(clean(exact));
-    return { index, weight, floor, remainder: exact - floor };
+    const product = absolute * BigInt(weight);
+    return { index, weight, floor: Number(product / basisSum), remainder: product % basisSum };
   });
-  let left = absolute - parts.reduce((sum, part) => sum + part.floor, 0);
+  let left = Math.abs(amount) - parts.reduce((sum, part) => sum + part.floor, 0);
   const order = [...parts].sort(
-    (a, b) => b.remainder - a.remainder || b.weight - a.weight || a.index - b.index
+    (a, b) => (b.remainder > a.remainder ? 1 : b.remainder < a.remainder ? -1 : 0) || b.weight - a.weight || a.index - b.index
   );
   for (const part of order) {
     if (left <= 0) break;

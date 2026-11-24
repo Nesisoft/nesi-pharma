@@ -103,7 +103,7 @@ export const MONEY_COLUMNS = Object.freeze({
   inventory: ['cost_price', 'selling_price'],
   customers: ['total_purchases'],
   sales: ['subtotal', 'discount_amount', 'tax_amount', 'total_amount', 'amount_tendered', 'change_amount', 'refund_total', 'net_amount'],
-  sale_items: ['cost_price', 'unit_price', 'discount_amount', 'subtotal', 'refunded_amount'],
+  sale_items: ['cost_price', 'unit_price', 'discount_amount', 'subtotal', 'refunded_amount', 'paid_amount'],
   sale_payments: ['amount'],
   returns: ['total_refund_amount'],
   return_items: ['unit_price', 'refund_amount'],

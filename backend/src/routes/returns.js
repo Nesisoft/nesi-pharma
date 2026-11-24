@@ -4,7 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { roundHalfAwayFromZero, sum, formatPlain } from '../constants/money.js';
+import { allocate, share, sum, formatPlain } from '../constants/money.js';
 import { fromDb, fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { findTillSession, normalizeRefundMethod, saleCashForRefund, refundCashPaidOut } from '../services/cashSessions.js';
@@ -106,6 +106,13 @@ function readReturnLines({ sale_id, items }) {
  * in pesewas. Reads only: POST / books the refund with these amounts and
  * POST /preview shows them in the refund dialog first, so the two never
  * disagree.
+ *
+ * Each line gives back its share of what it was paid (sale_items.paid_amount,
+ * the sale total split over the lines): after this return, the units
+ * returned so far get share(paid, returned so far, quantity), less what the
+ * line has refunded already. So a line's refunds add up to exactly what it
+ * was paid once every unit is back, whatever order and size the returns
+ * came in, and never to more. The refund is the sum of its lines.
  */
 async function priceReturn(trx, req, saleId, lines) {
   const sale = await trx('sales as s')
@@ -126,16 +133,35 @@ async function priceReturn(trx, req, saleId, lines) {
     throw new ApiError(400, 'INVALID_STATUS', 'Sale has already been fully refunded');
   }
 
-  const saleItems = await trx('sale_items').where('sale_id', sale.id);
-  const saleItemMap = {};
-  saleItems.forEach(si => {
-    saleItemMap[si.id] = { ...si, remaining: parseFloat(si.quantity) - parseFloat(si.quantity_refunded || 0) };
-  });
+  // In line order (the order allocate() split the total in)
+  const saleItems = await trx('sale_items').where('sale_id', sale.id).orderByRaw('rowid');
+  // What each line was paid; worked out the same way for a line saved
+  // without it (a database restored from before 1.3.0 gets it in migration 030)
+  let paid = saleItems.map(si => fromDb(si.paid_amount));
+  if (paid.some(amount => amount === null)) {
+    const split = allocate(fromDbOr0(sale.total_amount), saleItems.map(si => fromDbOr0(si.subtotal)));
+    paid = paid.map((amount, index) => amount ?? split[index]);
+  }
+  // What each line has refunded so far
+  const refundedRows = await trx('return_items')
+    .where('sale_id', sale.id)
+    .groupBy('sale_item_id')
+    .select('sale_item_id', trx.raw('SUM(refund_amount) AS refunded'));
+  const refundedSoFar = new Map(refundedRows.map(row => [row.sale_item_id, fromDbOr0(row.refunded)]));
 
-  // Refunds give back what was paid: a cart discount is spread over the
-  // lines in proportion to their value
-  const linesTotal = sum(saleItems.map(si => fromDbOr0(si.subtotal)));
-  const paidRatio = linesTotal > 0 ? fromDbOr0(sale.total_amount) / linesTotal : 0;
+  const saleItemMap = {};
+  saleItems.forEach((si, index) => {
+    const quantity = parseFloat(si.quantity);
+    const returnedBefore = parseFloat(si.quantity_refunded || 0);
+    saleItemMap[si.id] = {
+      ...si,
+      paid: paid[index],
+      quantity,
+      returned: returnedBefore,
+      refunded: refundedSoFar.get(si.id) || 0,
+      remaining: quantity - returnedBefore,
+    };
+  });
 
   const returnLines = lines.map(line => {
     const saleItem = saleItemMap[line.saleItemId];
@@ -146,17 +172,18 @@ async function priceReturn(trx, req, saleId, lines) {
       throw new ApiError(400, 'VALIDATION_ERROR', `Cannot return more than was sold (${saleItem.remaining} left to return for batch ${saleItem.batch_number})`);
     }
     saleItem.remaining -= line.quantity;
-    const paidPerUnit = (fromDbOr0(saleItem.subtotal) / parseFloat(saleItem.quantity)) * paidRatio;
-    return { ...line, saleItem, refundAmount: roundHalfAwayFromZero(line.quantity * paidPerUnit) || 0 };
+    saleItem.returned += line.quantity;
+    // The share of the line's paid amount for every unit returned so far,
+    // less what it refunded before; never below 0 or past what it was paid
+    const owed = saleItem.remaining <= 1e-9 ? saleItem.paid : share(saleItem.paid, saleItem.returned, saleItem.quantity);
+    const refundAmount = Math.min(Math.max(owed - saleItem.refunded, 0), Math.max(saleItem.paid - saleItem.refunded, 0));
+    saleItem.refunded += refundAmount;
+    return { ...line, saleItem, refundAmount };
   });
 
   const previousRefunds = fromDbOr0(sale.refund_total);
   const fullyReturned = Object.values(saleItemMap).every(si => si.remaining <= 1e-9);
-  let totalRefund = sum(returnLines.map(line => line.refundAmount));
-  if (fullyReturned) {
-    // Whatever rounding left over goes with the last return
-    totalRefund = fromDbOr0(sale.total_amount) - previousRefunds;
-  }
+  const totalRefund = sum(returnLines.map(line => line.refundAmount));
   return { sale, returnLines, totalRefund, previousRefunds, fullyReturned };
 }
 

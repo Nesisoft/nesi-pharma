@@ -8,6 +8,7 @@ import api from '../../api/client';
 import {
   escapeHtml,
   buildReceiptHtml,
+  receiptView,
   generateTextReceipt,
   getReceiptSettings,
   printReceipt,
@@ -74,22 +75,47 @@ describe('buildReceiptHtml', () => {
     expect(buildReceiptHtml(receiptData, { paperWidth: 58 })).toContain('width: 58mm');
   });
 
-  it('shows net amounts after a partial refund', () => {
+  it('shows what came back and the net total after a partial refund, adding up', () => {
     const refunded = {
       ...receiptData,
       sale: {
         ...receiptData.sale,
         refund_total: 1.1,
-        net_total: 2.2,
-        hasRefunds: true,
-        activeItems: [{ productName: 'Paracetamol', quantity: 3, net_quantity: 2, unit_price: 1.1, net_subtotal: 2.2, quantity_refunded: 1 }],
+        items: [{ productName: 'Paracetamol', quantity: 3, unit_price: 1.1, subtotal: 3.3, paid_amount: 3.3, quantity_refunded: 1, refunded_amount: 1.1 }],
       },
     };
     const html = buildReceiptHtml(refunded);
-    expect(html).toContain('NET TOTAL:');
-    expect(html).toContain('2 x GHS 1.10');
-    expect(html).toContain('(1 returned)');
+    expect(html).toContain('3 x GHS 1.10');
+    expect(html).toContain('1 returned');
+    expect(html).toContain('-GHS 1.10');
+    expect(html).toMatch(/TOTAL:<\/span><span>GHS 3\.30/);
+    expect(html).toMatch(/NET TOTAL:<\/span><span>GHS 2\.20/);
     expect(html).not.toContain('Change:');
+
+    const text = generateTextReceipt(refunded);
+    expect(text).toMatch(/1 returned\s+-GHS 1\.10/);
+    expect(text).toMatch(/NET TOTAL:\s+GHS 2\.20/);
+  });
+
+  it('works the lines, discounts and refunds out the same for every receipt', () => {
+    // 2 x 7.33 (0.50 off the line) + 3 x 1.11, 1.00 off the cart, one of each back
+    const view = receiptView({
+      subtotal: 17.99,
+      discount_amount: 1.5,
+      total_amount: 16.49,
+      refund_total: 8.07,
+      items: [
+        { product_name: 'A', quantity: 2, unit_price: 7.33, discount_amount: 0.5, quantity_refunded: 1, refunded_amount: 6.89 },
+        { product_name: 'B', quantity: 3, unit_price: 1.11, discount_amount: 0, quantity_refunded: 1, refunded_amount: 1.18 },
+      ],
+    });
+    expect(view.lines.map((line) => line.gross)).toEqual([14.66, 3.33]);
+    expect(view.lines[0].lineDiscount).toBe(0.5);
+    expect(view.subtotal).toBe(17.99);
+    expect(view.net).toBe(8.42);
+    // The lines add up to the subtotal; the returns to the refunds
+    expect(Math.round(view.lines.reduce((sum, line) => sum + line.gross, 0) * 100)).toBe(1799);
+    expect(Math.round(view.lines.reduce((sum, line) => sum + line.refunded, 0) * 100)).toBe(807);
   });
 });
 

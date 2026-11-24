@@ -260,7 +260,10 @@ describe('Migration 029: money as whole pesewas', () => {
     await migrate(file);
     const db = openKnex(file);
     try {
-      await db.migrate.down();
+      // 030 (paid amounts) first, then 029
+      while ((await db.migrate.list())[0].some((m) => (m.name || m.file) === MIGRATION)) {
+        await db.migrate.down();
+      }
     } finally {
       await db.destroy();
     }
