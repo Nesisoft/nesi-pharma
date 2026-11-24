@@ -219,7 +219,13 @@ export const getCurrentLicense = async () => {
 		const enforcement = isPlainObject(license.enforcement) ? license.enforcement : null;
 		const entitlement = isPlainObject(license.entitlement) ? license.entitlement : null;
 		const downgraded = enforcement?.state === "downgraded";
-		if (downgraded) {
+		// Signed licences (1.4.0, backend/src/services/licenceToken.js): a
+		// licence the licence server hasn't confirmed for this PC (no signed
+		// copy yet, signed for another PC, or no valid check for 60 days) is
+		// on the free plan too, until it is. trust: { state, until }
+		const trust = isPlainObject(entitlement?.trust) ? entitlement.trust : null;
+		const unconfirmed = !downgraded && entitlement?.source === "unconfirmed";
+		if (downgraded || unconfirmed) {
 			const free = currentFreePlan();
 			features = isPlainObject(entitlement?.features) ? entitlement.features : free.features;
 			featuresKnown = true;
@@ -255,6 +261,12 @@ export const getCurrentLicense = async () => {
 			// On the free plan because of enforcement (features and limits above
 			// are the free plan's)
 			downgraded,
+			// Not confirmed for this PC by the licence server: on the free plan
+			unconfirmed,
+			// On the free plan for either reason
+			onFreePlan: downgraded || unconfirmed,
+			// { state: signed | unsigned | other_device | lease_ended | invalid, until }
+			trust,
 		};
 	} catch (error) {
 		log.error("Error getting current license:", error);
@@ -417,11 +429,6 @@ const saveActivatedLicence = async (record) => {
 	clearStoredLicenseKey();
 	// The backend saved the plan's features: this session uses them now
 	await refreshFeatureConfig();
-	if (!record.body.features) {
-		// Saved without its plan: the backend asks the licence server for it
-		// (in the background)
-		runLicenceCheck().catch((error) => log.warn("Could not check the new licence:", error.message));
-	}
 	return {
 		success: true,
 		...record.result,
@@ -438,17 +445,12 @@ const saveActivatedLicence = async (record) => {
  */
 const activationDeviceId = async () => {
 	try {
-		const saved = localStorage.getItem("pms_device_id");
-		if (saved) return saved;
-	} catch {
-		// Browser storage unavailable: ask the backend
-	}
-	try {
-		return (await api.get("/licenses/device"))?.data?.deviceId || null;
+		const deviceId = (await api.get("/licenses/device"))?.data?.deviceId;
+		if (deviceId) return deviceId;
 	} catch (error) {
 		log.warn("Could not read this PC's device id:", error.message);
-		return null;
 	}
+	throw new Error("Could not read this PC's id from Adurofie's backend. Restart Adurofie and try again.");
 };
 
 /**
@@ -496,6 +498,13 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 	if (!remoteResult.success) {
 		throw new Error(remoteResult.message || "License activation failed on server");
 	}
+	// The licence the server signed for this PC: the only thing the backend
+	// stores (an admin platform without its signing key sends none)
+	if (!remoteResult.token) {
+		throw new Error(
+			"The licence server activated the licence but sent no signed licence for this PC. Try again in a few minutes, or contact Adurofie support."
+		);
+	}
 
 	// Extract license data from remote response
 	const license = remoteResult.license || {};
@@ -515,18 +524,13 @@ export const activateLicense = async (licenseKey, pharmacyInfo = null) => {
 
 	return saveActivatedLicence({
 		licenseKey: key,
+		// The plan, tier, expiry and activation are the signed licence's
 		body: {
 			license_key: key,
-			tier: tier,
-			plan_code: planCode,
-			status: "active",
-			activation_id: activation.id,
+			licence_token: remoteResult.token,
 			activated_at: activation.activatedAt || new Date().toISOString(),
 			valid_from: license.validFrom,
-			expires_at: license.expiresAt,
 			duration: license.duration,
-			features: features ? JSON.stringify(features) : null,
-			limits: limits ? JSON.stringify(limits) : null,
 		},
 		result: {
 			tier,
@@ -741,12 +745,14 @@ const SERVER_ANSWERS = {
 	pharmacy_inactive: "The licence server says your pharmacy's account is not active.",
 	pharmacy_pending: "The licence server says your pharmacy's account is still waiting for approval.",
 	activation_inactive: "The licence server says this licence is no longer activated on this PC.",
+	activation_other_device: "The licence server says this licence is activated on another PC.",
 	not_found: "The licence server does not recognise this licence key.",
 };
 
 // What to do about an answer
 const answerAction = (kind) => {
 	if (kind === "expired") return "Contact Adurofie to renew it.";
+	if (kind === "activation_other_device") return "Activate it on this PC in Settings > License.";
 	if (kind === "not_found") return "Contact Adurofie support.";
 	return "Contact Adurofie to sort it out.";
 };
@@ -769,6 +775,66 @@ export const daysUntil = (value, now = new Date()) => {
 };
 
 const SWITCH_OFF = "features outside the free plan";
+
+// Admins are warned this many days before a signed licence's lease ends
+export const LEASE_WARNING_DAYS = 14;
+
+/**
+ * The warning about a licence the licence server hasn't confirmed for this
+ * PC, or whose confirmation runs out soon (info.trust), or null. Not while
+ * enforcement already put the PC on the free plan (that warning says why).
+ */
+const trustWarning = (info, now) => {
+	const { state, until } = info.trust || {};
+	if (!state || info.downgraded) return null;
+	const off = "Features outside the free plan are switched off on this PC";
+	switch (state) {
+		case "unsigned":
+			return {
+				kind: "licence_unconfirmed",
+				severity: "error",
+				dismissible: false,
+				message: `The licence server hasn't confirmed this licence for this PC yet. ${off} until it does: connect this PC to the internet and click Check now in Settings > License.`,
+			};
+		case "other_device":
+			return {
+				kind: "licence_other_device",
+				severity: "error",
+				dismissible: false,
+				message: `This licence was activated on another PC (this data may come from a backup made there). ${off}. To use the licence here, activate it on this PC in Settings > License; an administrator may need to free the other PC's seat first.`,
+			};
+		case "lease_ended":
+			return {
+				kind: "licence_lease_ended",
+				severity: "error",
+				dismissible: false,
+				message: `This PC hasn't reached the licence server since ${formatDate(new Date(new Date(until).getTime() - LEASE_DAYS_MS))}. ${off} until it does: connect this PC to the internet and click Check now in Settings > License.`,
+			};
+		case "invalid":
+			return {
+				kind: "licence_invalid",
+				severity: "error",
+				dismissible: false,
+				message: `This PC's licence could not be checked. ${off}. Activate the licence again in Settings > License.`,
+			};
+		case "signed": {
+			const daysLeft = daysUntil(until, now);
+			if (daysLeft === null || daysLeft > LEASE_WARNING_DAYS) return null;
+			return {
+				kind: "licence_lease_ending",
+				severity: "warning",
+				daysLeft,
+				dismissible: daysLeft > COUNTDOWN_ALWAYS_SHOWN_DAYS,
+				message: `This PC hasn't reached the licence server for a while. Connect it to the internet before ${formatDate(until)} (in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}), or features outside the free plan switch off then.`,
+			};
+		}
+		default:
+			return null;
+	}
+};
+
+// How long a signed licence's lease is (the admin platform's LEASE_DAYS)
+const LEASE_DAYS_MS = 60 * DAY_MS;
 
 // The warning for licence enforcement (info.enforcement), or null
 const enforcementWarning = (info, now) => {
@@ -822,8 +888,13 @@ export const licenceWarnings = (info, now = new Date()) => {
 	const warnings = [];
 	const enforced = enforcementWarning(info, now);
 	if (enforced) warnings.push(enforced);
+	const unconfirmed = trustWarning(info, now);
+	if (unconfirmed) warnings.push(unconfirmed);
 	const enforcedKind = enforced?.reason || enforced?.kind;
-	if (SERVER_ANSWERS[info.checkStatus] && info.checkStatus !== enforcedKind) {
+	// A licence not confirmed for this PC has its own warning, which says what
+	// is switched off ("Your features still work" would not be true then)
+	const answerSaysItAll = Boolean(unconfirmed) && !ENFORCED_ANSWERS.includes(info.checkStatus);
+	if (SERVER_ANSWERS[info.checkStatus] && info.checkStatus !== enforcedKind && !answerSaysItAll) {
 		// An answer without a countdown: from before licence enforcement, or
 		// one that is a warning only
 		warnings.push({

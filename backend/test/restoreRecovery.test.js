@@ -201,7 +201,7 @@ describe('Recovering from a restore that was cut off', () => {
     });
 
     it('a restore reports its phases, marks the copy while it runs, and leaves no mark or marker', async () => {
-      await setBackupLicence(t.db, t.organization.id, true);
+      await setBackupLicence(t.db, t.organization.id, true, { deviceId: t.deviceId });
       const backup = (await backups.createBackup('manual')).backup;
       // Read-only, like a file copied from a CD: the staged copy must still take the mark
       fs.chmodSync(backup.path, 0o444);

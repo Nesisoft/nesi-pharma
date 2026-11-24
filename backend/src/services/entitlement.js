@@ -6,13 +6,22 @@
  * - No licence: the free plan.
  * - A licence downgraded by enforcement: the free plan, plus backups when
  *   they were on (backups keep running: services/licenceCheck.js).
- * - A licence: its plan as last received from the licence server.
+ * - A licence the licence server signed for this PC, with its lease running
+ *   (services/licenceToken.js): the plan it signed.
+ * - Any other licence (not signed yet, signed for another PC, lease ended,
+ *   or edited): 'unconfirmed', the free plan, plus backups when its stored
+ *   plan had them (backups keep running, as when downgraded).
  *
  * Settings > Features can switch features off, and on again only within
- * this (routes/systemSettings.js clamps feature_config to it).
+ * this (routes/systemSettings.js clamps feature_config to it). What the app
+ * and the backend use is feature_config clamped to this as well
+ * (effectiveFeatures), so editing feature_config in the database switches
+ * nothing on.
  */
 import { APP_FEATURE_KEYS, toAppFeatures } from '../constants/features.js';
 import { readFreePlan } from './freePlan.js';
+import { checkLicenceToken } from './licenceToken.js';
+import { getDeviceId } from './deviceId.js';
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -35,13 +44,35 @@ export function activeLicence(conn, organizationId) {
     .first();
 }
 
-/** { features, source: 'free' | 'enforced' | 'licence' } or { features: null } */
-export async function entitlement(conn, organizationId) {
+/**
+ * Is a licence row confirmed for this PC (services/licenceToken.js)?
+ * { state: 'signed', until, claims } or { state, until }, state one of
+ * unsigned (no token yet), other_device (signed for another PC: a backup
+ * restored here), lease_ended (no valid licence check for 60 days),
+ * invalid (not signed by the licence server, or for another key).
+ */
+export function licenceTrust(licence, { deviceId = getDeviceId(), now = Date.now() } = {}) {
+  const check = checkLicenceToken(licence?.licence_token, { licenseKey: licence?.license_key, deviceId, now });
+  if (check.valid) return { state: 'signed', until: check.until, claims: check.claims };
+  const state = check.reason === 'missing'
+    ? 'unsigned'
+    : check.reason === 'other_device' || check.reason === 'lease_ended'
+      ? check.reason
+      : 'invalid';
+  return { state, until: check.until || null };
+}
+
+/**
+ * { features, source: 'free' | 'enforced' | 'licence' | 'unconfirmed',
+ * planCode, trust } (trust: { state, until }, null without a licence)
+ */
+export async function entitlement(conn, organizationId, options = {}) {
   const licence = await activeLicence(conn, organizationId);
   if (!licence) {
     const free = await readFreePlan(conn, organizationId);
-    return { features: { ...free.features }, source: 'free', planCode: String(free.code).toLowerCase() };
+    return { features: { ...free.features }, source: 'free', planCode: String(free.code).toLowerCase(), trust: null };
   }
+  const { claims, ...trust } = licenceTrust(licence, options);
   if (licence.enforced_at) {
     const free = await readFreePlan(conn, organizationId);
     const before = parse(licence.features_before_enforcement) || {};
@@ -49,13 +80,32 @@ export async function entitlement(conn, organizationId) {
       features: { ...free.features, backupRestore: free.features.backupRestore === true || before.backupRestore === true },
       source: 'enforced',
       planCode: String(free.code).toLowerCase(),
+      trust,
     };
   }
-  const plan = parse(licence.features);
-  if (!plan || !APP_FEATURE_KEYS.some((key) => key in plan)) {
-    return { features: null, source: 'licence', planCode: licence.plan_code || licence.tier || null };
+  if (trust.state !== 'signed') {
+    const free = await readFreePlan(conn, organizationId);
+    const stored = parse(licence.features) || {};
+    return {
+      features: { ...free.features, backupRestore: free.features.backupRestore === true || stored.backupRestore === true },
+      source: 'unconfirmed',
+      planCode: String(free.code).toLowerCase(),
+      trust,
+    };
   }
-  return { features: toAppFeatures(plan), source: 'licence', planCode: licence.plan_code || licence.tier || null };
+  const planCode = String(claims.plan || claims.tier || licence.plan_code || licence.tier || '').toLowerCase() || null;
+  return { features: toAppFeatures(claims.features), source: 'licence', planCode, trust };
+}
+
+/**
+ * The features the pharmacy can use now: its feature_config (the plan's
+ * features plus its own switches) clamped to its entitlement. config: the
+ * parsed feature_config (null: none saved).
+ */
+export async function effectiveFeatures(conn, organizationId, config) {
+  if (!isObject(config)) return config ?? null;
+  const { features: entitled } = await entitlement(conn, organizationId);
+  return clampToEntitlement(config, entitled);
 }
 
 /**

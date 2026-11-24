@@ -63,7 +63,27 @@ const CHECK_STATUS_LABELS = {
   pharmacy_pending: 'Pharmacy account waiting for approval',
   pharmacy_inactive: 'Pharmacy account not active',
   activation_inactive: 'Not activated on this PC any more',
+  activation_other_device: 'Activated on another PC',
   not_found: 'Licence key not recognised',
+};
+
+// Signed licences, on the License tab (getCurrentLicense().trust)
+const trustLine = (trust) => {
+  const date = (value) => (value ? new Date(value).toLocaleDateString() : '');
+  switch (trust?.state) {
+    case 'signed':
+      return { label: 'Confirmed for this PC until', value: date(trust.until), problem: false };
+    case 'unsigned':
+      return { label: 'Confirmed for this PC', value: 'not yet: click Check now', problem: true };
+    case 'other_device':
+      return { label: 'Confirmed for this PC', value: 'no, it is activated on another PC', problem: true };
+    case 'lease_ended':
+      return { label: 'Confirmed for this PC', value: `no, the confirmation ran out on ${date(trust.until)}`, problem: true };
+    case 'invalid':
+      return { label: 'Confirmed for this PC', value: 'no, activate the licence again', problem: true };
+    default:
+      return null;
+  }
 };
 
 // Licence enforcement, on the License tab (getCurrentLicense().enforcement)
@@ -806,7 +826,7 @@ export const Settings = () => {
                 <span className="inline-flex items-center space-x-2">
                   <span>Current Plan:</span>
                   <Badge variant="primary">{licenseInfo?.tierName || '…'}</Badge>
-                  {licenseInfo?.downgraded && <Badge variant="danger">On the free plan</Badge>}
+                  {licenseInfo?.onFreePlan && <Badge variant="danger">On the free plan</Badge>}
                 </span>
               }
             >
@@ -819,6 +839,12 @@ export const Settings = () => {
                   <Alert
                     type="error"
                     message="The licence server keeps refusing this licence, so only the free plan's features (and backups) can be switched on. The License tab says why; the rest come back on as soon as the licence server confirms the licence."
+                  />
+                )}
+                {licenseInfo?.unconfirmed && (
+                  <Alert
+                    type="error"
+                    message="The licence server hasn't confirmed this licence for this PC, so only the free plan's features (and backups, if your plan has them) can be switched on. The License tab says what to do."
                   />
                 )}
 
@@ -840,7 +866,7 @@ export const Settings = () => {
                           <h4 className="font-medium text-slate-900 dark:text-white">{feature.label}</h4>
                           {licenseInfo && !inPlan && (
                             <Badge variant="warning" size="sm">
-                              {licenseInfo.downgraded
+                              {licenseInfo.onFreePlan
                                 ? 'Off while on the free plan'
                                 : otherPlan
                                   ? `In the ${planTitle(otherPlan.name)}`
@@ -904,6 +930,10 @@ export const Settings = () => {
                               {licenseInfo.downgraded ? (
                                 <span className="text-red-600 font-medium">
                                   On the free plan since {new Date(licenseInfo.enforcement.since).toLocaleDateString()}: features outside it are switched off
+                                </span>
+                              ) : licenseInfo.unconfirmed ? (
+                                <span className="text-red-600 font-medium">
+                                  On the free plan until the licence server confirms this licence for this PC
                                 </span>
                               ) : licenseInfo.active ? (
                                 <>
@@ -1008,6 +1038,15 @@ export const Settings = () => {
                                 <p className="text-red-700 dark:text-red-300" data-testid="licence-enforcement">
                                   {enforcementLine(licenseInfo.enforcement).label}:{' '}
                                   <span className="font-medium">{enforcementLine(licenseInfo.enforcement).value}</span>
+                                </p>
+                              )}
+                              {trustLine(licenseInfo.trust) && (
+                                <p
+                                  className={trustLine(licenseInfo.trust).problem ? 'text-red-700 dark:text-red-300' : 'text-slate-600 dark:text-slate-300'}
+                                  data-testid="licence-trust"
+                                >
+                                  {trustLine(licenseInfo.trust).label}:{' '}
+                                  <span className="font-medium">{trustLine(licenseInfo.trust).value}</span>
                                 </p>
                               )}
                             </div>

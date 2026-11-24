@@ -232,6 +232,7 @@ describe('Settings', () => {
       planCode: 'gold_tier',
       tierName: 'Gold',
       downgraded: true,
+      onFreePlan: true,
       enforcement: { state: 'downgraded', kind: 'revoked', since: '2026-11-10T22:00:00.000Z', downgradeOn: null },
       // The backend's entitlement: the free plan, plus backups that were on
       features: { stockAdjustments: true, backupRestore: true },
@@ -470,6 +471,7 @@ describe('Settings', () => {
       license.current = goldLicence({
         checkStatus: 'revoked',
         downgraded: true,
+        onFreePlan: true,
         enforcement: { state: 'downgraded', kind: 'revoked', since, downgradeOn: null },
         features: { stockAdjustments: true, backupRestore: true },
         limits: { users: 1, branches: 1, products: 50 },

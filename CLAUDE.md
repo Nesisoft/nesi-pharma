@@ -152,7 +152,9 @@ changes to backups/restore (they rely on Windows file locking).
   fresh install (first-run restore), so an ABI mismatch or a backup worker that can't run
   fails the build instead of every customer PC (`npm run verify:package` re-checks
   `release/win-unpacked`). To move to a newer Node, change `NODE_VERSION` and build with
-  that major.
+  that major. The check signs its test licence with the licence signing key, so build
+  installers on the PC that has `%USERPROFILE%\.adurofie\licence-signing-key.pem` (or set
+  `ADUROFIE_LICENCE_SIGNING_KEY_FILE`); without it the check stops and says so.
 - Electron (45) no longer downloads its binary when `npm install` runs (Electron 42+): the
   `electron` command fetches it the first time it runs (`npm run electron:dev`, `npx electron
   --version`), or run `npx install-electron --no`. It downloads about 140 MB unless the zip is
@@ -239,8 +241,27 @@ changes to backups/restore (they rely on Windows file locking).
     `/api/public/license/`), which sends them with `net.fetch` (Windows proxy and PAC); Node's
     fetch is used only without the relay (backend alone, tests). Each check also refreshes the
     free plan (`services/freePlan.js`, `system_settings.free_plan`). Activation sends the
-    same device id (`GET /licenses/device`) unless an earlier activation's `pms_device_id`
-    exists, so the server gives that PC its seat back.
+    same device id (`GET /licenses/device`), so the server gives that PC its seat back.
+    - Signed licences (1.4.0, `services/licenceToken.js`, migration 033): anyone at the PC
+      can edit pharmacy.db, so what a licence lets the pharmacy use comes only from the
+      licence the admin platform signed for this PC (Ed25519, `licenses.licence_token`,
+      public keys in `constants/licencePublicKeys.js`; the private key is the admin's
+      `LICENSE_SIGNING_KEY`, kept on the build PC as
+      `%USERPROFILE%\.adurofie\licence-signing-key.pem`). It is good for its licence key,
+      this PC's device id and until its lease ends (`until`, 60 days; every valid check
+      sends `tokenVersion: 1` and keeps the new one). `/licenses/store` takes only
+      `license_key` + `licence_token` (plan, tier, expiry and activation come from it).
+      `services/entitlement.js`: a licence without a good signed copy (`licenceTrust`:
+      unsigned, other_device, lease_ended, invalid) is `unconfirmed`, the free plan plus
+      backups if its stored plan had them; `GET /licenses/features` and `isBackupLicensed()`
+      clamp `feature_config` to the entitlement (`effectiveFeatures`), so editing it switches
+      nothing on. The free plan counts only as the server's signed copy (`freePlanToken` in
+      /plans) or the built-in one. Never remove a public key while installed apps may hold
+      licences signed with it. Verify answers `ACTIVATION_OTHER_DEVICE` when the activation
+      belongs to another PC (a warning; the app says to activate it here). Tests sign with
+      their own key (`test/licenceSigning.js`; `t.licenceToken()`, `t.storeBody()`;
+      `setBackupLicence(..., { deviceId })`); spawned backends trust it through the preload
+      `test/trustTestLicenceKey.js`. Never trust a key from an environment variable.
     - Results are on the licence row: `last_checked_at`, `last_verified_at`, `check_status`
       (the server's last answer), `check_error` (set only when the last attempt got no answer).
       `classifyVerifyAnswer` matches the admin platform's exact English error texts; keep them

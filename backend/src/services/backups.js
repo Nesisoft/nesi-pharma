@@ -35,6 +35,7 @@ import { clearPermissionCache } from '../middleware/permissions.js';
 import { runInMaintenance, isInMaintenance, getInFlightCount } from '../middleware/maintenance.js';
 import { ApiError, createAuditLog } from '../utils/helpers.js';
 import { createLogger } from '../utils/logger.js';
+import { effectiveFeatures } from './entitlement.js';
 
 const log = createLogger('backups');
 
@@ -2036,8 +2037,9 @@ export async function finishInterruptedRestore(marker, { undone = false } = {}) 
 // Licence and schedule
 
 /**
- * Backups are a paid-tier feature: the same feature_config the UI reads
- * (system_settings, written when a licence is activated)
+ * Backups are a paid-tier feature: the same features the UI reads
+ * (feature_config, within what the licence lets the pharmacy use:
+ * services/entitlement.js)
  */
 export async function isBackupLicensed() {
   try {
@@ -2049,7 +2051,8 @@ export async function isBackupLicensed() {
       return false;
     }
     const config = typeof row.setting_value === 'string' ? JSON.parse(row.setting_value) : row.setting_value;
-    return config?.backupRestore === true;
+    const features = await effectiveFeatures(db, row.organization_id, config);
+    return features?.backupRestore === true;
   } catch (error) {
     log.warn({ err: error }, 'Could not read the licensed features');
     return false;

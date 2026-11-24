@@ -45,7 +45,7 @@ describe('Backup when the app closes', () => {
   });
 
   beforeEach(async () => {
-    await setBackupLicence(t.db, t.organization.id, true);
+    await setBackupLicence(t.db, t.organization.id, true, { deviceId: t.deviceId });
     await saveSettings({ automatic: true, onClose: true, mirrorFolder: null });
   });
 
@@ -99,7 +99,7 @@ describe('Backup when the app closes', () => {
     await t.createProduct();
     await backups.runCloseBackup(); // a known lastClose
     const recorded = status().lastClose;
-    await setBackupLicence(t.db, t.organization.id, false);
+    await setBackupLicence(t.db, t.organization.id, false, { deviceId: t.deviceId });
     await t.createProduct();
     const before = fs.readdirSync(backupsDir());
 

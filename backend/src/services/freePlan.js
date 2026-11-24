@@ -5,7 +5,9 @@
  *
  * The licence server's answer (GET /api/public/license/plans) is cached in
  * system_settings 'free_plan', refreshed at most once a day during licence
- * checks. Without it the recorded copy of the plans (constants/
+ * checks. Only the plan the server signed counts (freePlanToken, 1.4.0:
+ * services/licenceToken.js), since anyone at the PC can edit the cached
+ * copy. Without it the recorded copy of the plans (constants/
  * plansSnapshot.json, shared with the app's plan comparison) is used.
  *
  * A plan here: { code, features (this app's keys, on/off), limits: { users,
@@ -17,6 +19,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { isCompletePlan, toAppFeatures } from '../constants/features.js';
 import { generateId } from '../utils/helpers.js';
+import { readFreePlanToken } from './licenceToken.js';
 
 export const FREE_PLAN_CODE = 'BASIC';
 export const FREE_PLAN_KEY = 'free_plan';
@@ -68,11 +71,26 @@ function parse(value) {
   }
 }
 
-/** The cached answer of the licence server, if any (system_settings) */
+/**
+ * The free plan the licence server signed in a /plans answer's data
+ * (freePlanToken), with the token to keep; null without a good one
+ */
+export function signedFreePlanFrom(data, { fetchedAt = null } = {}) {
+  const token = typeof data?.freePlanToken === 'string' ? data.freePlanToken : null;
+  const signed = token ? readFreePlanToken(token) : null;
+  const plan = signed ? freePlanFrom({ plans: [signed] }, { source: 'server', fetchedAt }) : null;
+  return plan ? { ...plan, token } : null;
+}
+
+/**
+ * The cached answer of the licence server, if any (system_settings), read
+ * from its signed copy: the other fields of the row are not trusted
+ */
 async function cachedFreePlan(conn, organizationId) {
   const row = await conn('system_settings').where({ organization_id: organizationId, setting_key: FREE_PLAN_KEY }).first();
   const cached = row ? parse(row.setting_value) : null;
-  return cached && isObject(cached.features) && isObject(cached.limits) ? cached : null;
+  if (!cached || typeof cached.token !== 'string') return null;
+  return signedFreePlanFrom({ freePlanToken: cached.token }, { fetchedAt: cached.fetchedAt || null });
 }
 
 /** The free plan to use now: the licence server's, else the built-in one */
@@ -87,7 +105,7 @@ export async function isFreePlanStale(conn, organizationId, now = new Date()) {
   return !Number.isFinite(at) || now.getTime() - at >= FREE_PLAN_MAX_AGE_MS;
 }
 
-/** Keep the licence server's free plan (plan from freePlanFrom) */
+/** Keep the licence server's free plan (plan from signedFreePlanFrom, token included) */
 export async function saveFreePlan(conn, organizationId, plan, at) {
   const value = JSON.stringify(plan);
   const existing = await conn('system_settings').where({ organization_id: organizationId, setting_key: FREE_PLAN_KEY }).first();

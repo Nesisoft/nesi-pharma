@@ -309,7 +309,7 @@ describe('Document counters migration', () => {
 
   describe('restoring a backup made before the update', () => {
     it('updates it the same way, duplicates and all', async () => {
-      await setBackupLicence(t.db, owner.organizationId, true);
+      await setBackupLicence(t.db, owner.organizationId, true, { deviceId: t.deviceId });
       const file = path.join(root, 'older-backup.db');
       await buildPharmacyDatabase(file, { name: 'Older Backup', skipLastMigrations: BEFORE_MIGRATION, password: TEST_PASSWORD, username: 'older' });
       const backupOwner = ownerOf(file);
