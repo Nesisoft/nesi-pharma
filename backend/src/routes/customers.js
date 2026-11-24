@@ -3,7 +3,12 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, roundMoney, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, handleRouteError } from '../utils/helpers.js';
+import { roundHalfAwayFromZero } from '../constants/money.js';
+import { fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
+
+// A customer as the API sends it (cedis)
+const customerToApi = (row) => rowToApi(row, MONEY_COLUMNS.customers);
 import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 import { whereCounted } from '../services/salesMetrics.js';
 
@@ -34,7 +39,7 @@ router.get('/', requirePermission('customers.view'), async (req, res, next) => {
     const { count } = await query.clone().count('* as count').first();
     const customers = await applySort(query, CUSTOMER_SORTS, list).limit(list.limit).offset(list.offset);
 
-    res.json(paginatedResponse(customers, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(customers.map(customerToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -89,7 +94,7 @@ router.get('/:id', requirePermission('customers.view'), async (req, res, next) =
       return res.status(404).json(errorResponse('NOT_FOUND', 'Customer not found'));
     }
 
-    res.json(successResponse(customer));
+    res.json(successResponse(customerToApi(customer)));
   } catch (error) {
     next(error);
   }
@@ -115,7 +120,7 @@ router.post('/', requirePermission('customers.create'), async (req, res, next) =
       gender: gender || null,
       notes: notes || null,
       loyalty_points: 0,
-      total_purchases: 0,
+      total_purchases: toDb(0),
       is_active: 1,
       created_at: now(),
       updated_at: now()
@@ -137,7 +142,7 @@ router.post('/', requirePermission('customers.create'), async (req, res, next) =
       userAgent: req.headers['user-agent']
     });
 
-    res.status(201).json(successResponse(customer));
+    res.status(201).json(successResponse(customerToApi(customer)));
   } catch (error) {
     next(error);
   }
@@ -172,7 +177,7 @@ router.put('/:id', requirePermission('customers.edit'), async (req, res, next) =
 
     const customer = await db('customers').where('id', id).first();
 
-    res.json(successResponse(customer));
+    res.json(successResponse(customerToApi(customer)));
   } catch (error) {
     next(error);
   }
@@ -211,7 +216,10 @@ router.get('/:id/purchases', requirePermission('customers.view_purchase_history'
     const itemsBySale = new Map(sales.map((sale) => [sale.id, []]));
     for (const item of items) itemsBySale.get(item.sale_id)?.push(item);
 
-    const salesWithItems = sales.map((sale) => ({ ...sale, items: itemsBySale.get(sale.id) }));
+    const salesWithItems = sales.map((sale) => ({
+      ...rowToApi(sale, MONEY_COLUMNS.sales),
+      items: rowsToApi(itemsBySale.get(sale.id), MONEY_COLUMNS.sale_items),
+    }));
     res.json(paginatedResponse(salesWithItems, Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
@@ -245,11 +253,12 @@ router.get('/:id/stats', requirePermission('customers.view_purchase_history'), a
       .first();
 
     const transactions = parseInt(stats.total_transactions) || 0;
-    const totalSpent = roundMoney((parseFloat(stats.total_sales) || 0) - (parseFloat(stats.total_refunds) || 0));
+    // In pesewas until the answer
+    const totalSpent = roundHalfAwayFromZero(fromDbSum(stats.total_sales) - fromDbSum(stats.total_refunds)) || 0;
     res.json(successResponse({
-      totalSpent,
+      totalSpent: toApi(totalSpent),
       totalTransactions: transactions,
-      averageTransaction: transactions > 0 ? roundMoney(totalSpent / transactions) : 0,
+      averageTransaction: transactions > 0 ? toApi(totalSpent / transactions) : 0,
       lastPurchase: stats.last_purchase || null
     }));
   } catch (error) {

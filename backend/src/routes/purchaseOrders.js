@@ -3,8 +3,9 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { toPesewas, fromPesewas, multiply, sum, formatPlain } from '../constants/money.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { toPesewas, multiply, sum, formatPlain } from '../constants/money.js';
+import { fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
@@ -30,14 +31,19 @@ function readOrderItems(items) {
     if (!item?.product_id || quantity === null || quantity <= 0 || unitCost === null || unitCost < 0) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'Each item needs a product, a quantity above zero and a unit cost of zero or more');
     }
-    return { product_id: item.product_id, expected_quantity: quantity, unit_cost: roundMoney(unitCost) };
+    // Unit cost in pesewas
+    return { product_id: item.product_id, expected_quantity: quantity, unit_cost: toPesewas(unitCost) };
   });
 }
 
-/** The estimated cost of the order, line by line to the pesewa, in cedis */
+/** The estimated cost of the order, line by line to the pesewa, in pesewas */
 function orderTotal(items) {
-  return fromPesewas(sum(items.map((item) => multiply(toPesewas(item.unit_cost), item.expected_quantity))));
+  return sum(items.map((item) => multiply(item.unit_cost, item.expected_quantity)));
 }
+
+// An order and its lines as the API sends them (cedis)
+const orderToApi = (row) => rowToApi(row, MONEY_COLUMNS.purchase_orders);
+const orderItemsToApi = (items) => rowsToApi(items, MONEY_COLUMNS.purchase_order_items);
 
 const PO_STATUSES = ['draft', 'approved', 'sent', 'partial', 'received', 'closed', 'cancelled'];
 const PO_SORTS = {
@@ -77,7 +83,7 @@ router.get('/', requirePermission('purchasing.view'), async (req, res, next) => 
       .limit(list.limit)
       .offset(list.offset);
 
-    res.json(paginatedResponse(orders, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(orders.map(orderToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -128,7 +134,7 @@ router.get('/statistics', requirePermission('purchasing.view', 'reports.view_bas
 
     res.json(successResponse({
       totalOrders: parseInt(stats.total_orders) || 0,
-      totalValue: parseFloat(stats.total_value) || 0,
+      totalValue: toApi(fromDbSum(stats.total_value)),
       draftOrders: parseInt(stats.draft_count) || 0,
       pendingOrders: (parseInt(stats.draft_count) || 0) + (parseInt(stats.approved_count) || 0),
       receivedOrders: parseInt(stats.received_count) || 0,
@@ -178,7 +184,7 @@ router.get('/pending-receiving', requirePermission('purchasing.view', 'goods_rec
       )
       .orderBy('po.expected_date', 'asc');
 
-    res.json(successResponse(orders));
+    res.json(successResponse(orders.map(orderToApi)));
   } catch (error) {
     next(error);
   }
@@ -208,7 +214,7 @@ router.get('/:id/items-for-receiving', requirePermission('purchasing.view', 'goo
         db.raw('(poi.expected_quantity - poi.received_quantity) as remaining_quantity')
       );
 
-    res.json(successResponse(items));
+    res.json(successResponse(orderItemsToApi(items)));
   } catch (error) {
     next(error);
   }
@@ -234,7 +240,7 @@ router.get('/:id', requirePermission('purchasing.view'), async (req, res, next) 
       .where('poi.po_id', order.id)
       .select('poi.*', 'p.name as product_name', 'p.generic_name');
 
-    res.json(successResponse({ ...order, items }));
+    res.json(successResponse({ ...orderToApi(order), items: orderItemsToApi(items) }));
   } catch (error) {
     next(error);
   }
@@ -267,7 +273,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
         supplier_id,
         status: 'draft',
         expected_date: expected_date || null,
-        total_estimated_cost: totalCost,
+        total_estimated_cost: toDb(totalCost),
         notes: notes || null,
         created_by: req.user.id,
         created_at: now(),
@@ -284,7 +290,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
           product_id: item.product_id,
           expected_quantity: item.expected_quantity,
           received_quantity: 0,
-          unit_cost: item.unit_cost,
+          unit_cost: toDb(item.unit_cost),
           status: 'pending',
           created_at: now()
         });
@@ -298,8 +304,9 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
         entityType: 'purchase_order',
         entityId: order.id,
         action: 'create',
-        description: `Created purchase order ${order.po_number} for ${formatPlain(toPesewas(totalCost))}`,
-        newValues: { po_number: order.po_number, supplier_id, total_estimated_cost: totalCost, items_count: items.length },
+        description: `Created purchase order ${order.po_number} for ${formatPlain(totalCost)}`,
+        // Audit entries keep cedis
+        newValues: { po_number: order.po_number, supplier_id, total_estimated_cost: toApi(totalCost), items_count: items.length },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
@@ -307,7 +314,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
       return order;
     });
 
-    res.status(201).json(successResponse(order));
+    res.status(201).json(successResponse(orderToApi(order)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -340,7 +347,7 @@ router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next
     // The lines and the total change together
     await db.transaction(async (trx) => {
       if (items) {
-        updates.total_estimated_cost = orderTotal(items);
+        updates.total_estimated_cost = toDb(orderTotal(items));
         await trx('purchase_order_items').where('po_id', id).delete();
         for (const item of items) {
           await trx('purchase_order_items').insert({
@@ -349,7 +356,7 @@ router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next
             product_id: item.product_id,
             expected_quantity: item.expected_quantity,
             received_quantity: 0,
-            unit_cost: item.unit_cost,
+            unit_cost: toDb(item.unit_cost),
             status: 'pending',
             created_at: now()
           });
@@ -359,7 +366,7 @@ router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next
     });
 
     const order = await db('purchase_orders').where('id', id).first();
-    res.json(successResponse(order));
+    res.json(successResponse(orderToApi(order)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -406,7 +413,7 @@ router.put('/:id/approve', requirePermission('purchasing.approve'), async (req, 
     });
 
     const updated = await db('purchase_orders').where('id', id).first();
-    res.json(successResponse(updated));
+    res.json(successResponse(orderToApi(updated)));
   } catch (error) {
     next(error);
   }
@@ -437,7 +444,7 @@ router.put('/:id/send', requirePermission('purchasing.manage'), async (req, res,
     });
 
     const updated = await db('purchase_orders').where('id', id).first();
-    res.json(successResponse(updated));
+    res.json(successResponse(orderToApi(updated)));
   } catch (error) {
     next(error);
   }
@@ -486,7 +493,7 @@ router.put('/:id/cancel', requirePermission('purchasing.manage'), async (req, re
     });
 
     const updated = await db('purchase_orders').where('id', id).first();
-    res.json(successResponse(updated));
+    res.json(successResponse(orderToApi(updated)));
   } catch (error) {
     next(error);
   }
@@ -518,7 +525,7 @@ router.put('/:id/close', requirePermission('purchasing.manage'), async (req, res
     });
 
     const updated = await db('purchase_orders').where('id', id).first();
-    res.json(successResponse(updated));
+    res.json(successResponse(orderToApi(updated)));
   } catch (error) {
     next(error);
   }

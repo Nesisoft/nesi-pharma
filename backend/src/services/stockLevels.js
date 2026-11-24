@@ -7,7 +7,8 @@
  * products are left out, and so are products never stocked in the branch
  * (no batch at all), so a freshly imported catalogue doesn't flood the list.
  */
-import { roundMoney, today as localToday } from '../utils/helpers.js';
+import { today as localToday } from '../utils/helpers.js';
+import { fromDbOr0 } from '../utils/moneyDb.js';
 import {
   REORDER_STATUSES,
   reorderLevelOf,
@@ -74,7 +75,8 @@ export async function productStockLevels(db, scope, { search, onDate = localToda
       stock,
       expiredStock: roundQuantity(row.expired),
       batchCount: Number(row.batch_count) || 0,
-      unitCost: roundMoney(Number(row.unit_cost) || 0),
+      // In pesewas
+      unitCost: fromDbOr0(row.unit_cost),
       status: stockStatus(stock, reorderLevel),
     };
   });

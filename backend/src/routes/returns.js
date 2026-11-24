@@ -3,7 +3,9 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { roundHalfAwayFromZero, sum, formatPlain } from '../constants/money.js';
+import { fromDb, fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { findTillSession, normalizeRefundMethod, saleCashForRefund, refundCashPaidOut } from '../services/cashSessions.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
@@ -14,6 +16,10 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+
+// A refund and its lines as the API sends them (cedis)
+const returnToApi = (row) => rowToApi(row, MONEY_COLUMNS.returns);
+const returnItemsToApi = (items) => rowsToApi(items, MONEY_COLUMNS.return_items);
 
 const RETURN_SORTS = {
   return_date: { columns: ['r.return_date', 'r.rowid'], order: 'desc' },
@@ -42,7 +48,7 @@ router.get('/', requirePermission('sales.process_refund', 'sales.view'), async (
       .limit(list.limit)
       .offset(list.offset);
 
-    res.json(paginatedResponse(returns, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(returns.map(returnToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -72,7 +78,7 @@ router.get('/:id', requirePermission('sales.process_refund', 'sales.view'), asyn
       .where('ri.return_id', returnRecord.id)
       .select('ri.*', 'p.name as product_name');
 
-    res.json(successResponse({ ...returnRecord, items }));
+    res.json(successResponse({ ...returnToApi(returnRecord), items: returnItemsToApi(items) }));
   } catch (error) {
     next(error);
   }
@@ -96,9 +102,10 @@ function readReturnLines({ sale_id, items }) {
 }
 
 /**
- * What returning these lines of a sale pays back, line by line and in total.
- * Reads only: POST / books the refund with these amounts and POST /preview
- * shows them in the refund dialog first, so the two never disagree.
+ * What returning these lines of a sale pays back, line by line and in total,
+ * in pesewas. Reads only: POST / books the refund with these amounts and
+ * POST /preview shows them in the refund dialog first, so the two never
+ * disagree.
  */
 async function priceReturn(trx, req, saleId, lines) {
   const sale = await trx('sales as s')
@@ -127,8 +134,8 @@ async function priceReturn(trx, req, saleId, lines) {
 
   // Refunds give back what was paid: a cart discount is spread over the
   // lines in proportion to their value
-  const linesTotal = saleItems.reduce((sum, si) => sum + parseFloat(si.subtotal), 0);
-  const paidRatio = linesTotal > 0 ? parseFloat(sale.total_amount) / linesTotal : 0;
+  const linesTotal = sum(saleItems.map(si => fromDbOr0(si.subtotal)));
+  const paidRatio = linesTotal > 0 ? fromDbOr0(sale.total_amount) / linesTotal : 0;
 
   const returnLines = lines.map(line => {
     const saleItem = saleItemMap[line.saleItemId];
@@ -139,16 +146,16 @@ async function priceReturn(trx, req, saleId, lines) {
       throw new ApiError(400, 'VALIDATION_ERROR', `Cannot return more than was sold (${saleItem.remaining} left to return for batch ${saleItem.batch_number})`);
     }
     saleItem.remaining -= line.quantity;
-    const paidPerUnit = (parseFloat(saleItem.subtotal) / parseFloat(saleItem.quantity)) * paidRatio;
-    return { ...line, saleItem, refundAmount: roundMoney(line.quantity * paidPerUnit) };
+    const paidPerUnit = (fromDbOr0(saleItem.subtotal) / parseFloat(saleItem.quantity)) * paidRatio;
+    return { ...line, saleItem, refundAmount: roundHalfAwayFromZero(line.quantity * paidPerUnit) || 0 };
   });
 
-  const previousRefunds = parseFloat(sale.refund_total || 0);
+  const previousRefunds = fromDbOr0(sale.refund_total);
   const fullyReturned = Object.values(saleItemMap).every(si => si.remaining <= 1e-9);
-  let totalRefund = roundMoney(returnLines.reduce((sum, line) => sum + line.refundAmount, 0));
+  let totalRefund = sum(returnLines.map(line => line.refundAmount));
   if (fullyReturned) {
     // Whatever rounding left over goes with the last return
-    totalRefund = roundMoney(parseFloat(sale.total_amount) - previousRefunds);
+    totalRefund = fromDbOr0(sale.total_amount) - previousRefunds;
   }
   return { sale, returnLines, totalRefund, previousRefunds, fullyReturned };
 }
@@ -165,9 +172,9 @@ router.post('/preview', requirePermission('sales.process_refund'), async (req, r
       items: priced.returnLines.map(line => ({
         sale_item_id: line.saleItem.id,
         quantity_returned: line.quantity,
-        refund_amount: line.refundAmount,
+        refund_amount: toApi(line.refundAmount),
       })),
-      total_refund_amount: priced.totalRefund,
+      total_refund_amount: toApi(priced.totalRefund),
       is_full_refund: priced.fullyReturned,
     }));
   } catch (error) {
@@ -207,7 +214,7 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
       if (!cashSessionId && (await cashSessionRequired(trx, req.organizationId))) {
         const cashOut = refundCashPaidOut(await saleCashForRefund(trx, sale.id), { amount: totalRefund, method: refundMethod });
         if (cashOut > 0) {
-          throw new ApiError(409, 'CASH_SESSION_REQUIRED', `No till is open in this branch. This refund pays out ${cashOut.toFixed(2)} in cash: open a till first, or give store credit.`);
+          throw new ApiError(409, 'CASH_SESSION_REQUIRED', `No till is open in this branch. This refund pays out ${formatPlain(cashOut)} in cash: open a till first, or give store credit.`);
         }
       }
 
@@ -220,7 +227,7 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         sale_number: sale.sale_number,
         return_number: returnNumber,
         return_date: now(),
-        total_refund_amount: totalRefund,
+        total_refund_amount: toDb(totalRefund),
         refund_reason: refundReason,
         refund_method: refundMethod,
         notes: notes || null,
@@ -243,8 +250,8 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
           product_id: saleItem.product_id,
           batch_number: saleItem.batch_number,
           quantity_returned: quantity,
-          unit_price: saleItem.unit_price,
-          refund_amount: line.refundAmount,
+          unit_price: toDb(fromDb(saleItem.unit_price)),
+          refund_amount: toDb(line.refundAmount),
           restore_inventory: line.restoreInventory,
           created_at: now()
         };
@@ -253,7 +260,7 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
 
         await trx('sale_items').where('id', saleItem.id).update({
           quantity_refunded: trx.raw('COALESCE(quantity_refunded, 0) + ?', [quantity]),
-          refunded_amount: trx.raw('COALESCE(refunded_amount, 0) + ?', [line.refundAmount]),
+          refunded_amount: trx.raw(moneySql('COALESCE(refunded_amount, 0) + ?'), [toDb(line.refundAmount)]),
           updated_at: now()
         });
 
@@ -292,11 +299,11 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         }
       }
 
-      const newRefundTotal = roundMoney(previousRefunds + totalRefund);
+      const newRefundTotal = previousRefunds + totalRefund;
       await trx('sales').where('id', sale.id).update({
         status: fullyReturned ? 'refunded' : 'partially_refunded',
-        refund_total: newRefundTotal,
-        net_amount: roundMoney(parseFloat(sale.total_amount) - newRefundTotal),
+        refund_total: toDb(newRefundTotal),
+        net_amount: toDb(fromDbOr0(sale.total_amount) - newRefundTotal),
         updated_at: now()
       });
 
@@ -307,13 +314,14 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         entityType: 'return',
         entityId: returnRecord.id,
         action: 'create',
-        description: `Processed return ${returnRecord.return_number} for sale ${sale.sale_number} - refund ${totalRefund.toFixed(2)}`,
-        newValues: { return_number: returnRecord.return_number, sale_number: sale.sale_number, total_refund: totalRefund, items_count: returnLines.length },
+        description: `Processed return ${returnRecord.return_number} for sale ${sale.sale_number} - refund ${formatPlain(totalRefund)}`,
+        // Audit entries keep cedis
+        newValues: { return_number: returnRecord.return_number, sale_number: sale.sale_number, total_refund: toApi(totalRefund), items_count: returnLines.length },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
 
-      return { ...returnRecord, items: returnItems, is_full_refund: fullyReturned };
+      return { ...returnToApi(returnRecord), items: returnItemsToApi(returnItems), is_full_refund: fullyReturned };
     });
 
     res.status(201).json(successResponse(result));

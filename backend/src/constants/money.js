@@ -65,12 +65,12 @@ export function divRound(numerator, denominator) {
 }
 
 /**
- * A price in pesewas times a quantity, to the pesewa. The quantity is taken
- * to hundredths first: in floats 1.15 * 30 is 34.4999..., not 34.5.
+ * A price in pesewas times a quantity, to the pesewa, half away from zero.
+ * Whole pesewas make this exact where cedis were not (1.15 * 30 is
+ * 34.4999... in floats, 115 * 30 is 3450), whatever the quantity.
  */
 export function multiply(pesewas, quantity) {
-  const hundredths = roundHalfAwayFromZero(clean(Number(quantity) * 100));
-  return divRound(Number(pesewas) * hundredths, 100);
+  return roundHalfAwayFromZero(Number(pesewas) * Number(quantity));
 }
 
 /** percent % of an amount in pesewas (12.5 -> 12.5%), to the pesewa */

@@ -3,7 +3,9 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, roundMoney, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { toPesewas, multiply, sum, formatPlain, roundHalfAwayFromZero } from '../constants/money.js';
+import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
@@ -12,6 +14,13 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+
+// A goods receipt, its lines, and an invoice made from it, as the API sends
+// them (cedis)
+const receiptToApi = (row) => rowToApi(row, MONEY_COLUMNS.goods_receipts);
+const receiptItemsToApi = (items) => rowsToApi(items, MONEY_COLUMNS.goods_receipt_items);
+// A line's cost: received quantity x unit cost, in pesewas
+const receiptLineTotal = (item) => multiply(fromDbOr0(item.unit_cost), parseFloat(item.received_quantity) || 0);
 
 // A goods receipt counts as invoiced while it has an invoice that isn't
 // cancelled (a voided one still counts: create-invoice refuses a second)
@@ -73,7 +82,7 @@ router.get('/', requirePermission('goods_receipts.view'), async (req, res, next)
       .limit(list.limit)
       .offset(list.offset);
 
-    res.json(paginatedResponse(receipts, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(receipts.map(receiptToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -123,7 +132,7 @@ router.get('/statistics', requirePermission('goods_receipts.view'), async (req, 
 
     res.json(successResponse({
       totalReceipts: parseInt(stats.total_receipts) || 0,
-      totalValue: parseFloat(stats.total_value) || 0,
+      totalValue: toApi(fromDbSum(stats.total_value)),
       draftReceipts: parseInt(stats.draft_count) || 0,
       postedReceipts: parseInt(stats.posted_count) || 0,
       cancelledReceipts: parseInt(stats.cancelled_count) || 0,
@@ -186,8 +195,10 @@ router.get('/variance-report', requirePermission('goods_receipts.view'), async (
       const receivedQty = parseFloat(item.received_quantity) || 0;
       const variance = receivedQty - orderedQty;
       const variancePercentage = orderedQty > 0 ? ((variance / orderedQty) * 100).toFixed(1) : '0.0';
-      const orderedValue = orderedQty * (parseFloat(item.unit_cost) || 0);
-      const receivedValue = receivedQty * (parseFloat(item.unit_cost) || 0);
+      // In pesewas until the answer
+      const unitCost = fromDbOr0(item.unit_cost);
+      const orderedValue = multiply(unitCost, orderedQty);
+      const receivedValue = multiply(unitCost, receivedQty);
 
       return {
         poId: item.po_id,
@@ -201,7 +212,7 @@ router.get('/variance-report', requirePermission('goods_receipts.view'), async (
         receivedQuantity: receivedQty,
         variance,
         variancePercentage,
-        unitCost: parseFloat(item.unit_cost) || 0,
+        unitCost,
         orderedValue,
         receivedValue,
         valueVariance: receivedValue - orderedValue,
@@ -220,15 +231,21 @@ router.get('/variance-report', requirePermission('goods_receipts.view'), async (
     const completeItems = varianceItems.filter(i => i.status === 'complete').length;
 
     res.json(successResponse({
-      items: varianceItems,
+      items: varianceItems.map((item) => ({
+        ...item,
+        unitCost: toApi(item.unitCost),
+        orderedValue: toApi(item.orderedValue),
+        receivedValue: toApi(item.receivedValue),
+        valueVariance: toApi(item.valueVariance),
+      })),
       summary: {
         totalItems: varianceItems.length,
         totalOrdered,
         totalReceived,
         totalVariance: totalReceived - totalOrdered,
-        totalOrderedValue,
-        totalReceivedValue,
-        totalValueVariance: totalReceivedValue - totalOrderedValue,
+        totalOrderedValue: toApi(totalOrderedValue),
+        totalReceivedValue: toApi(totalReceivedValue),
+        totalValueVariance: toApi(totalReceivedValue - totalOrderedValue),
         underReceivedItems,
         overReceivedItems,
         completeItems
@@ -260,11 +277,13 @@ router.get('/:id', requirePermission('goods_receipts.view'), async (req, res, ne
       .select(
         'gri.*',
         'p.name as product_name',
-        'p.generic_name as product_generic',
-        db.raw('(gri.received_quantity * gri.unit_cost) as line_total')
+        'p.generic_name as product_generic'
       );
 
-    res.json(successResponse({ ...receipt, items }));
+    res.json(successResponse({
+      ...receiptToApi(receipt),
+      items: items.map((item) => ({ ...receiptItemsToApi([item])[0], line_total: toApi(receiptLineTotal(item)) })),
+    }));
   } catch (error) {
     next(error);
   }
@@ -285,7 +304,8 @@ function parseReceiptItems(items) {
     if (unitCost === null || unitCost < 0 || sellingPrice === null || sellingPrice < 0) {
       throw new ApiError(400, 'VALIDATION_ERROR', `Unit cost and selling price for batch ${item.batch_number} must be zero or more`);
     }
-    return { ...item, received_quantity: quantity, unit_cost: roundMoney(unitCost), selling_price: roundMoney(sellingPrice) };
+    // Prices in pesewas
+    return { ...item, received_quantity: quantity, unit_cost: toPesewas(unitCost), selling_price: toPesewas(sellingPrice) };
   });
 }
 
@@ -299,7 +319,8 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
     }
 
     const receiptItems = parseReceiptItems(items);
-    const totalCost = roundMoney(receiptItems.reduce((sum, item) => sum + item.received_quantity * item.unit_cost, 0));
+    // In pesewas: the unrounded line costs added up, then rounded (as before)
+    const totalCost = roundHalfAwayFromZero(receiptItems.reduce((total, item) => total + item.received_quantity * item.unit_cost, 0)) || 0;
     // The stock goes into this branch when the receipt is posted: the user's
     // own, another one only for an admin (services/branchWrites.js)
     const targetBranch = await writeBranch(db, req, branch_id);
@@ -318,7 +339,7 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
         received_date: received_date || new Date().toISOString().split('T')[0],
         invoice_number: invoice_number || null,
         notes: notes || null,
-        total_received_cost: totalCost,
+        total_received_cost: toDb(totalCost),
         received_by: req.user.id,
         created_at: now(),
         updated_at: now()
@@ -335,8 +356,8 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
           batch_number: item.batch_number,
           expiry_date: item.expiry_date || null,
           received_quantity: item.received_quantity,
-          unit_cost: item.unit_cost,
-          selling_price: item.selling_price,
+          unit_cost: toDb(item.unit_cost),
+          selling_price: toDb(item.selling_price),
           created_at: now()
         });
       }
@@ -348,8 +369,9 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
         entityType: 'goods_receipt',
         entityId: receipt.id,
         action: 'create',
-        description: `Created goods receipt ${receipt.grn_number} for ${totalCost.toFixed(2)}`,
-        newValues: { grn_number: receipt.grn_number, supplier_id, total_received_cost: totalCost, items_count: receiptItems.length },
+        description: `Created goods receipt ${receipt.grn_number} for ${formatPlain(totalCost)}`,
+        // Audit entries keep cedis
+        newValues: { grn_number: receipt.grn_number, supplier_id, total_received_cost: toApi(totalCost), items_count: receiptItems.length },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
@@ -357,7 +379,7 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
       return receipt;
     });
 
-    res.status(201).json(successResponse(receipt));
+    res.status(201).json(successResponse(receiptToApi(receipt)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -418,8 +440,9 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
             .where('id', inventoryId)
             .update({
               quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
-              cost_price: item.unit_cost,
-              selling_price: item.selling_price,
+              // The receipt's prices, as stored
+              cost_price: toDb(fromDb(item.unit_cost)),
+              selling_price: toDb(fromDb(item.selling_price)),
               updated_at: now()
             });
         } else {
@@ -431,8 +454,8 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
             batch_number: item.batch_number,
             expiry_date: item.expiry_date,
             quantity_in_stock: quantity,
-            cost_price: item.unit_cost,
-            selling_price: item.selling_price,
+            cost_price: toDb(fromDb(item.unit_cost)),
+            selling_price: toDb(fromDb(item.selling_price)),
             supplier_id: receipt.supplier_id,
             date_received: receipt.received_date,
             invoice_number: receipt.invoice_number,
@@ -508,7 +531,7 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
       return trx('goods_receipts').where('id', id).first();
     });
 
-    res.json(successResponse(updated));
+    res.json(successResponse(receiptToApi(updated)));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -557,8 +580,9 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
       }
 
       // Calculate totals
-      const lineTotals = grnItems.map(item => roundMoney(parseFloat(item.received_quantity) * parseFloat(item.unit_cost)));
-      const subtotal = roundMoney(lineTotals.reduce((sum, lineTotal) => sum + lineTotal, 0));
+      // In pesewas
+      const lineTotals = grnItems.map(receiptLineTotal);
+      const subtotal = sum(lineTotals);
 
       // Generate invoice number
       const invoiceNumber = await nextDocumentNumber(trx, 'supplier_invoice', req.organizationId);
@@ -575,12 +599,12 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
         status: 'draft',
         invoice_date: invoice_date || new Date().toISOString().split('T')[0],
         due_date: due_date || null,
-        subtotal: subtotal,
-        tax_amount: 0,
-        discount_amount: 0,
-        total_amount: subtotal,
-        amount_paid: 0,
-        balance_due: subtotal,
+        subtotal: toDb(subtotal),
+        tax_amount: toDb(0),
+        discount_amount: toDb(0),
+        total_amount: toDb(subtotal),
+        amount_paid: toDb(0),
+        balance_due: toDb(subtotal),
         notes: notes || `Created from GRN ${receipt.grn_number}`,
         created_by: req.user.id,
         created_at: now(),
@@ -598,8 +622,8 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
           grn_item_id: item.id,
           description: `${item.product_name} (Batch: ${item.batch_number || 'N/A'})`,
           quantity: item.received_quantity,
-          unit_cost: item.unit_cost,
-          line_total: lineTotals[index],
+          unit_cost: toDb(fromDb(item.unit_cost)),
+          line_total: toDb(lineTotals[index]),
           created_at: now()
         });
       }
@@ -612,7 +636,7 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
         entityId: invoice.id,
         action: 'create',
         description: `Created supplier invoice ${invoice.invoice_number} from GRN ${receipt.grn_number}`,
-        newValues: { invoice_number: invoice.invoice_number, grn_id: id, grn_number: receipt.grn_number, total_amount: subtotal },
+        newValues: { invoice_number: invoice.invoice_number, grn_id: id, grn_number: receipt.grn_number, total_amount: toApi(subtotal) },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });
@@ -629,7 +653,10 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
         .where('sii.invoice_id', invoice.id)
         .select('sii.*', 'p.name as product_name');
 
-      return { ...createdInvoice, items: invoiceItems };
+      return {
+        ...rowToApi(createdInvoice, MONEY_COLUMNS.supplier_invoices),
+        items: rowsToApi(invoiceItems, MONEY_COLUMNS.supplier_invoice_items),
+      };
     });
 
     res.status(201).json(successResponse(result));
@@ -683,7 +710,7 @@ router.put('/:id/cancel', requirePermission('goods_receipts.manage'), async (req
     });
 
     const updated = await db('goods_receipts').where('id', id).first();
-    res.json(successResponse(updated));
+    res.json(successResponse(receiptToApi(updated)));
   } catch (error) {
     next(error);
   }

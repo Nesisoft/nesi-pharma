@@ -16,9 +16,13 @@
  *   in proportion to their value, exactly as returns.js prices refunds, and
  *   each return's total is spread over its lines in proportion to their
  *   refund amounts, so product figures add up to the sales totals.
- * - Every money amount returned is rounded with roundMoney().
+ * - Money is worked out in pesewas (utils/moneyDb.js) and every amount
+ *   returned is in pesewas, rounded to the pesewa unless the function says
+ *   otherwise. The routes turn them into cedis (moneyToApi with the *_MONEY
+ *   key lists below).
  */
-import { roundMoney } from '../utils/helpers.js';
+import { roundHalfAwayFromZero } from '../constants/money.js';
+import { fromDb, fromDbOr0, fromDbSum, toApi } from '../utils/moneyDb.js';
 import { whereInScope } from './reportAccess.js';
 import { addDays, localDateKey } from './reportPeriods.js';
 
@@ -73,6 +77,22 @@ function filterReturns(query, scope, window) {
 }
 
 const num = (value) => Number(value) || 0;
+// An SQL sum of money -> pesewas (unrounded), and rounding to the pesewa
+const pes = (value) => fromDbSum(value);
+const round = (pesewas) => roundHalfAwayFromZero(pesewas) || 0;
+
+// The money keys of each kind of figure, for moneyToApi
+export const TOTALS_MONEY = ['totalRevenue', 'totalDiscounts', 'totalRefunds', 'netRevenue', 'totalCost', 'grossProfit', 'averageTransaction'];
+export const TAKINGS_MONEY = ['grossSales', 'discounts', 'refunds', 'netSales', 'averageTransaction'];
+export const LINE_MONEY = ['grossSales', 'refunds', 'revenue', 'cost', 'profit'];
+export const HOUR_MONEY = ['revenue'];
+
+/** paymentBreakdown() with its amounts in cedis */
+export function paymentsToApi(payments) {
+  return Object.fromEntries(
+    Object.entries(payments).map(([label, entry]) => [label, { ...entry, amount: toApi(entry.amount) }])
+  );
+}
 
 /**
  * Totals for a window:
@@ -110,16 +130,16 @@ export async function salesTotals(db, scope, window) {
   );
 
   const transactions = num(sales.transactions);
-  const totalRevenue = roundMoney(num(sales.gross));
-  const totalRefunds = roundMoney(num(refunds.amount));
-  const netRevenue = roundMoney(totalRevenue - totalRefunds);
-  const totalCost = roundMoney(num(sold.cost) - num(returned.cost));
-  const grossProfit = roundMoney(netRevenue - totalCost);
+  const totalRevenue = round(pes(sales.gross));
+  const totalRefunds = round(pes(refunds.amount));
+  const netRevenue = totalRevenue - totalRefunds;
+  const totalCost = round(pes(sold.cost) - pes(returned.cost));
+  const grossProfit = netRevenue - totalCost;
 
   return {
     transactions,
     totalRevenue,
-    totalDiscounts: roundMoney(num(sales.discounts)),
+    totalDiscounts: round(pes(sales.discounts)),
     totalRefunds,
     refundCount: num(refunds.count),
     netRevenue,
@@ -127,7 +147,7 @@ export async function salesTotals(db, scope, window) {
     grossProfit,
     profitMargin: margin(grossProfit, netRevenue),
     itemsSold: roundQuantity(num(sold.units) - num(returned.units)),
-    averageTransaction: transactions > 0 ? roundMoney(totalRevenue / transactions) : 0,
+    averageTransaction: transactions > 0 ? round(totalRevenue / transactions) : 0,
   };
 }
 
@@ -148,21 +168,22 @@ export async function takingsTotals(db, scope, window) {
   );
 
   const transactions = num(sales.transactions);
-  const grossSales = roundMoney(num(sales.gross));
-  const refundTotal = roundMoney(num(refunds.amount));
+  const grossSales = round(pes(sales.gross));
+  const refundTotal = round(pes(refunds.amount));
   return {
     transactions,
     grossSales,
-    discounts: roundMoney(num(sales.discounts)),
+    discounts: round(pes(sales.discounts)),
     refunds: refundTotal,
     refundCount: num(refunds.count),
-    netSales: roundMoney(grossSales - refundTotal),
-    averageTransaction: transactions > 0 ? roundMoney(grossSales / transactions) : 0,
+    netSales: grossSales - refundTotal,
+    averageTransaction: transactions > 0 ? round(grossSales / transactions) : 0,
   };
 }
 
 /**
- * Unrounded figures per product for a window, as a Map of product id to
+ * Unrounded figures per product for a window (money in pesewas, not yet
+ * rounded), as a Map of product id to
  * { productId, name, genericName, categoryId, category, unitsSold,
  *   unitsReturned, gross, refunds, soldCost, returnedCost }.
  * Includes products sold in the window and products refunded in it.
@@ -257,14 +278,14 @@ export async function productFigures(db, scope, window) {
   for (const row of sold) {
     const figure = entry(row);
     figure.unitsSold += num(row.units);
-    figure.gross += num(row.gross);
-    figure.soldCost += num(row.cost);
+    figure.gross += pes(row.gross);
+    figure.soldCost += pes(row.cost);
   }
   for (const row of returned) {
     const figure = entry(row);
     figure.unitsReturned += num(row.units);
-    figure.refunds += num(row.refunds);
-    figure.returnedCost += num(row.cost);
+    figure.refunds += pes(row.refunds);
+    figure.returnedCost += pes(row.cost);
   }
   return figures;
 }
@@ -275,11 +296,11 @@ export async function productFigures(db, scope, window) {
  *   cost, profit, profitMargin }
  */
 export function figureLine(figure) {
-  const grossSales = roundMoney(figure.gross);
-  const refunds = roundMoney(figure.refunds);
-  const revenue = roundMoney(figure.gross - figure.refunds);
-  const cost = roundMoney(figure.soldCost - figure.returnedCost);
-  const profit = roundMoney(revenue - cost);
+  const grossSales = round(figure.gross);
+  const refunds = round(figure.refunds);
+  const revenue = round(figure.gross - figure.refunds);
+  const cost = round(figure.soldCost - figure.returnedCost);
+  const profit = revenue - cost;
   return {
     quantity: roundQuantity(figure.unitsSold - figure.unitsReturned),
     unitsSold: roundQuantity(figure.unitsSold),
@@ -389,7 +410,7 @@ export async function paymentBreakdown(db, scope, window) {
     .groupBy('sp.payment_method')
     .select('sp.payment_method', db.raw('SUM(sp.amount) AS amount'), db.raw('COUNT(DISTINCT s.id) AS count'));
   for (const row of recorded) {
-    add(paymentMethodLabel(row.payment_method), num(row.amount), num(row.count));
+    add(paymentMethodLabel(row.payment_method), pes(row.amount), num(row.count));
   }
 
   const withoutPayments = () =>
@@ -402,17 +423,17 @@ export async function paymentBreakdown(db, scope, window) {
     .groupBy('s.payment_method')
     .select('s.payment_method', db.raw('SUM(s.total_amount) AS amount'), db.raw('COUNT(*) AS count'));
   for (const row of single) {
-    add(paymentMethodLabel(row.payment_method), num(row.amount), num(row.count));
+    add(paymentMethodLabel(row.payment_method), pes(row.amount), num(row.count));
   }
 
   const mixed = await withoutPayments()
     .whereRaw("LOWER(TRIM(COALESCE(s.payment_method, ''))) LIKE 'mixed%'")
     .select('s.payment_method', 's.total_amount', 's.amount_tendered');
   for (const sale of mixed) {
-    const total = num(sale.total_amount);
+    const total = fromDbOr0(sale.total_amount);
     const methods = mixedMethods(sale.payment_method) || [];
     const others = methods.filter((label) => label !== 'Cash');
-    const tendered = sale.amount_tendered === null || sale.amount_tendered === undefined ? null : num(sale.amount_tendered);
+    const tendered = fromDb(sale.amount_tendered);
     if (methods.includes('Cash') && tendered !== null) {
       const cash = Math.min(Math.max(tendered, 0), total);
       if (cash > 0) add('Cash', cash, 1);
@@ -429,7 +450,7 @@ export async function paymentBreakdown(db, scope, window) {
     ...[...totals.keys()].filter((label) => !PAYMENT_METHODS.includes(label)).sort(),
   ];
   return Object.fromEntries(
-    labels.map((label) => [label, { amount: roundMoney(totals.get(label).amount), count: totals.get(label).count }])
+    labels.map((label) => [label, { amount: round(totals.get(label).amount), count: totals.get(label).count }])
   );
 }
 
@@ -474,7 +495,7 @@ export async function dailyTrend(db, scope, window) {
   };
 
   addTo(await salesBySlot(db, scope, window), (day, row) => {
-    day.gross += num(row.gross);
+    day.gross += pes(row.gross);
     day.transactions += num(row.transactions);
   });
 
@@ -483,7 +504,7 @@ export async function dailyTrend(db, scope, window) {
       .groupBy('slot')
       .select(db.raw(`${slot('s.sale_date')} AS slot`), db.raw('SUM(COALESCE(si.cost_price, 0) * si.quantity) AS cost')),
     (day, row) => {
-      day.soldCost += num(row.cost);
+      day.soldCost += pes(row.cost);
     }
   );
 
@@ -492,7 +513,7 @@ export async function dailyTrend(db, scope, window) {
       .groupBy('slot')
       .select(db.raw(`${slot('r.return_date')} AS slot`), db.raw('SUM(r.total_refund_amount) AS amount')),
     (day, row) => {
-      day.refunds += num(row.amount);
+      day.refunds += pes(row.amount);
     }
   );
 
@@ -511,15 +532,15 @@ export async function dailyTrend(db, scope, window) {
         db.raw(`SUM(CASE WHEN ${RESTORED} THEN COALESCE(si.cost_price, 0) * ri.quantity_returned ELSE 0 END) AS cost`)
       ),
     (day, row) => {
-      day.returnedCost += num(row.cost);
+      day.returnedCost += pes(row.cost);
     }
   );
 
   return days.map((row) => {
-    const grossSales = roundMoney(row.gross);
-    const refunds = roundMoney(row.refunds);
-    const revenue = roundMoney(row.gross - row.refunds);
-    const cost = roundMoney(row.soldCost - row.returnedCost);
+    const grossSales = round(row.gross);
+    const refunds = round(row.refunds);
+    const revenue = round(row.gross - row.refunds);
+    const cost = round(row.soldCost - row.returnedCost);
     return {
       date: row.date,
       label: row.day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
@@ -528,7 +549,7 @@ export async function dailyTrend(db, scope, window) {
       refunds,
       revenue,
       cost,
-      profit: roundMoney(revenue - cost),
+      profit: revenue - cost,
       transactions: row.transactions,
     };
   });
@@ -545,7 +566,7 @@ export async function salesByHour(db, scope, window) {
   for (const row of await salesBySlot(db, scope, window)) {
     const hour = hours[slotTime(row.slot).getHours()];
     hour.transactions += num(row.transactions);
-    hour.revenue += num(row.gross);
+    hour.revenue += pes(row.gross);
   }
-  return hours.map((hour) => ({ ...hour, revenue: roundMoney(hour.revenue) }));
+  return hours.map((hour) => ({ ...hour, revenue: round(hour.revenue) }));
 }
