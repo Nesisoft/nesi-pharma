@@ -9,6 +9,7 @@ import {
 } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImport.js';
+import { assertWithinLimit } from '../services/planLimits.js';
 
 const router = express.Router();
 
@@ -112,7 +113,11 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
       updated_at: now()
     };
 
-    await db('products').insert(product);
+    // Within the plan's product limit, checked in the same transaction
+    await db.transaction(async (trx) => {
+      await assertWithinLimit(trx, req.organizationId, 'products');
+      await trx('products').insert(product);
+    });
 
     // Add primary barcode if provided
     if (barcode) {
@@ -141,7 +146,7 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
 
     res.status(201).json(successResponse(product));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 
@@ -178,6 +183,8 @@ router.post('/bulk', requirePermission('products.create'), async (req, res, next
 
     const check = async (database) => {
       const plan = await planImport(database, rows, context);
+      // The new products must fit in the plan's product limit (also on "Check file")
+      await assertWithinLimit(database, req.organizationId, 'products', plan.summary.productsToCreate);
       if (plan.batches.length && !(await hasPermission(req, 'inventory.add_stock'))) {
         throw new ApiError(
           403,
@@ -266,7 +273,12 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
     if (category_id !== undefined) updates.category_id = category_id;
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
 
-    await db('products').where('id', id).update(updates);
+    // Switching a product back on counts against the plan's product limit
+    const reactivates = is_active !== undefined && Boolean(is_active) && Number(existing.is_active) !== 1;
+    await db.transaction(async (trx) => {
+      if (reactivates) await assertWithinLimit(trx, req.organizationId, 'products');
+      await trx('products').where('id', id).update(updates);
+    });
 
     const product = await db('products').where('id', id).first();
 
@@ -287,7 +299,7 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
 
     res.json(successResponse(product));
   } catch (error) {
-    next(error);
+    handleRouteError(error, res, next);
   }
 });
 

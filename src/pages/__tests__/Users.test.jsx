@@ -52,6 +52,8 @@ vi.mock('@/services/permissions', () => ({
   setUserPermissions: vi.fn(),
 }));
 vi.mock('@/services/auth', () => ({ resetUserPassword: vi.fn() }));
+const usage = vi.hoisted(() => ({ users: null }));
+vi.mock('@/services/license', () => ({ getPlanUsage: vi.fn(async () => ({ users: usage.users })) }));
 vi.mock('@/services/users', async (importOriginal) => ({
   ...(await importOriginal()),
   createUser: vi.fn(),
@@ -77,6 +79,28 @@ describe('Users page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     list.rows = [{ ...ADMIN, is_active: 1, created_at: '2026-01-01T00:00:00.000Z' }, CASHIER, LEFT];
+    usage.users = null;
+  });
+
+  it('says what the plan allows, and can\'t add a user once the limit is reached', async () => {
+    usage.users = { used: 2, limit: 2 };
+    renderPage();
+
+    expect(await screen.findByTestId('user-limit')).toHaveTextContent('Your plan allows 2 active users: 2 in use. To add someone, deactivate a user or move to a bigger plan in Settings > License.');
+    expect(screen.getByRole('button', { name: 'Add User' })).toBeDisabled();
+  });
+
+  it('can add users below the limit, and says nothing on a plan without one', async () => {
+    usage.users = { used: 1, limit: 2 };
+    const { unmount } = renderPage();
+    expect(await screen.findByTestId('user-limit')).toHaveTextContent('Your plan allows 2 active users: 1 in use.');
+    expect(screen.getByRole('button', { name: 'Add User' })).toBeEnabled();
+    unmount();
+
+    usage.users = { used: 9, limit: -1 };
+    renderPage();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add User' })).toBeEnabled());
+    expect(screen.queryByTestId('user-limit')).not.toBeInTheDocument();
   });
 
   it('resets a password and shows the temporary one in the dialog until Done', async () => {

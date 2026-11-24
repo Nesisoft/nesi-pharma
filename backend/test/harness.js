@@ -205,6 +205,16 @@ export async function startTestServer({
     return { status: response.status, body: await response.json() };
   }
 
+  // A pharmacy on a paid plan with everything and no limits: a signed
+  // licence stored as activation stores it (the seeded pharmacy is on the
+  // free plan, which allows 1 user, 1 branch and 50 products)
+  async function useFullPlan() {
+    const answer = await request('POST', '/licenses/store', {
+      body: storeBody({ licenseKey: 'TEST-FULL-PLAN-0000-0001', features: signing.FULL_PLAN }),
+    });
+    if (answer.status !== 201) throw new Error(`Could not store the test licence: ${JSON.stringify(answer.body)}`);
+  }
+
   async function createProduct(fields = {}) {
     const product = {
       id: generateId(),
@@ -282,6 +292,7 @@ export async function startTestServer({
     deviceId,
     licenceToken,
     storeBody,
+    useFullPlan,
     stored,
     cedis,
     storedMoney,

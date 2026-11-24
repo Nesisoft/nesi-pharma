@@ -27,6 +27,7 @@ import {
   activateLicense,
   deactivateLicense,
   getLicenseHistory,
+  getPlanUsage,
   verifyLicenseKey,
   checkServerConnection,
   applyFreePlanIfUnlicensed,
@@ -101,6 +102,20 @@ const enforcementLine = (enforcement) => {
   }
 };
 
+// How many are in use, under a plan limit ("3 in use", red when it is reached)
+const usageLine = (usage, kind) => {
+  if (!usage || typeof usage.used !== 'number') return null;
+  const full = typeof usage.limit === 'number' && usage.limit >= 0 && usage.used >= usage.limit;
+  return (
+    <p
+      className={`text-xs mt-1 ${full ? 'text-red-600 dark:text-red-400 font-medium' : 'text-slate-500 dark:text-slate-400'}`}
+      data-testid={`plan-usage-${kind}`}
+    >
+      {usage.used.toLocaleString()} in use{full ? ': limit reached' : ''}
+    </p>
+  );
+};
+
 // A plan limit: -1 is unlimited; a missing one shows a dash
 const formatLimit = (value) => {
   if (value === -1) return '∞';
@@ -154,6 +169,8 @@ export const Settings = () => {
 
   // License Settings
   const [licenseInfo, setLicenseInfo] = useState(null);
+  // What the plan allows and what is in use (GET /licenses/limits)
+  const [planUsage, setPlanUsage] = useState(null);
   const [licenseKey, setLicenseKey] = useState('');
   const [licenseHistory, setLicenseHistory] = useState([]);
   const [activatingLicense, setActivatingLicense] = useState(false);
@@ -476,6 +493,7 @@ export const Settings = () => {
     try {
       const info = await getCurrentLicense(organizationId);
       setLicenseInfo(info);
+      setPlanUsage(await getPlanUsage());
       const history = await getLicenseHistory(organizationId);
       setLicenseHistory(history);
     } catch (error) {
@@ -996,21 +1014,24 @@ export const Settings = () => {
                       <div className="grid grid-cols-3 gap-4">
                         <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
                           <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {formatLimit(licenseInfo.limits?.users)}
+                            {formatLimit(planUsage?.users?.limit ?? licenseInfo.limits?.users)}
                           </p>
                           <p className="text-sm text-slate-600 dark:text-slate-300">Users</p>
+                          {usageLine(planUsage?.users, 'users')}
                         </div>
                         <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
                           <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {formatLimit(licenseInfo.limits?.branches)}
+                            {formatLimit(planUsage?.branches?.limit ?? licenseInfo.limits?.branches)}
                           </p>
                           <p className="text-sm text-slate-600 dark:text-slate-300">Branches</p>
+                          {usageLine(planUsage?.branches, 'branches')}
                         </div>
                         <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg text-center">
                           <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {formatLimit(licenseInfo.limits?.products)}
+                            {formatLimit(planUsage?.products?.limit ?? licenseInfo.limits?.products)}
                           </p>
                           <p className="text-sm text-slate-600 dark:text-slate-300">Products</p>
+                          {usageLine(planUsage?.products, 'products')}
                         </div>
                       </div>
 

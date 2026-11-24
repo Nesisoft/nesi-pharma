@@ -98,8 +98,6 @@ supplier returns with credit notes, reorder-to-PO.
   enforced by `POST /sales`).
 - A per-install JWT secret instead of the default (low risk: a token is accepted only if
   it is also in the `sessions` table, so the secret alone can't sign anyone in).
-- The plan's user, branch and product limits are not checked anywhere, not even on the
-  Users page (`checkLimit` in `src/services/license.js` is unused).
 - Make roles data-driven (roles + role_permissions tables) so owners can clone roles;
   add Branch Manager when multi-branch ships.
 
@@ -160,8 +158,9 @@ supplier returns with credit notes, reorder-to-PO.
     a development run, so it ignores `NODE_ENV` and `BACKEND_URL`: `electron/runMode.js`.)
   - A PC clock set back keeps a lease running (it never counts from before the licence
     was issued, and a check online ends the trick).
-  - Limits (users, branches, products) aren't checked (see section 4); a downgraded
-    pharmacy keeps what it has over the free plan's limits.
+  - Plan limits (1.4.0) count active users, branches and products; a downgraded
+    pharmacy keeps what it has over the free plan's limits (it can only add once under
+    them). The legacy `/sync/import` doesn't check them.
 - The free plan is applied only when a session with `settings.edit_general` signs in, so
   an unlicensed PC where only cashiers sign in never gets free-plan changes; move it to
   the backend. Sign-in checks are limited to one an hour per PC (consider longer, or

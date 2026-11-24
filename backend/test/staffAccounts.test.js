@@ -18,6 +18,8 @@ let helpers;
 
 before(async () => {
   t = await startTestServer();
+  // Many users: a paid plan without limits (the plan limits have their own tests)
+  await t.useFullPlan();
   lockout = await import('../src/services/signInLockout.js');
   helpers = await import('../src/utils/helpers.js');
 });

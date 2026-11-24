@@ -265,6 +265,15 @@ changes to backups/restore (they rely on Windows file locking).
       their own key (`test/licenceSigning.js`; `t.licenceToken()`, `t.storeBody()`;
       `setBackupLicence(..., { deviceId })`); spawned backends trust it through the preload
       `test/trustTestLicenceKey.js`. Never trust a key from an environment variable.
+    - Plan limits (1.4.0, `services/planLimits.js`): `entitlement().limits` (the signed plan's,
+      or the free plan's) cap active users, branches and products. `assertWithinLimit(trx, ...)`
+      runs inside the transaction of every route that adds one or switches one back on
+      (users create/activate/edit, branches create/edit, products create/edit, CSV import
+      with its `productsToCreate`, also on "Check file"): 403 `PLAN_LIMIT_REACHED`. A pharmacy
+      over a limit keeps what it has. `GET /licenses/limits` gives `{ users: { used, limit },
+      branches, products, planCode }` (Settings > License, the Users page). Tests of
+      pharmacies with several users or many products call `t.useFullPlan()` (the seeded
+      pharmacy is on the free plan: 1 user, 1 branch, 50 products).
     - Results are on the licence row: `last_checked_at`, `last_verified_at`, `check_status`
       (the server's last answer), `check_error` (set only when the last attempt got no answer).
       `classifyVerifyAnswer` matches the admin platform's exact English error texts; keep them
