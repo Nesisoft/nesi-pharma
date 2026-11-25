@@ -44,9 +44,13 @@ export function formatStamp(date) {
   );
 }
 
-/** What a backup's file name says: { kind, label, createdAt } or null */
+/**
+ * What a backup's file name says: { kind, label, createdAt } or null. The
+ * name is the part after the last \ or / (path.basename keeps a Windows
+ * path whole on Linux, where the tests also run).
+ */
 export function describeBackup(fileName) {
-  const match = BACKUP_NAME.exec(path.basename(String(fileName)));
+  const match = BACKUP_NAME.exec(String(fileName).split(/[\\/]/).pop());
   if (!match) return null;
   const [, day, time, kind] = match;
   const createdAt = new Date(
