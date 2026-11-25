@@ -1,10 +1,19 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Menu, Search, Bell, User as UserIcon, LogOut, Settings as SettingsIcon, CheckCircle, AlertCircle, Package, Clock } from 'lucide-react';
+import { Menu, Search, Bell, User as UserIcon, LogOut, Settings as SettingsIcon, AlertCircle, Package, Clock } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { ThemeToggle } from '@/components/common/ThemeToggle';
 import { useNavigate } from 'react-router-dom';
-import { getUserNotifications, getUnreadCount, markNotificationAsRead, NOTIFICATION_TYPES } from '@/services/notifications';
+import {
+  getUserNotifications,
+  getUnreadCount,
+  markNotificationAsRead,
+  notificationLink,
+  NOTIFICATIONS_CHANGED_EVENT,
+  STOCK_TYPES,
+  EXPIRY_TYPES,
+  CASH_SESSION_TYPES,
+} from '@/services/notifications';
 
 export const Header = ({ onMenuToggle, onProfileClick }) => {
   const { user, userId, logout } = useAuth();
@@ -17,10 +26,10 @@ export const Header = ({ onMenuToggle, onProfileClick }) => {
   const userMenuRef = useRef(null);
   const notificationMenuRef = useRef(null);
 
-  // Load notifications
+  // Load notifications (only with the Notifications feature, which shows the bell)
   useEffect(() => {
+    if (!userId || !hasNotifications) return undefined;
     const loadNotifications = async () => {
-      if (!userId) return;
       const recentNotifications = await getUserNotifications(userId, { limit: 5 });
       const count = await getUnreadCount(userId);
       setNotifications(recentNotifications);
@@ -28,10 +37,14 @@ export const Header = ({ onMenuToggle, onProfileClick }) => {
     };
 
     loadNotifications();
-    // Refresh every minute
+    // Refresh every minute, and as soon as the alert check wrote new ones
     const interval = setInterval(loadNotifications, 60000);
-    return () => clearInterval(interval);
-  }, [userId]);
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, loadNotifications);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, loadNotifications);
+    };
+  }, [userId, hasNotifications]);
 
   // Close dropdowns when clicking outside
   useEffect(() => {
@@ -76,32 +89,16 @@ export const Header = ({ onMenuToggle, onProfileClick }) => {
       );
     }
     setShowNotifications(false);
-    // Navigate to relevant page based on notification type
-    if (notification.type === NOTIFICATION_TYPES.STOCK_CRITICAL || notification.type === NOTIFICATION_TYPES.STOCK_OUT) {
-      navigate('/low-stock-alerts');
-    } else if (notification.type === NOTIFICATION_TYPES.EXPIRY_SOON || notification.type === NOTIFICATION_TYPES.EXPIRY_CRITICAL) {
-      navigate('/expiry-alerts');
-    } else if (notification.type === NOTIFICATION_TYPES.CASH_SESSION_LONG || notification.type === NOTIFICATION_TYPES.CASH_SESSION_CRITICAL) {
-      navigate('/cash-reconciliation');
-    }
+    // The page the notification is about
+    const link = notificationLink(notification);
+    if (link) navigate(link);
   };
 
   const getNotificationIcon = (type) => {
-    switch (type) {
-      case NOTIFICATION_TYPES.STOCK_OUT:
-      case NOTIFICATION_TYPES.STOCK_CRITICAL:
-        return <Package className="w-5 h-5 text-red-500" />;
-      case NOTIFICATION_TYPES.EXPIRY_SOON:
-      case NOTIFICATION_TYPES.EXPIRY_CRITICAL:
-        return <AlertCircle className="w-5 h-5 text-orange-500" />;
-      case NOTIFICATION_TYPES.CASH_SESSION_LONG:
-      case NOTIFICATION_TYPES.CASH_SESSION_CRITICAL:
-        return <Clock className="w-5 h-5 text-blue-500" />;
-      case NOTIFICATION_TYPES.ACTION_CONFIRM:
-        return <CheckCircle className="w-5 h-5 text-green-500" />;
-      default:
-        return <Bell className="w-5 h-5 text-gray-500" />;
-    }
+    if (STOCK_TYPES.includes(type)) return <Package className="w-5 h-5 text-red-500" />;
+    if (EXPIRY_TYPES.includes(type)) return <AlertCircle className="w-5 h-5 text-orange-500" />;
+    if (CASH_SESSION_TYPES.includes(type)) return <Clock className="w-5 h-5 text-blue-500" />;
+    return <Bell className="w-5 h-5 text-gray-500" />;
   };
 
   const formatNotificationTime = (dateStr) => {

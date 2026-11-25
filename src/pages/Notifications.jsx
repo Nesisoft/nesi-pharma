@@ -1,19 +1,30 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Card, Button, Badge } from '@/components/common';
-import { Bell, CheckCircle, AlertCircle, Package, Clock, Check, Trash2, RefreshCw } from 'lucide-react';
+import { Bell, CheckCircle, AlertCircle, Package, Clock, Check, Trash2, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import {
   getUserNotifications,
   markNotificationAsRead,
   markAllAsRead,
   deleteOldNotifications,
   getUnreadCount,
+  runNotificationChecks,
+  notificationLink,
   NOTIFICATION_TYPES,
+  NOTIFICATIONS_CHANGED_EVENT,
+  STOCK_TYPES,
+  EXPIRY_TYPES,
+  CASH_SESSION_TYPES,
 } from '@/services/notifications';
 import toast from 'react-hot-toast';
 
 export const Notifications = () => {
   const { userId } = useAuth();
+  const { hasNotifications } = useFeatures();
+  const navigate = useNavigate();
+  const [checking, setChecking] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [filteredNotifications, setFilteredNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -21,10 +32,32 @@ export const Notifications = () => {
   const [unreadCount, setUnreadCount] = useState(0);
 
   useEffect(() => {
-    if (userId) {
-      loadNotifications();
-    }
+    if (!userId) return undefined;
+    loadNotifications();
+    // The hourly check wrote new ones
+    const reload = () => loadNotifications();
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, reload);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadNotifications is redefined every render
   }, [userId]);
+
+  // Check for new problems now (the app also checks about once an hour)
+  const handleCheckNow = async () => {
+    setChecking(true);
+    try {
+      const created = await runNotificationChecks({ force: true });
+      if (created === null) {
+        toast.error('Could not check for alerts. Notifications may be switched off in Settings > Notifications.');
+      } else if (created.length === 0) {
+        toast.success('No new alerts');
+      } else {
+        toast.success(`${created.length} new alert${created.length === 1 ? '' : 's'}`);
+      }
+      await loadNotifications();
+    } finally {
+      setChecking(false);
+    }
+  };
 
   useEffect(() => {
     applyFilter();
@@ -53,19 +86,13 @@ export const Notifications = () => {
         filtered = filtered.filter(n => !n.read);
         break;
       case 'stock':
-        filtered = filtered.filter(n =>
-          n.type === NOTIFICATION_TYPES.STOCK_CRITICAL || n.type === NOTIFICATION_TYPES.STOCK_OUT
-        );
+        filtered = filtered.filter((n) => STOCK_TYPES.includes(n.type));
         break;
       case 'expiry':
-        filtered = filtered.filter(n =>
-          n.type === NOTIFICATION_TYPES.EXPIRY_SOON || n.type === NOTIFICATION_TYPES.EXPIRY_CRITICAL
-        );
+        filtered = filtered.filter((n) => EXPIRY_TYPES.includes(n.type));
         break;
       case 'cash':
-        filtered = filtered.filter(n =>
-          n.type === NOTIFICATION_TYPES.CASH_SESSION_LONG || n.type === NOTIFICATION_TYPES.CASH_SESSION_CRITICAL
-        );
+        filtered = filtered.filter((n) => CASH_SESSION_TYPES.includes(n.type));
         break;
       default:
         break;
@@ -97,21 +124,10 @@ export const Notifications = () => {
   };
 
   const getNotificationIcon = (type) => {
-    switch (type) {
-      case NOTIFICATION_TYPES.STOCK_OUT:
-      case NOTIFICATION_TYPES.STOCK_CRITICAL:
-        return <Package className="w-6 h-6 text-red-500" />;
-      case NOTIFICATION_TYPES.EXPIRY_SOON:
-      case NOTIFICATION_TYPES.EXPIRY_CRITICAL:
-        return <AlertCircle className="w-6 h-6 text-orange-500" />;
-      case NOTIFICATION_TYPES.CASH_SESSION_LONG:
-      case NOTIFICATION_TYPES.CASH_SESSION_CRITICAL:
-        return <Clock className="w-6 h-6 text-blue-500" />;
-      case NOTIFICATION_TYPES.ACTION_CONFIRM:
-        return <CheckCircle className="w-6 h-6 text-green-500" />;
-      default:
-        return <Bell className="w-6 h-6 text-gray-500" />;
-    }
+    if (STOCK_TYPES.includes(type)) return <Package className="w-6 h-6 text-red-500" />;
+    if (EXPIRY_TYPES.includes(type)) return <AlertCircle className="w-6 h-6 text-orange-500" />;
+    if (CASH_SESSION_TYPES.includes(type)) return <Clock className="w-6 h-6 text-blue-500" />;
+    return <Bell className="w-6 h-6 text-gray-500" />;
   };
 
   const getNotificationBadge = (type) => {
@@ -119,17 +135,17 @@ export const Notifications = () => {
       case NOTIFICATION_TYPES.STOCK_OUT:
         return <Badge variant="danger">Out of Stock</Badge>;
       case NOTIFICATION_TYPES.STOCK_CRITICAL:
+        return <Badge variant="warning">Critically Low</Badge>;
+      case NOTIFICATION_TYPES.STOCK_LOW:
         return <Badge variant="warning">Low Stock</Badge>;
       case NOTIFICATION_TYPES.EXPIRY_CRITICAL:
         return <Badge variant="danger">Expiring</Badge>;
       case NOTIFICATION_TYPES.EXPIRY_SOON:
         return <Badge variant="warning">Expiry Alert</Badge>;
       case NOTIFICATION_TYPES.CASH_SESSION_CRITICAL:
-        return <Badge variant="danger">Session Alert</Badge>;
+        return <Badge variant="danger">Till Alert</Badge>;
       case NOTIFICATION_TYPES.CASH_SESSION_LONG:
-        return <Badge variant="warning">Session Reminder</Badge>;
-      case NOTIFICATION_TYPES.ACTION_CONFIRM:
-        return <Badge variant="success">Confirmed</Badge>;
+        return <Badge variant="warning">Till Reminder</Badge>;
       default:
         return <Badge variant="default">Info</Badge>;
     }
@@ -179,6 +195,11 @@ export const Notifications = () => {
           </p>
         </div>
         <div className="flex gap-3">
+          {hasNotifications && (
+            <Button variant="primary" icon={Search} onClick={handleCheckNow} disabled={checking}>
+              {checking ? 'Checking...' : 'Check Now'}
+            </Button>
+          )}
           {unreadCount > 0 && (
             <Button
               variant="outline"
@@ -233,7 +254,9 @@ export const Notifications = () => {
             <Bell className="w-16 h-16 text-slate-300 dark:text-slate-600 mx-auto mb-4" />
             <p className="text-slate-600 dark:text-slate-300 font-medium">No notifications</p>
             <p className="text-sm text-slate-500 mt-1">
-              {filter === 'unread' ? "You're all caught up!" : 'Notifications will appear here'}
+              {filter === 'unread'
+                ? "You're all caught up!"
+                : 'Products running out, batches expiring and tills left open will appear here'}
             </p>
           </div>
         </Card>
@@ -275,6 +298,17 @@ export const Notifications = () => {
                           </p>
                           <div className="flex items-center gap-4 text-xs text-slate-500 dark:text-slate-500">
                             <span>{formatDateTime(notification.created_at)}</span>
+                            {notificationLink(notification) && (
+                              <button
+                                onClick={() => {
+                                  if (!notification.read) handleMarkAsRead(notification.id);
+                                  navigate(notificationLink(notification));
+                                }}
+                                className="text-blue-600 dark:text-blue-400 hover:underline"
+                              >
+                                Open
+                              </button>
+                            )}
                             {notification.read && notification.read_at && (
                               <span className="flex items-center gap-1">
                                 <CheckCircle className="w-3 h-3" />

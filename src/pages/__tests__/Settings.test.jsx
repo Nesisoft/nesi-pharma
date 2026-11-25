@@ -32,11 +32,7 @@ vi.mock('@/services/receipt', () => ({
   RECEIPT_PAPER_WIDTH_KEY: 'receipt_paper_width',
   RECEIPT_PAPER_WIDTHS: [],
 }));
-vi.mock('@/services/notifications', () => ({
-  getNotificationSettings: () => ({ enabled: true }),
-  updateNotificationSettings: vi.fn(),
-  requestNotificationPermission: vi.fn(),
-}));
+vi.mock('@/components/features/NotificationSettings', () => ({ NotificationSettings: () => null }));
 vi.mock('@/components/backup/BackupSettings', () => ({ default: () => null }));
 const license = vi.hoisted(() => ({ current: null, usage: null }));
 vi.mock('@/services/license', async () => {

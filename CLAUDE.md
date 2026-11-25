@@ -399,6 +399,19 @@ changes to backups/restore (they rely on Windows file locking).
   - Stock value (`/reports/inventory-value`) is sellable stock of active products; expired
     stock and stock of switched-off or deleted products are reported apart (`expired*`,
     `inactive*`).
+- Notifications (1.5.0, migration 036, `backend/src/services/alertCheck.js`,
+  `routes/notifications.js`, `src/services/notifications.js`): with the plan's Notifications
+  feature the app runs `POST /notifications/check` a few seconds after sign-in and then
+  hourly (`useNotifications`, at most once an hour per PC). The server works out the user's
+  current problems (stock by the shared low stock rule and the user's "notify at"; batches
+  expired or within the critical/warning days; tills open past the hours: own with
+  `pos.access`, the branch's with `cash_sessions.view_all`; stock and expiry need
+  `inventory.view`), keeps one `alert_states` row per problem while it lasts and writes ONE
+  notification per kind of new problem ("2 products are out of stock: A and B"). A problem
+  is never told twice while it lasts; fixed and back, it is new again. The app shows each
+  new one as a Windows notification (click opens its `link`) and in the bell. The levels
+  (Settings > Notifications, `NotificationSettings`) are kept per PC in localStorage and
+  sent with each check; the server clamps them.
 - `POST /sales` prices lines from the selected batch (client prices are ignored), rejects
   expired batches, and checks the client's `total_amount` and `payments[]` (`method`,
   `amount`, `reference`; one `sale_payments` row each) against its own total. Discounts
