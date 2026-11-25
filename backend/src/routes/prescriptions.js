@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
@@ -12,6 +13,8 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+// Plan features on the server (middleware/features.js)
+router.use(requireFeature('prescriptions'));
 
 const PRESCRIPTION_SORTS = {
   created_at: { columns: ['pr.created_at', 'pr.id'], order: 'desc' },

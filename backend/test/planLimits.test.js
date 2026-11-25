@@ -16,7 +16,7 @@ let t;
 let planLimits;
 
 before(async () => {
-  t = await startTestServer();
+  t = await startTestServer({ plan: 'free' });
   planLimits = await import('../src/services/planLimits.js');
 });
 

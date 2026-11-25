@@ -149,6 +149,8 @@ describe('Document counters migration', () => {
     before(async () => {
       const { initializeDatabase } = await import('../src/config/database.js');
       await initializeDatabase();
+      // A plan with every feature (prescriptions, purchasing...): the server refuses features outside the plan
+      await t.fullPlanFor(owner.organizationId);
       token = await t.tokenFor({ id: owner.userId });
     });
 

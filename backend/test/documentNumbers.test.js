@@ -27,6 +27,8 @@ describe('Document numbers', () => {
     const stamp = new Date().toISOString();
     const organizationId = crypto.randomUUID();
     await t.db('organizations').insert({ id: organizationId, name: 'Numbers Pharmacy', created_at: stamp, updated_at: stamp });
+    // A plan with every feature: the server refuses features outside the plan
+    await t.fullPlanFor(organizationId);
     const pharmacy = { organizationId, tokens: {}, users: {} };
     pharmacy.addBranch = async (name) => {
       const id = crypto.randomUUID();

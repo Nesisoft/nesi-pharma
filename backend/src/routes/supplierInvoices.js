@@ -3,6 +3,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { toPesewas, sum, formatPlain } from '../constants/money.js';
 import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
@@ -14,6 +15,8 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+// Plan features on the server (middleware/features.js)
+router.use(requireFeature('supplierInvoicing'));
 
 // An invoice, its lines and payments as the API sends them (cedis)
 const invoiceToApi = (row) => rowToApi(row, MONEY_COLUMNS.supplier_invoices);

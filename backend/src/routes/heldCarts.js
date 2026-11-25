@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort } from '../utils/listQuery.js';
@@ -18,6 +19,8 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+// Plan features on the server (middleware/features.js)
+router.use(requireFeature('cartHolding'));
 
 /**
  * The number of units and the subtotal of a held cart, line by line to the

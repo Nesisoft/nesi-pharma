@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { toPesewas, multiply, sum, formatPlain } from '../constants/money.js';
@@ -14,6 +15,8 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+// Plan features on the server (middleware/features.js)
+router.use(requireFeature('purchaseOrders', { readAlso: ['goodsReceiving'] }));
 
 /**
  * The order lines from the request: each needs a product, a quantity above

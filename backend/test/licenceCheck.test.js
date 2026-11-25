@@ -69,7 +69,7 @@ async function fakeFetch(url, init) {
 let t;
 
 before(async () => {
-  t = await startTestServer();
+  t = await startTestServer({ plan: 'free' });
 });
 
 after(async () => {

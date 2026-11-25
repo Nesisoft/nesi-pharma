@@ -7,6 +7,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { loadPermissions } from '../middleware/permissions.js';
 import { successResponse, ApiError, handleRouteError, now } from '../utils/helpers.js';
 import { intParam } from '../services/reportPeriods.js';
@@ -16,6 +17,8 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+// Plan features on the server (middleware/features.js)
+router.use(requireFeature('notifications'));
 router.use(loadPermissions);
 
 const TYPES = new Set(Object.values(ALERT_TYPES));

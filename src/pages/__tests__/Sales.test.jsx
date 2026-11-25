@@ -17,7 +17,9 @@ vi.hoisted(() => {
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({ userId: 'u1', branchId: 'b1', organizationId: 'o1', user: { id: 'u1' } }),
 }));
-vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => ({ hasSalesRefund: true }) }));
+// The plan's features (a test can switch Customers off)
+const features = vi.hoisted(() => ({ hasSalesRefund: true, hasCustomers: true }));
+vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => features }));
 vi.mock('@/api/client', () => ({ default: { get: vi.fn() } }));
 vi.mock('@/services/receipt', () => ({
   generateReceiptData: vi.fn(),
@@ -298,6 +300,17 @@ describe('Sales: refunds as store credit', () => {
     toast.mockReset();
     toast.success.mockReset();
     toast.error.mockReset();
+    features.hasCustomers = true;
+  });
+
+  it('offers no store credit refund on a plan without Customers', async () => {
+    features.hasCustomers = false;
+    getSaleForRefund.mockResolvedValue({ ...SALE_FOR_REFUND, customer_id: null });
+    await openRefundDialog();
+
+    expect(screen.getByDisplayValue('cash')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('original_method')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('store_credit')).not.toBeInTheDocument();
   });
 
   it("adds the refund to the sale's customer's store credit, and says so", async () => {

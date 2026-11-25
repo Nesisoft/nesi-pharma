@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseStatusList, queryText, whereSearch } from '../utils/listQuery.js';
@@ -257,7 +258,7 @@ router.get('/:id', requirePermission('inventory.view', 'inventory.adjust_stock',
 });
 
 // POST /api/v1/inventory/adjust - Stock adjustment
-router.post('/adjust', requirePermission('inventory.adjust_stock'), async (req, res, next) => {
+router.post('/adjust', requireFeature('stockAdjustments'), requirePermission('inventory.adjust_stock'), async (req, res, next) => {
   try {
     const { branch_id, product_id, batch_number, reason } = req.body;
     const adjustment = parseNumber(req.body.adjustment_quantity);

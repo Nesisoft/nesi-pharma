@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { successResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText, isExport, assertExportWindow } from '../utils/listQuery.js';
@@ -10,6 +11,8 @@ const router = express.Router();
 
 router.use(authenticate);
 router.use(tenantIsolation);
+// Plan features on the server (middleware/features.js)
+router.use(requireFeature('auditLog'));
 
 // The Audit Trail covers the whole organization (every branch): the list and
 // its summary read the same rows.

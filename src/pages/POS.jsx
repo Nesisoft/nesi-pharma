@@ -39,6 +39,9 @@ export const POS = () => {
     const { isEnabled: barcodeScanningEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.BARCODE_SCANNING);
     const barcodeHint = useUpgradeHint(FEATURES.MODULES.BARCODE_SCANNING, { active: !featureLoading && !barcodeScanningEnabled });
     const { isEnabled: cartHoldingEnabled } = useFeature(FEATURES.MODULES.CART_HOLDING);
+    // The customer picker (and so paying with store credit) needs the plan's
+    // Customers feature: the server refuses /customers without it
+    const { isEnabled: customersEnabled } = useFeature(FEATURES.MODULES.CUSTOMERS);
     const [searchTerm, setSearchTerm] = useState('');
     // The products shown: the best sellers, or the server's matches for the
     // search (GET /sales/pos-products; the till never loads the whole catalogue)
@@ -186,13 +189,16 @@ export const POS = () => {
         toast.error(barcodeHint.text, { duration: 5000 });
     };
 
+    // Held carts only with the plan's Cart Holding feature (the server refuses
+    // /held-carts without it)
     useEffect(() => {
-        if (branchId) {
+        if (branchId && cartHoldingEnabled) {
             loadHeldCartsCount();
             // Cleanup expired carts on load
             cleanupExpiredCarts(branchId);
         }
-    }, [branchId]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- loadHeldCartsCount is redefined every render
+    }, [branchId, cartHoldingEnabled]);
 
     // Check cash session requirement. The runtime settings are readable by
     // every role (a cashier can't read Settings), and requireCashSession is
@@ -239,7 +245,7 @@ export const POS = () => {
 
     // Load held carts count
     const loadHeldCartsCount = async () => {
-        if (!branchId) return;
+        if (!branchId || !cartHoldingEnabled) return;
         try {
             const count = await getHeldCartsCount(branchId);
             setHeldCartsCount(count);
@@ -853,6 +859,7 @@ export const POS = () => {
                 </div>
 
                 {/* The customer (optional): needed to pay with their store credit */}
+                {customersEnabled && (
                 <div>
                     <SearchSelect
                         label="Customer (optional)"
@@ -872,6 +879,7 @@ export const POS = () => {
                         </p>
                     )}
                 </div>
+                )}
 
                 <Select
                     label="Payment Method"

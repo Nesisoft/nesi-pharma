@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { toPesewas, formatPlain, parseMoney } from '../constants/money.js';
@@ -335,7 +336,7 @@ router.get('/:id', requirePermission('cash_sessions.view_all', 'pos.access'), as
 // sessions for one user or give two sessions the same number. The till is
 // always opened in the user's own branch: a different branch_id in the body
 // is ignored (services/branchWrites.js).
-router.post('/open', requirePermission('pos.access'), async (req, res, next) => {
+router.post('/open', requireFeature('cashReconciliation'), requirePermission('pos.access'), async (req, res, next) => {
   try {
     const { opening_balance, opening_notes, branch_id } = req.body;
 
@@ -429,7 +430,7 @@ router.get('/:id/movements', requirePermission('cash_sessions.view_all', 'pos.ac
 // cash_sessions.pay_in_out, at the user's own open till, or another user's
 // with cash_sessions.close_others. A pay-out can't be more than the drawer
 // should hold. In the audit trail.
-router.post('/:id/movements', requirePermission('cash_sessions.pay_in_out'), async (req, res, next) => {
+router.post('/:id/movements', requireFeature('cashReconciliation'), requirePermission('cash_sessions.pay_in_out'), async (req, res, next) => {
   try {
     const direction = req.body?.direction;
     if (direction !== 'in' && direction !== 'out') {

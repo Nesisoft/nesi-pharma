@@ -221,18 +221,22 @@ export const Reports = () => {
   useEffect(() => {
     let cancelled = false;
     const key = `${branchId}|${period}|${refreshCount}`;
+    // Only the reports of the tabs the plan includes: the server refuses the
+    // others (a report needs its tab's plan feature, as on the server)
+    const sales = hasSalesAnalytics;
+    const stock = hasInventoryReports;
     const requests = [
-      [canBasic, 'Sales summary', () => getSalesSummary(branchId, period), setSalesSummary, null],
-      [canBasic, 'Top products', () => getTopSellingProducts(branchId, period, 10), setTopProducts, []],
-      [canStock, 'Low stock', () => getLowStockReport(branchId), setLowStock, []],
+      [sales && canBasic, 'Sales summary', () => getSalesSummary(branchId, period), setSalesSummary, null],
+      [advancedReportsEnabled && canBasic, 'Top products', () => getTopSellingProducts(branchId, period, 10), setTopProducts, []],
+      [stock && canStock, 'Low stock', () => getLowStockReport(branchId), setLowStock, []],
       // Within Settings > System "Expiring Soon (days)", which the server reads
-      [canStock, 'Expiring products', () => getExpiringProductsReport(branchId), setExpiringProducts, []],
-      [canStock, 'Out of stock', () => getOutOfStockReport(branchId), setOutOfStock, []],
-      [canStockValue, 'Inventory value', () => getInventoryValueReport(branchId), setInventoryValue, null],
-      [canAdvanced, 'Sales by hour', () => getSalesByHourReport(branchId, period), setSalesByHour, []],
-      [canFinancial, 'Profit margin', () => getProfitMarginReport(branchId, period), setProfitMargin, null],
-      [canBasic, 'Sales by category', () => getSalesByCategoryReport(branchId, period), setSalesByCategory, null],
-      [canStock, 'Batch stock', () => getBatchWiseStockReport(branchId), setBatchWiseStock, null],
+      [stock && canStock, 'Expiring products', () => getExpiringProductsReport(branchId), setExpiringProducts, []],
+      [(stock || advancedReportsEnabled) && canStock, 'Out of stock', () => getOutOfStockReport(branchId), setOutOfStock, []],
+      [stock && canStockValue, 'Inventory value', () => getInventoryValueReport(branchId), setInventoryValue, null],
+      [sales && canAdvanced, 'Sales by hour', () => getSalesByHourReport(branchId, period), setSalesByHour, []],
+      [sales && canFinancial, 'Profit margin', () => getProfitMarginReport(branchId, period), setProfitMargin, null],
+      [sales && canBasic, 'Sales by category', () => getSalesByCategoryReport(branchId, period), setSalesByCategory, null],
+      [stock && canStock, 'Batch stock', () => getBatchWiseStockReport(branchId), setBatchWiseStock, null],
     ];
 
     Promise.allSettled(requests.map(([allowed, , load]) => (allowed ? load() : Promise.resolve(undefined)))).then(
@@ -260,12 +264,24 @@ export const Reports = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, period, refreshCount, canBasic, canStock, canStockValue, canAdvanced, canFinancial]);
+  }, [
+    branchId,
+    period,
+    refreshCount,
+    canBasic,
+    canStock,
+    canStockValue,
+    canAdvanced,
+    canFinancial,
+    hasSalesAnalytics,
+    hasInventoryReports,
+    advancedReportsEnabled,
+  ]);
 
   // These reload with the values just chosen (not the ones from the
   // previous render); a slower, older answer never replaces a newer one
   useEffect(() => {
-    if (!canAdvanced) return undefined;
+    if (!canAdvanced || !hasPeriodComparison) return undefined;
     let cancelled = false;
     getPeriodComparisonReport(branchId, comparePeriod, compareTo)
       .then((data) => {
@@ -280,10 +296,10 @@ export const Reports = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, canAdvanced, comparePeriod, compareTo, refreshCount]);
+  }, [branchId, canAdvanced, hasPeriodComparison, comparePeriod, compareTo, refreshCount]);
 
   useEffect(() => {
-    if (!canDeadStock) return undefined;
+    if (!canDeadStock || !hasInventoryReports) return undefined;
     let cancelled = false;
     getDeadStockReport(branchId, deadStockThreshold)
       .then((data) => {
@@ -298,7 +314,7 @@ export const Reports = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, canDeadStock, deadStockThreshold, refreshCount]);
+  }, [branchId, canDeadStock, hasInventoryReports, deadStockThreshold, refreshCount]);
 
   const tabs = [
     ...(canBasic || canAdvanced || canFinancial ? [{ id: 'sales', label: 'Sales Analytics', icon: BarChart3 }] : []),

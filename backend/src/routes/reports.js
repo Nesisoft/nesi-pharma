@@ -2,6 +2,9 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+// Each report needs the plan feature of the tab (or Dashboard part) that shows
+// it (middleware/features.js); dashboard-stats needs none
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { successResponse, handleRouteError, today as localToday, ApiError } from '../utils/helpers.js';
 import { roundHalfAwayFromZero } from '../constants/money.js';
@@ -145,6 +148,7 @@ router.get(
 // GET /api/v1/reports/daily-trend?days=7
 router.get(
   '/daily-trend',
+  requireFeature('dashboardAnalytics', { readAlso: ['salesAnalytics'] }),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -157,6 +161,7 @@ router.get(
 // GET /api/v1/reports/profit-analysis
 router.get(
   '/profit-analysis',
+  requireFeature('dashboardAnalytics', { readAlso: ['salesAnalytics'] }),
   requirePermission('reports.view_financial'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -186,6 +191,7 @@ router.get(
 // GET /api/v1/reports/category-breakdown - share of gross sales per category
 router.get(
   '/category-breakdown',
+  requireFeature('dashboardAnalytics', { readAlso: ['salesAnalytics'] }),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -208,6 +214,7 @@ router.get(
 // GET /api/v1/reports/sales-summary
 router.get(
   '/sales-summary',
+  requireFeature('salesAnalytics'),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -234,6 +241,7 @@ router.get(
 // GET /api/v1/reports/top-products - best sellers by units (net of returns)
 router.get(
   '/top-products',
+  requireFeature('advancedReporting'),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -257,6 +265,7 @@ router.get(
 // GET /api/v1/reports/low-stock - products with some stock at or below their reorder level
 router.get(
   '/low-stock',
+  requireFeature('inventoryReports'),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -281,6 +290,7 @@ router.get(
 // GET /api/v1/reports/out-of-stock - stocked products with no sellable stock left
 router.get(
   '/out-of-stock',
+  requireFeature('inventoryReports', { readAlso: ['advancedReporting'] }),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -303,6 +313,7 @@ router.get(
 const ACTIVE_PRODUCT = 'p.is_active = 1 AND p.deleted_at IS NULL';
 router.get(
   '/inventory-value',
+  requireFeature('inventoryReports'),
   requirePermission('reports.view_financial', 'inventory.view_cost_prices'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -376,6 +387,7 @@ router.get(
 // GET /api/v1/reports/sales-by-hour - by local hour of the day
 router.get(
   '/sales-by-hour',
+  requireFeature('salesAnalytics'),
   requirePermission('reports.view_advanced'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -387,6 +399,7 @@ router.get(
 // GET /api/v1/reports/profit-margin
 router.get(
   '/profit-margin',
+  requireFeature('salesAnalytics'),
   requirePermission('reports.view_financial'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -405,6 +418,7 @@ router.get(
 // GET /api/v1/reports/sales-by-category
 router.get(
   '/sales-by-category',
+  requireFeature('salesAnalytics'),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -457,6 +471,7 @@ router.get(
 // GET /api/v1/reports/batch-stock
 router.get(
   '/batch-stock',
+  requireFeature('inventoryReports'),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -536,6 +551,7 @@ router.get(
 // GET /api/v1/reports/expiring - batches in stock expiring within `days` (or expired)
 router.get(
   '/expiring',
+  requireFeature('inventoryReports'),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -597,6 +613,7 @@ router.get(
 // GET /api/v1/reports/fefo-recommendations
 router.get(
   '/fefo-recommendations',
+  requireFeature('fefoRecommendations'),
   requirePermission('reports.view_advanced', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -637,6 +654,7 @@ router.get(
 // GET /api/v1/reports/product-performance - per product, net of refunds
 router.get(
   '/product-performance',
+  requireFeature('advancedReporting'),
   requirePermission('reports.view_advanced'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -684,6 +702,7 @@ router.get(
 // GET /api/v1/reports/expiry-details (older expiry report)
 router.get(
   '/expiry-details',
+  requireFeature('inventoryReports', { readAlso: ['expiryAlerts'] }),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -721,6 +740,7 @@ router.get(
 // GET /api/v1/reports/dead-stock - stock of products with no sales in the last `days` days
 router.get(
   '/dead-stock',
+  requireFeature('inventoryReports'),
   requirePermission('reports.view_advanced', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
@@ -829,6 +849,7 @@ router.get(
 // of days just before it, or the same dates a year earlier.
 router.get(
   '/period-comparison',
+  requireFeature('periodComparison'),
   requirePermission('reports.view_advanced'),
   handle(async (req) => {
     const scope = await reportScope(db, req);

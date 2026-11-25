@@ -23,7 +23,7 @@ let checkModule;
 let isBackupLicensed;
 
 before(async () => {
-  t = await startTestServer();
+  t = await startTestServer({ plan: 'free' });
   token = await import('../src/services/licenceToken.js');
   entitlementModule = await import('../src/services/entitlement.js');
   checkModule = await import('../src/services/licenceCheck.js');

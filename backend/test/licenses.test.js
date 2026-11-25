@@ -17,7 +17,7 @@ describe('Stored licence', () => {
   let t;
 
   before(async () => {
-    t = await startTestServer();
+    t = await startTestServer({ plan: 'free' });
   });
 
   after(async () => {
