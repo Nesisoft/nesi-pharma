@@ -345,11 +345,17 @@ changes to backups/restore (they rely on Windows file locking).
   `computeSessionCash()` is the one rule for the preview (`GET /cash-sessions/:id/expected`)
   and the close: opening float + cash tenders (`sale_payments`) of the session's sales -
   cash paid out by its refunds (`cash` in full; `original_method` the sale's cash share,
-  worked out over the sale's refunds so far; `store_credit` nothing). Rows from before 025
-  have no link and use the old rule (same user and branch while the session was open).
-  Closed sessions keep the figures saved at closing. Closing another user's till needs
-  `cash_sessions.close_others`; session data is shown only to its owner or with
-  `cash_sessions.view_all`.
+  worked out over the sale's refunds so far; `store_credit` nothing) + its pay-ins - its
+  pay-outs. Rows from before 025 have no link and use the old rule (same user and branch
+  while the session was open). Closed sessions keep the figures saved at closing (also
+  `pay_ins` / `pay_outs`). Closing another user's till needs `cash_sessions.close_others`;
+  session data is shown only to its owner or with `cash_sessions.view_all`.
+- Pay-ins and pay-outs (1.5.0, migration 034, `cash_movements`): cash put into or taken out
+  of an open till's drawer for other reasons than a sale, with a reason, in the audit trail
+  (`pay_in` / `pay_out`). `POST /cash-sessions/:id/movements` needs `cash_sessions.pay_in_out`
+  (admins and pharmacists by default: a pay-out could hide missing cash), at the user's own
+  till, or another's with `cash_sessions.close_others`; a pay-out can't be more than the
+  drawer should hold. `GET /cash-sessions/:id/movements` lists them.
 - Reports (`backend/src/services/salesMetrics.js`, `reportPeriods.js`, `reportAccess.js`;
   low stock in `constants/stockLevels.js` + `services/stockLevels.js`):
   - Sales count by an allow-list of statuses (`COUNTED_SALE_STATUSES`). Gross sales by sale

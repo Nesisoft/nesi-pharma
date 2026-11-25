@@ -34,7 +34,6 @@ These produce wrong numbers or lost data today. Do them before new features.
    - The Inventory page counts low stock on its first 100 rows only; inventory-value counts
      stock of deactivated products; the Settings low-stock and notification thresholds are
      unused.
-   - Cash-up: no pay-ins or pay-outs (petty cash).
    - Store credit is accepted as a refund method but not recorded as a balance.
 3. **WAL (its own change)**: `journal_mode=WAL` saves only a few ms per commit with one
    connection and has risks on customer PCs. If done: set it in knex `pool.afterCreate`

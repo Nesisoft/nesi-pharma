@@ -84,9 +84,13 @@ export const PERMISSIONS = {
   // Cash sessions (tills). Anyone with pos.access manages their own session;
   // close_others closes a till someone else left open. Other users' tills are
   // shown only with view_all, so close_others is used together with it.
+  // pay_in_out records cash put into or taken out of a till for other
+  // reasons than a sale (owner's decision: admins and pharmacists by default,
+  // since a pay-out could hide missing cash).
   CASH_SESSIONS: {
     VIEW_ALL: 'cash_sessions.view_all',
     CLOSE_OTHERS: 'cash_sessions.close_others',
+    PAY_IN_OUT: 'cash_sessions.pay_in_out',
   },
 
   // Customers
@@ -158,6 +162,8 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'pos.process_sale',
     'pos.apply_discount',
     'pos.hold_cart',
+    // Cash sessions: pay-ins and pay-outs at their till
+    'cash_sessions.pay_in_out',
     // Sales
     'sales.view',
     'sales.view_all',

@@ -19,9 +19,11 @@
  *   old rule still applies: same branch, made or processed by the session's
  *   user while the session was open.
  *
- * Expected cash = opening float + cash taken - cash refunded (there are no
- * pay-ins or pay-outs yet). The preview and the close both use
- * computeSessionCash(), so the figure shown before closing is the one saved.
+ * Expected cash = opening float + cash taken - cash refunded + pay-ins -
+ * pay-outs (cash_movements, migration 034: cash put into or taken out of the
+ * drawer for other reasons, recorded with cash_sessions.pay_in_out). The
+ * preview and the close both use computeSessionCash(), so the figure shown
+ * before closing is the one saved.
  * Every amount here is in pesewas (utils/moneyDb.js); the routes send cedis
  * (CASH_MONEY, SUMMARY_MONEY).
  */
@@ -32,7 +34,7 @@ const round = (pesewas) => roundHalfAwayFromZero(pesewas) || 0;
 
 // The money keys of computeSessionCash() / storedSessionCash() and of
 // summarizeClosedSessions(), for moneyToApi
-export const CASH_MONEY = ['openingBalance', 'cashSales', 'cashRefunds', 'expectedBalance'];
+export const CASH_MONEY = ['openingBalance', 'cashSales', 'cashRefunds', 'payIns', 'payOuts', 'expectedBalance'];
 export const SUMMARY_MONEY = ['totalCashHandled', 'netVariance', 'totalShort', 'totalOver', 'averageVariance'];
 
 // Sales that took money. A refunded sale still took its cash; the refund is
@@ -166,6 +168,20 @@ function inSession(query, session, { link, userColumn, dateColumn, branchColumn 
   });
 }
 
+/** The pay-ins and pay-outs of a session (pesewas) */
+export async function sessionMovements(db, sessionId) {
+  const rows = await db('cash_movements')
+    .where('cash_session_id', sessionId)
+    .select('direction', db.raw('SUM(amount) AS total'), db.raw('COUNT(*) AS n'))
+    .groupBy('direction');
+  const of = (direction) => rows.find((row) => row.direction === direction);
+  return {
+    payIns: fromDbSum(of('in')?.total),
+    payOuts: fromDbSum(of('out')?.total),
+    movementCount: rows.reduce((total, row) => total + (Number(row.n) || 0), 0),
+  };
+}
+
 /**
  * The cash a session's drawer should hold. db is the knex instance, or the
  * transaction when called inside one (the close).
@@ -207,13 +223,17 @@ export async function computeSessionCash(db, session) {
     }
   }
 
+  const { payIns, payOuts, movementCount } = await sessionMovements(db, session.id);
   const openingBalance = fromDbOr0(session.opening_balance);
 
   return {
     openingBalance,
     cashSales,
     cashRefunds,
-    expectedBalance: openingBalance + cashSales - cashRefunds,
+    payIns,
+    payOuts,
+    expectedBalance: openingBalance + cashSales - cashRefunds + payIns - payOuts,
+    movementCount,
     // Sales and refunds that moved cash; salesCount is every sale in the session
     transactionCount,
     refundCount,
@@ -231,6 +251,9 @@ export function storedSessionCash(session) {
     openingBalance: fromDbOr0(session.opening_balance),
     cashSales: fromDbOr0(session.cash_sales),
     cashRefunds: fromDbOr0(session.cash_refunds),
+    // Tills closed before 1.5.0 had none
+    payIns: fromDbOr0(session.pay_ins),
+    payOuts: fromDbOr0(session.pay_outs),
     expectedBalance:
       session.expected_balance === null || session.expected_balance === undefined
         ? null
