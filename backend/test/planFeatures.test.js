@@ -73,6 +73,33 @@ describe('Plan features on the server', () => {
     await allowed('POST', '/inventory/adjust', {});
   });
 
+  it('refuses discounts, split payments and barcode lookups the free plan does not include', async () => {
+    const product = await t.createProduct({ name: 'Plan sale product' });
+    const batch = await t.createBatch(product, { quantity: 20, selling_price: 10 });
+    const line = { product_id: product.id, batch_number: batch.batch_number, quantity: 1 };
+
+    const plain = await t.request('POST', '/sales', { body: { items: [line], payment_method: 'Cash' } });
+    assert.equal(plain.status, 201, 'a plain sale needs no plan feature');
+
+    let answer = await refused('POST', '/sales', { items: [line], payment_method: 'Cash', discount_amount: 1 });
+    assert.match(answer.error.message, /^Discounts isn't included/);
+    await refused('POST', '/sales', { items: [{ ...line, discount_amount: 1 }], payment_method: 'Cash' });
+    answer = await refused('POST', '/sales', {
+      items: [line],
+      payments: [
+        { method: 'Cash', amount: 4 },
+        { method: 'Mobile Money', amount: 6 },
+      ],
+    });
+    assert.match(answer.error.message, /^Multi-Payment isn't included/);
+    assert.equal(await t.count('sales'), 1, 'nothing refused was saved');
+
+    await refused('GET', '/products?barcode=6001234567890');
+    await refused('GET', '/sales/pos-products?barcode=6001234567890');
+    // A barcode typed into the search still finds the product, like any text
+    assert.equal((await allowed('GET', '/products?search=Plan%20sale')).status, 200);
+  });
+
   it('lets a till opened before be closed while Cash Reconciliation is not in the plan', async () => {
     const till = {
       id: generateId(),
@@ -123,9 +150,37 @@ describe('Plan features on the server', () => {
 
   it('allows everything on a plan with every feature', async () => {
     await t.useFullPlan();
-    for (const path of ['/customers', '/prescriptions', '/purchase-orders', '/supplier-invoices', '/audit-logs', '/held-carts', '/notifications', '/alerts/stock', '/reports/sales-summary', '/reports/period-comparison']) {
+    for (const path of ['/customers', '/prescriptions', '/purchase-orders', '/supplier-invoices', '/audit-logs', '/held-carts', '/notifications', '/alerts/stock', '/reports/sales-summary', '/reports/period-comparison', '/products?barcode=6001234567890']) {
       const { status } = await allowed('GET', path);
       assert.equal(status, 200, path);
     }
+    const product = await t.createProduct({ name: 'Full plan sale product' });
+    const batch = await t.createBatch(product, { quantity: 20, selling_price: 10 });
+    const sale = await t.request('POST', '/sales', {
+      body: {
+        items: [{ product_id: product.id, batch_number: batch.batch_number, quantity: 1 }],
+        discount_amount: 1,
+        payments: [
+          { method: 'Cash', amount: 4 },
+          { method: 'Mobile Money', amount: 5 },
+        ],
+      },
+    });
+    assert.equal(sale.status, 201, JSON.stringify(sale.body));
+  });
+
+  it('gives features newer than the saved switches the plan\'s value until the plan is applied again', async () => {
+    await t.useFullPlan();
+    const row = await t.db('system_settings').where({ organization_id: t.organization.id, setting_key: 'feature_config' }).first();
+    const saved = JSON.parse(row.setting_value);
+    delete saved.discounts;
+    delete saved.multiPayment;
+    saved.customers = false;
+    await t.db('system_settings').where('id', row.id).update({ setting_value: JSON.stringify(saved) });
+
+    const { body } = await t.request('GET', '/licenses/features');
+    assert.equal(body.data.features.discounts, true, 'new in the app and in the plan: on');
+    assert.equal(body.data.features.multiPayment, true);
+    assert.equal(body.data.features.customers, false, 'the pharmacy\'s own switch stays');
   });
 });

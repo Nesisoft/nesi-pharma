@@ -322,10 +322,18 @@ changes to backups/restore (they rely on Windows file locking).
     `/stock/reorder-list` (lowStockAlerts; `/stock/summary` stays open for Inventory's
     count), and each report by the tab that shows it (Sales Analytics, Inventory Reports,
     Period Comparison, Product Performance = advancedReporting, the Dashboard's charts =
-    dashboardAnalytics, FEFO); `/reports/dashboard-stats` stays open. A page must not ask for
-    a feature the plan lacks (Reports loads only unlocked tabs; the till's customer picker
-    and held carts follow Customers and Cart Holding). A new route of a feature gets
-    `requireFeature` too. Tests: `startTestServer()` stores a full plan (`plan: 'full'`);
+    dashboardAnalytics, FEFO); `/reports/dashboard-stats` stays open. Parts of a request use
+    `assertPlanIncludes(db, organizationId, feature)` before any transaction: a discounted
+    sale needs `discounts` and a sale with more than one payment `multiPayment` (both plan
+    features since 1.5.0, before only `pos.apply_discount` decided), and the exact `?barcode=`
+    lookups (`GET /products`, `/sales/pos-products`) need `barcodeScanning` (a barcode typed
+    into a search box still matches, like any text: a keyboard scanner can't be told apart).
+    `effectiveFeatures` gives a feature newer than the saved `feature_config` the entitlement's
+    value until the plan is next applied. A page must not ask for a feature the plan lacks
+    (Reports loads only unlocked tabs; the till's customer picker, held carts, cart discount
+    and Split Payment follow Customers, Cart Holding, Discounts and Multi-Payment; the
+    scanners on the till, Add Stock and Goods Receiving follow Barcode Scanning). A new route
+    of a feature gets `requireFeature` too. Tests: `startTestServer()` stores a full plan (`plan: 'full'`);
     licence, plan and backup tests pass `plan: 'free'`; another organization in a test gets
     one with `t.fullPlanFor(organizationId)`.
   - The licence key is for admins only: activating and deactivating are admin only, and
@@ -541,5 +549,6 @@ changes to backups/restore (they rely on Windows file locking).
     TZ variable set from Git Bash on Windows.
 - `src/main.jsx` still initialises the legacy Dexie/IndexedDB database
   (`src/services/database/db.js`); the backend is the real data store.
-- `/api/v1/sync/*` is admin-only raw table access kept for the one-off IndexedDB
-  migration; don't build features on it.
+- There is no `/api/v1/sync` any more (1.5.0): its last read-only routes were unused, and
+  its writes went in 1.3.0. Never add raw table access: it bypasses permissions, plan
+  features, plan limits and the money conversion.

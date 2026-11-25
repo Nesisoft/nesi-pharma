@@ -36,6 +36,7 @@ export const Inventory = () => {
   const { hasFefoRecommendations, isFeatureEnabled } = useFeatures();
   // Adjusting stock needs the plan's Stock Adjustments (the server refuses it otherwise)
   const canAdjustStock = isFeatureEnabled('stockAdjustments');
+  const canScanBarcodes = isFeatureEnabled('barcodeScanning');
   const [showModal, setShowModal] = useState(false);
   const [filter, setFilter] = useState('all'); // all, low-stock, expiring
   const { expiryAlertDays } = useStockSettings();
@@ -192,7 +193,9 @@ export const Inventory = () => {
     onScan: handleBarcodeScanned,
     minLength: 3,
     maxDelay: 50,
-    enabled: showModal, // Only enable scanner when add stock modal is open
+    // Only while the Add Stock dialog is open, and with the plan's Barcode
+    // Scanning (the server refuses barcode lookups without it)
+    enabled: showModal && canScanBarcodes,
   });
 
   const handleManualBarcodeSearch = () => {
@@ -622,7 +625,8 @@ export const Inventory = () => {
         size="lg"
       >
         <form onSubmit={inventoryValidation.handleSubmit} className="space-y-4">
-          {/* Barcode Scanner Input */}
+          {/* Barcode Scanner Input (with the plan's Barcode Scanning) */}
+          {canScanBarcodes && (
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
             <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
               Scan or Enter Barcode
@@ -652,6 +656,7 @@ export const Inventory = () => {
               {scannerEnabled ? '✓ Scanner active' : 'Scanner ready'} - Auto-selects product when barcode is found
             </p>
           </div>
+          )}
 
           <SearchSelect
             label="Product"

@@ -33,8 +33,11 @@ const POS_SEARCH_RESULTS = 30;
 
 export const POS = () => {
     const { userId, branchId, organizationId, user, hasPermission } = useAuth();
-    // The backend refuses discounted sales from users without this permission
-    const canApplyDiscount = hasPermission('pos.apply_discount');
+    // The backend refuses discounted sales from users without this permission,
+    // and on a plan without Discounts; split payments need Multi-Payment
+    const { isEnabled: discountsEnabled } = useFeature(FEATURES.MODULES.DISCOUNTS);
+    const { isEnabled: multiPaymentEnabled } = useFeature(FEATURES.MODULES.MULTI_PAYMENT);
+    const canApplyDiscount = hasPermission('pos.apply_discount') && discountsEnabled;
     const navigate = useNavigate();
     const { isEnabled: barcodeScanningEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.BARCODE_SCANNING);
     const barcodeHint = useUpgradeHint(FEATURES.MODULES.BARCODE_SCANNING, { active: !featureLoading && !barcodeScanningEnabled });
@@ -900,14 +903,14 @@ export const POS = () => {
                     { value: 'Mobile Money', label: 'Mobile Money' },
                     { value: 'Bank Transfer', label: 'Bank Transfer' },
                     ...(customerCredit > 0 ? [{ value: STORE_CREDIT, label: 'Store Credit' }] : []),
-                    { value: 'Mixed', label: 'Split Payment (Multiple Methods)' },
+                    ...(multiPaymentEnabled ? [{ value: 'Mixed', label: 'Split Payment (Multiple Methods)' }] : []),
                     ]}
                 />
 
                 {creditShort && (
                     <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100">
                         {saleCustomer?.full_name} has {formatCurrency(customerCredit)} of store credit, less than {formatCurrency(creditAsked)}.
-                        {paymentMethod === STORE_CREDIT ? ' Use Split Payment to pay the rest another way.' : ''}
+                        {paymentMethod === STORE_CREDIT && multiPaymentEnabled ? ' Use Split Payment to pay the rest another way.' : ''}
                     </div>
                 )}
 

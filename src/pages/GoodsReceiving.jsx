@@ -15,6 +15,7 @@ import {
   ClipboardList
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeatures } from '@/hooks/useFeatures';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
@@ -41,6 +42,9 @@ import { formatCurrency, lineTotal, addAmounts } from '@/utils/money';
 
 export const GoodsReceiving = () => {
   const { userId, branchId, organizationId, user } = useAuth();
+  // Scanning barcodes needs the plan's Barcode Scanning (the server refuses barcode lookups without it)
+  const { isFeatureEnabled } = useFeatures();
+  const canScanBarcodes = isFeatureEnabled('barcodeScanning');
   const [pendingPOs, setPendingPOs] = useState([]);
   const [statusFilter, setStatusFilter] = useState('all');
   // One page of the branch's goods receipts from the server, newest first;
@@ -170,7 +174,7 @@ export const GoodsReceiving = () => {
     onScan: handleBarcodeScanned,
     minLength: 3,
     maxDelay: 50,
-    enabled: showModal,
+    enabled: showModal && canScanBarcodes,
   });
 
   // Open create modal
@@ -691,8 +695,8 @@ export const GoodsReceiving = () => {
             />
           )}
 
-          {/* Barcode Scanner (for direct mode) */}
-          {receiveMode === 'direct' && (
+          {/* Barcode Scanner (for direct mode, with the plan's Barcode Scanning) */}
+          {receiveMode === 'direct' && canScanBarcodes && (
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                 Scan or Enter Barcode

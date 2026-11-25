@@ -283,19 +283,6 @@ export const api = {
 	licenses: {
 		current: () => api.get("/licenses/current"),
 	},
-
-	// Sync (for data migration and polling)
-	sync: {
-		changes: (since) => api.get("/sync/changes", { since }),
-		changesV2: (params) => api.get("/sync/changes-v2", params),
-		migrationStatus: () => api.get("/sync/migration-status"),
-		verifyMigration: (expected_counts) =>
-			api.post("/sync/verify-migration", { expected_counts }),
-		status: (client_id) => api.get("/sync/status", { client_id }),
-		version: () => api.get("/sync/version"),
-		ack: (client_id, sync_version) =>
-			api.post("/sync/ack", { client_id, sync_version }),
-	},
 };
 
 /**

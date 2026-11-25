@@ -54,6 +54,7 @@ import {
 } from "../services/salesHistory.js";
 import { tillBranch } from "../services/branchWrites.js";
 import { cashSessionRequired } from "../services/runtimeSettings.js";
+import { assertPlanIncludes } from "../middleware/features.js";
 
 const router = express.Router();
 
@@ -205,7 +206,8 @@ router.get("/summary", requirePermission("sales.view", "sales.view_all"), async 
 // the catalogue can hold tens of thousands of products:
 // - ?search= (name, generic name, brand, barcode): up to ?limit= (default 30,
 //   at most 100) matches, by name;
-// - ?barcode= (exact, also the product's extra barcodes): that product;
+// - ?barcode= (exact, also the product's extra barcodes; needs the plan's
+//   Barcode Scanning): that product;
 // - ?ids= (comma list, at most 100): those products (to refresh a cart);
 // - none of these: the POS_TOP_SELLERS most sold in the branch in the last
 //   POS_TOP_SELLER_DAYS days, topped up by name.
@@ -248,6 +250,10 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 
 		const search = queryText(req.query.search).slice(0, 100);
 		const barcode = queryText(req.query.barcode);
+		// The exact barcode lookup (a scan) needs the plan's Barcode Scanning
+		if (barcode) {
+			await assertPlanIncludes(db, req.organizationId, "barcodeScanning");
+		}
 		const idsParam = queryText(req.query.ids);
 		const limit = Math.min(Math.max(parseInt(queryText(req.query.limit), 10) || 30, 1), POS_MAX_RESULTS);
 		const byName = "p.name COLLATE NOCASE, p.id";
@@ -613,6 +619,14 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				.json(
 					errorResponse("FORBIDDEN", "You do not have permission to apply discounts")
 				);
+		}
+		// Plan features (middleware/features.js), checked before the transaction
+		if (hasDiscount) {
+			await assertPlanIncludes(db, req.organizationId, "discounts");
+		}
+		// More than one tender is a split payment
+		if (Array.isArray(payments) && payments.length > 1) {
+			await assertPlanIncludes(db, req.organizationId, "multiPayment");
 		}
 
 		const clientTotalCedis =

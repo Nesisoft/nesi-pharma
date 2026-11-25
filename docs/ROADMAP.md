@@ -45,7 +45,7 @@ These produce wrong numbers or lost data today. Do them before new features.
    Windows. Document numbers (counters, unique for new documents) shipped in 1.2.0;
    follow-ups: a branch code in branch-numbered documents before multi-branch/LAN,
    organization counters that would collide between offline nodes, two open cash sessions
-   per user left by older versions, drop the document tables from `/sync/import`.
+   per user left by older versions.
 4. **Product import (follow-ups)**: Products > Import CSV with opening stock shipped
    (`POST /products/bulk`, `backend/src/services/productImport.js`). Still to do: choose
    the branch for the opening stock (today: the importing user's branch); update existing
@@ -154,15 +154,16 @@ supplier returns with credit notes, reorder-to-PO.
     was issued, and a check online ends the trick).
   - Plan limits (1.4.0) count active users, branches and products; a downgraded
     pharmacy keeps what it has over the free plan's limits (it can only add once under
-    them). The legacy `/sync/import` doesn't check them.
+    them).
 - Sign-in licence checks are limited to one an hour per PC (consider longer, or pruning
   LicenseVerification rows on the admin platform). The backend applies the free plan to
   unlicensed PCs at every check since 1.5.0.
 - Databases from 1.1.0 still hold the full key in `organizations.license_key` (masked in
   responses, never read): clear or drop it in a later migration.
-- Plan features are enforced by the routes since 1.5.0 (`middleware/features.js`). Not
-  covered yet: `discounts`, `multiPayment` and `barcodeScanning` (only the app checks them),
-  and the admin-only `/sync/import`.
+- Plan features are enforced by the routes since 1.5.0 (`middleware/features.js`), Discounts,
+  Multi-Payment and Barcode Scanning included. A keyboard scanner typing into a search box
+  can't be told apart from typing, so only the scan handling and exact barcode lookups follow
+  Barcode Scanning.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
 - Business features: Paystack / mobile-money subscription billing, install heartbeat and

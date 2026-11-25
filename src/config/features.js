@@ -48,6 +48,8 @@ export const FEATURE_LABELS = {
 	auditLog: "Audit Logging",
 	notifications: "Notifications",
 	cartHolding: "Cart Holding",
+	discounts: "Discounts",
+	multiPayment: "Multi-Payment",
 	cashReconciliation: "Cash Reconciliation",
 	expiryAlerts: "Expiry Alerts",
 	lowStockAlerts: "Low Stock Alerts",
