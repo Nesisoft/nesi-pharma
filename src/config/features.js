@@ -79,39 +79,6 @@ export const SWITCHABLE_FEATURE_KEYS = Object.freeze([
 	FEATURE_MODULES.AUDIT_LOG,
 ]);
 
-// The built-in Basic plan of 1.2.0 and earlier, frozen. Only used as the
-// plan "applied before" the first time a PC applies the free plan
-// (applyFreePlanIfUnlicensed in src/services/license.js): features the
-// pharmacy switched off itself stay off, and features that plan didn't have
-// (such as expiry and low-stock alerts) are switched on. Never update it
-// from the plans snapshot (backend/src/constants/plansSnapshot.json): those features
-// would then stay off on PCs that saved them off under the old plan.
-export const LEGACY_BUILTIN_FREE_FEATURES = Object.freeze({
-	customers: false,
-	prescriptions: false,
-	suppliers: false,
-	barcodeScanning: false,
-	multiUser: false,
-	advancedReporting: false,
-	stockAdjustments: true,
-	auditLog: false,
-	notifications: false,
-	cartHolding: false,
-	cashReconciliation: false,
-	expiryAlerts: false,
-	lowStockAlerts: false,
-	purchaseOrders: false,
-	goodsReceiving: false,
-	supplierInvoicing: false,
-	dashboardAnalytics: false,
-	salesRefund: false,
-	fefoRecommendations: false,
-	inventoryReports: false,
-	periodComparison: false,
-	salesAnalytics: false,
-	backupRestore: false,
-});
-
 /**
  * The pharmacy's feature switches (system_settings.feature_config), kept for
  * this session until they change (refreshFeatureConfig). Every signed-in

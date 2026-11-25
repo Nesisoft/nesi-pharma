@@ -155,10 +155,9 @@ supplier returns with credit notes, reorder-to-PO.
   - Plan limits (1.4.0) count active users, branches and products; a downgraded
     pharmacy keeps what it has over the free plan's limits (it can only add once under
     them). The legacy `/sync/import` doesn't check them.
-- The free plan is applied only when a session with `settings.edit_general` signs in, so
-  an unlicensed PC where only cashiers sign in never gets free-plan changes; move it to
-  the backend. Sign-in checks are limited to one an hour per PC (consider longer, or
-  pruning LicenseVerification rows on the admin platform).
+- Sign-in licence checks are limited to one an hour per PC (consider longer, or pruning
+  LicenseVerification rows on the admin platform). The backend applies the free plan to
+  unlicensed PCs at every check since 1.5.0.
 - Databases from 1.1.0 still hold the full key in `organizations.license_key` (masked in
   responses, never read): clear or drop it in a later migration.
 - Plan features are enforced by the routes since 1.5.0 (`middleware/features.js`). Not

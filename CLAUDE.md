@@ -219,11 +219,15 @@ changes to backups/restore (they rely on Windows file locking).
     plans by `planCode` from `getCurrentLicense()`, never by `tier`.
   - The licence server sends a plan's limits inside `features` (`maxUsers`, `maxBranches`,
     `maxProducts`; -1 = unlimited); activation stores them as `limits`.
-  - The free plan is the admin's `BASIC` plan (`getFreePlan()`). At each sign-in (sessions
-    with `settings.edit_general`) a PC without an active licence row sends it to
-    `POST /licenses/free-plan`, which applies it with the plan rule below and never touches
-    a licensed PC (checked in the same transaction). The local database is the only record
-    of whether a PC is licensed: `pms_license_key` is no longer used and is removed at sign-in.
+  - The free plan is the admin's `BASIC` plan (`getFreePlan()` in the app). The backend
+    applies it (1.5.0, `applyFreePlanIfUnlicensed` in `services/licenceCheck.js`): every
+    licence check on a PC without an active licence row (the timer, any role's sign-in,
+    Check now) applies the free plan it keeps (`readFreePlan`: the server's signed copy,
+    refreshed daily and on an admin's Check now, else the built-in one) with the plan rule
+    below, and never touches a licensed PC (checked in the same transaction). The app no
+    longer applies it (`POST /licenses/free-plan` is gone). The local database is the only
+    record of whether a PC is licensed: `pms_license_key` is no longer used and is removed
+    at sign-in.
   - Plan rule for `feature_config` (`mergePlanFeatures` in `backend/src/constants/features.js`,
     shared with the frontend like the permissions catalogue): features the plan doesn't
     include are switched off; features new in the plan (compared with

@@ -12,7 +12,7 @@ import {
   plansDataProblems,
   snapshotText,
 } from '../planSnapshotTools';
-import { APP_FEATURE_KEYS, LEGACY_BUILTIN_FREE_FEATURES, isCompletePlan } from '../features';
+import { APP_FEATURE_KEYS, isCompletePlan } from '../features';
 import { builtinComparison, normalizePlans } from '@/services/plans';
 
 // Vitest runs from the repository root (vitest.config.js)
@@ -128,11 +128,4 @@ describe('Built-in plans (the plans snapshot)', () => {
     });
   });
 
-  it('keeps the old built-in Basic plan, frozen, for the first free plan applied on a PC', () => {
-    // 1.2.0's built-in Basic plan: only stock adjustments
-    expect(LEGACY_BUILTIN_FREE_FEATURES).toEqual(
-      Object.fromEntries(APP_FEATURE_KEYS.map((key) => [key, key === 'stockAdjustments']))
-    );
-    expect(Object.isFrozen(LEGACY_BUILTIN_FREE_FEATURES)).toBe(true);
-  });
 });

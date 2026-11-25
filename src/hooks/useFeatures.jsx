@@ -7,7 +7,6 @@ import {
   FEATURES_CHANGED_EVENT,
 } from '@/config/features';
 import {
-  applyFreePlanIfUnlicensed,
   clearStoredLicenseKey,
   finishPendingActivation,
   runLicenceCheck,
@@ -24,8 +23,6 @@ export function FeaturesProvider({ children }) {
   const [features, setFeatures] = useState({});
   const [loading, setLoading] = useState(true);
   const isAdmin = user?.role === 'admin';
-  // Saving the free plan's features needs the same permission as saving settings
-  const canApplyFreePlan = isAdmin || Boolean(user?.permissions?.includes('settings.edit_general'));
 
   // Features changed in this session (a licence check, the free plan,
   // Settings > Features): the sidebar and every page follow
@@ -68,22 +65,14 @@ export function FeaturesProvider({ children }) {
           console.warn('Could not save the activated licence:', error);
         }
       }
-      // - the licence check with the licence server (at most once an hour);
-      //   changed features arrive through FEATURES_CHANGED_EVENT
+      // - the licence check with the licence server (at most once an hour;
+      //   on a PC without a licence the backend applies the free plan then,
+      //   whoever signed in); changed features arrive through
+      //   FEATURES_CHANGED_EVENT
       try {
         await runLicenceCheck();
       } catch (error) {
         console.warn('Could not check the licence:', error);
-      }
-      if (cancelled) return;
-      // - a PC without a licence follows the admin platform's free plan
-      //   (BASIC), so changes to it arrive here
-      if (canApplyFreePlan) {
-        try {
-          await applyFreePlanIfUnlicensed();
-        } catch (error) {
-          console.warn('Could not apply the free plan:', error);
-        }
       }
     }
 
@@ -97,7 +86,7 @@ export function FeaturesProvider({ children }) {
       cancelled = true;
       if (watch) clearInterval(watch);
     };
-  }, [organizationId, isAdmin, canApplyFreePlan]);
+  }, [organizationId, isAdmin]);
 
   const isFeatureEnabled = (featureName) => {
     return features[featureName] ?? false;

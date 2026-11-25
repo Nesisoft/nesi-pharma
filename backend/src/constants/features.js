@@ -6,7 +6,8 @@
  * system_settings.feature_config holds the plan's features plus the
  * pharmacy's own switches (Settings > Features). The rules for bringing it
  * up to date with a plan are here, so the licence check (backend) and the
- * free plan (frontend, through POST /licenses/free-plan) apply the same rule.
+ * free plan on a PC without a licence (applyFreePlanIfUnlicensed, also in the
+ * licence check) apply the same rule.
  */
 
 // The optional modules a plan can include
