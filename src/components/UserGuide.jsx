@@ -188,7 +188,7 @@ export const UserGuide = ({ isOpen, onClose, initialTopic = null }) => {
         },
         {
           title: '2. Expiry Alerts',
-          description: 'Check "Expiry Alerts" to see products expiring soon (within 90 days by default).',
+          description: 'Check "Expiry Alerts" to see products expiring soon (within 90 days by default; change it with "Expiring Soon (days)" in Settings > System).',
         },
         {
           title: '3. Take Action',

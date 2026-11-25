@@ -30,10 +30,10 @@ These produce wrong numbers or lost data today. Do them before new features.
    - Encrypt backups: they hold password hashes and customer/prescription data.
    - Drop the unused `backup_history` / `backup_schedules` tables.
 2. **Reports and cash-up (follow-ups)**: report totals, low stock per product and the
-   till-based cash-up shipped in 1.2.0. Still to do:
-   - The Inventory page counts low stock on its first 100 rows only; inventory-value counts
-     stock of deactivated products; the Settings low-stock and notification thresholds are
-     unused.
+   till-based cash-up shipped in 1.2.0; the stock levels in Settings > System and stock value
+   without switched-off products in 1.5.0. Still to do:
+   - Settings > Notifications: the hourly check fetches stock, expiry and till alerts but
+     shows none, so its levels do nothing.
 3. **WAL (its own change)**: `journal_mode=WAL` saves only a few ms per commit with one
    connection and has risks on customer PCs. If done: set it in knex `pool.afterCreate`
    and check the result; set `synchronous=FULL` (a power cut under NORMAL can lose the

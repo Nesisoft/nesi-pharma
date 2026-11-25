@@ -38,6 +38,7 @@ import {
   paymentsToApi,
 } from '../services/salesMetrics.js';
 import { productStockLevels, byUrgency, SELLABLE_BATCH, EXPIRED_BATCH } from '../services/stockLevels.js';
+import { stockSettings } from '../services/stockSettings.js';
 
 const router = express.Router();
 
@@ -103,8 +104,10 @@ router.get(
     const levels = await productStockLevels(db, scope);
     const toReorder = levels.filter((level) => needsReorder(level.status)).sort(byUrgency);
 
-    // Batches in stock expiring after today and within 90 days
+    // Batches in stock expiring after today and within Settings > System
+    // "Expiring Soon (days)"
     const today = localToday();
+    const { expiryAlertDays } = await stockSettings(db, req.organizationId);
     const expiringSoon = await whereInScope(
       db('inventory as i')
         .join('products as p', 'i.product_id', 'p.id')
@@ -113,7 +116,7 @@ router.get(
         .where('i.quantity_in_stock', '>', 0)
         .whereNotNull('i.expiry_date')
         .where('i.expiry_date', '>', today)
-        .where('i.expiry_date', '<=', localDateKey(addDays(new Date(), 90))),
+        .where('i.expiry_date', '<=', localDateKey(addDays(new Date(), expiryAlertDays))),
       scope,
       'i.branch_id'
     )
@@ -127,6 +130,7 @@ router.get(
       lowStock: toReorder.filter((level) => level.status !== STOCK_STATUS.OUT_OF_STOCK).length,
       outOfStock: toReorder.filter((level) => level.status === STOCK_STATUS.OUT_OF_STOCK).length,
       expiringSoon: Number(expiringSoon.count) || 0,
+      expiringWithinDays: expiryAlertDays,
       lowStockItems: toReorder.slice(0, 5).map((level) => ({
         productId: level.productId,
         name: level.name,
@@ -293,7 +297,10 @@ router.get(
   })
 );
 
-// GET /api/v1/reports/inventory-value - sellable stock; expired stock is reported separately
+// GET /api/v1/reports/inventory-value - sellable stock of active products;
+// expired stock and stock of switched-off (or deleted) products are reported
+// separately, the till sells neither
+const ACTIVE_PRODUCT = 'p.is_active = 1 AND p.deleted_at IS NULL';
 router.get(
   '/inventory-value',
   requirePermission('reports.view_financial', 'inventory.view_cost_prices'),
@@ -310,19 +317,25 @@ router.get(
         scope,
         'i.branch_id'
       );
+    const sellable = `${SELLABLE_BATCH} AND ${ACTIVE_PRODUCT}`;
+    const expired = `${EXPIRED_BATCH} AND ${ACTIVE_PRODUCT}`;
+    const switchedOff = `NOT (${ACTIVE_PRODUCT})`;
 
     const summary = await base().first(
-      db.raw(`COALESCE(SUM(CASE WHEN ${SELLABLE_BATCH} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS cost_value`, [today]),
-      db.raw(`COALESCE(SUM(CASE WHEN ${SELLABLE_BATCH} THEN i.quantity_in_stock * i.selling_price ELSE 0 END), 0) AS retail_value`, [today]),
-      db.raw(`COUNT(DISTINCT CASE WHEN ${SELLABLE_BATCH} THEN i.product_id END) AS items`, [today]),
-      db.raw(`COALESCE(SUM(CASE WHEN ${SELLABLE_BATCH} THEN i.quantity_in_stock ELSE 0 END), 0) AS units`, [today]),
-      db.raw(`COALESCE(SUM(CASE WHEN ${EXPIRED_BATCH} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS expired_cost`, [today]),
-      db.raw(`COALESCE(SUM(CASE WHEN ${EXPIRED_BATCH} THEN i.quantity_in_stock * i.selling_price ELSE 0 END), 0) AS expired_retail`, [today]),
-      db.raw(`COALESCE(SUM(CASE WHEN ${EXPIRED_BATCH} THEN i.quantity_in_stock ELSE 0 END), 0) AS expired_units`, [today])
+      db.raw(`COALESCE(SUM(CASE WHEN ${sellable} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS cost_value`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${sellable} THEN i.quantity_in_stock * i.selling_price ELSE 0 END), 0) AS retail_value`, [today]),
+      db.raw(`COUNT(DISTINCT CASE WHEN ${sellable} THEN i.product_id END) AS items`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${sellable} THEN i.quantity_in_stock ELSE 0 END), 0) AS units`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${expired} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS expired_cost`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${expired} THEN i.quantity_in_stock * i.selling_price ELSE 0 END), 0) AS expired_retail`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${expired} THEN i.quantity_in_stock ELSE 0 END), 0) AS expired_units`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${switchedOff} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS inactive_cost`),
+      db.raw(`COALESCE(SUM(CASE WHEN ${switchedOff} THEN i.quantity_in_stock * i.selling_price ELSE 0 END), 0) AS inactive_retail`),
+      db.raw(`COALESCE(SUM(CASE WHEN ${switchedOff} THEN i.quantity_in_stock ELSE 0 END), 0) AS inactive_units`)
     );
 
     const categories = await base()
-      .whereRaw(SELLABLE_BATCH, [today])
+      .whereRaw(sellable, [today])
       .leftJoin('product_categories as c', 'p.category_id', 'c.id')
       .groupBy('c.name')
       .select(
@@ -352,6 +365,9 @@ router.get(
       expiredCostValue: toApi(fromDbSum(summary.expired_cost)),
       expiredRetailValue: toApi(fromDbSum(summary.expired_retail)),
       expiredUnits: Number(summary.expired_units) || 0,
+      inactiveCostValue: toApi(fromDbSum(summary.inactive_cost)),
+      inactiveRetailValue: toApi(fromDbSum(summary.inactive_retail)),
+      inactiveUnits: Number(summary.inactive_units) || 0,
       categoryBreakdown,
     };
   })
@@ -523,7 +539,13 @@ router.get(
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
     const scope = await reportScope(db, req);
-    const daysAhead = intParam(req.query.days, { name: 'days', min: 1, max: 3650, fallback: 90 });
+    // ?days=, else Settings > System "Expiring Soon (days)"
+    const daysAhead = intParam(req.query.days, {
+      name: 'days',
+      min: 1,
+      max: 3650,
+      fallback: (await stockSettings(db, req.organizationId)).expiryAlertDays,
+    });
     const showCost = canSeeStockCost(req);
     const today = localToday();
 

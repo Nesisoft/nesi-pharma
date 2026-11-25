@@ -19,12 +19,23 @@
  *   (never written by this app) still overrides them as before.
  *   Currency stays GHS: the currency setting isn't used anywhere in the app
  *   yet, so a receipt in another currency would disagree with every screen.
+ * - stock: { defaultReorderLevel, expiryAlertDays } from Settings > System
+ *   (services/stockSettings.js), for the Products form and the stock pages.
  */
 import { FEATURE_MODULES } from '../constants/features.js';
+import { stockSettingsFrom } from './stockSettings.js';
 
 export const DEFAULT_RECEIPT_FOOTER = 'Thank you for your patronage!';
 
-const RUNTIME_KEYS = ['require_cash_session', 'receipt_header', 'receipt_footer', 'receipt_settings', 'feature_config'];
+const RUNTIME_KEYS = [
+  'require_cash_session',
+  'receipt_header',
+  'receipt_footer',
+  'receipt_settings',
+  'feature_config',
+  'low_stock_threshold',
+  'expiry_alert_days',
+];
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -103,7 +114,7 @@ export function buildReceipt({ organization, branch, branchCount, settings }) {
 }
 
 /**
- * The runtime settings of a signed-in user: { requireCashSession, receipt }
+ * The runtime settings of a signed-in user: { requireCashSession, receipt, stock }
  */
 export async function readRuntimeSettings(knex, { organizationId, branchId }) {
   const [settings, organization, branch, branchCount] = await Promise.all([
@@ -119,5 +130,6 @@ export async function readRuntimeSettings(knex, { organizationId, branchId }) {
   return {
     requireCashSession: cashSessionRule(settings),
     receipt: buildReceipt({ organization, branch, branchCount: Number(branchCount?.count) || 0, settings }),
+    stock: stockSettingsFrom(settings),
   };
 }

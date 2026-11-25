@@ -22,9 +22,11 @@ export const EXPIRY_RANGE_LABELS = {
 	[EXPIRY_RANGES.EXPIRED]: "Expired",
 	[EXPIRY_RANGES.CRITICAL]: "Expires in 7 days",
 	[EXPIRY_RANGES.WARNING]: "Expires in 30 days",
-	[EXPIRY_RANGES.UPCOMING]: "Expires in 90 days",
+	[EXPIRY_RANGES.UPCOMING]: "Expires later, within the Expiring Soon days",
 };
 
+// Upcoming ends at Settings > System "Expiring Soon (days)" (default 90; the
+// summary's upcoming.days says where), at least 30
 export const EXPIRY_RANGE_DAYS = {
 	[EXPIRY_RANGES.EXPIRED]: 0,
 	[EXPIRY_RANGES.CRITICAL]: 7,

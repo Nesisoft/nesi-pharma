@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
+import { useStockSettings } from '@/hooks/useStockSettings';
 import {
   getSalesSummary,
   getTopSellingProducts,
@@ -166,6 +167,7 @@ const UpgradeCard = ({ title, description, feature, tone }) => (
 
 export const Reports = () => {
   const { branchId, hasPermission } = useAuth();
+  const { expiryAlertDays } = useStockSettings();
   const navigate = useNavigate();
   const {
     hasAdvancedReports: advancedReportsEnabled,
@@ -223,7 +225,8 @@ export const Reports = () => {
       [canBasic, 'Sales summary', () => getSalesSummary(branchId, period), setSalesSummary, null],
       [canBasic, 'Top products', () => getTopSellingProducts(branchId, period, 10), setTopProducts, []],
       [canStock, 'Low stock', () => getLowStockReport(branchId), setLowStock, []],
-      [canStock, 'Expiring products', () => getExpiringProductsReport(branchId, 90), setExpiringProducts, []],
+      // Within Settings > System "Expiring Soon (days)", which the server reads
+      [canStock, 'Expiring products', () => getExpiringProductsReport(branchId), setExpiringProducts, []],
       [canStock, 'Out of stock', () => getOutOfStockReport(branchId), setOutOfStock, []],
       [canStockValue, 'Inventory value', () => getInventoryValueReport(branchId), setInventoryValue, null],
       [canAdvanced, 'Sales by hour', () => getSalesByHourReport(branchId, period), setSalesByHour, []],
@@ -673,6 +676,11 @@ export const Reports = () => {
                         Not counting expired stock ({formatCurrency(inventoryValue.expiredCostValue)} at cost)
                       </p>
                     )}
+                    {inventoryValue?.inactiveUnits > 0 && (
+                      <p className="text-blue-100 text-xs mt-1" data-testid="inactive-stock-value">
+                        Not counting stock of switched-off products ({formatCurrency(inventoryValue.inactiveCostValue)} at cost)
+                      </p>
+                    )}
                   </div>
                   <DollarSign className="w-10 h-10 text-blue-200" />
                 </div>
@@ -753,7 +761,7 @@ export const Reports = () => {
               {/* Expiring Products */}
               <Card
                 title="Expiring Soon"
-                subtitle="Batches expiring in the next 90 days"
+                subtitle={`Batches expiring in the next ${expiryAlertDays} days`}
                 action={
                   <Badge variant={expiringProducts.length > 0 ? 'danger' : 'success'}>{expiringProducts.length}</Badge>
                 }

@@ -4,7 +4,8 @@
  * settings.view, which cashiers don't have).
  *
  * { requireCashSession, receipt: { pharmacyName, address, phone, email,
- *   taxNumber, branchName, currency, receiptHeader, receiptFooter, ... } }
+ *   taxNumber, branchName, currency, receiptHeader, receiptFooter, ... },
+ *   stock: { defaultReorderLevel, expiryAlertDays } }
  *
  * Kept for a few minutes per signed-in user. Settings calls
  * notifySettingsChanged() after saving, and signing out clears it.
@@ -55,6 +56,23 @@ export async function getRuntimeSettings({ refresh = false } = {}) {
 	}
 }
 
+// Settings > System stock levels when the server can't be asked (the setup
+// wizard's defaults, as backend/src/services/stockSettings.js)
+export const DEFAULT_STOCK_SETTINGS = Object.freeze({ defaultReorderLevel: 10, expiryAlertDays: 90 });
+
+/**
+ * { defaultReorderLevel, expiryAlertDays } from Settings > System; the
+ * defaults if the server can't be asked (never throws)
+ */
+export async function getStockSettings() {
+	try {
+		const { stock } = await getRuntimeSettings();
+		return { ...DEFAULT_STOCK_SETTINGS, ...(stock || {}) };
+	} catch {
+		return DEFAULT_STOCK_SETTINGS;
+	}
+}
+
 export function clearRuntimeSettingsCache() {
 	cache = null;
 	pending = null;
@@ -73,7 +91,9 @@ export function notifySettingsChanged() {
 
 export default {
 	SETTINGS_CHANGED_EVENT,
+	DEFAULT_STOCK_SETTINGS,
 	getRuntimeSettings,
+	getStockSettings,
 	clearRuntimeSettingsCache,
 	notifySettingsChanged,
 };

@@ -98,6 +98,14 @@ describe('Dashboard', () => {
     });
   });
 
+  it('counts expiring batches over the days the server used (Settings > System)', async () => {
+    auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
+    api.get.mockResolvedValue({ success: true, data: { ...stockStats, ...salesStats, expiringSoon: 3, expiringWithinDays: 45 } });
+    renderDashboard();
+
+    expect(await screen.findByText('3 batches will expire in the next 45 days.')).toBeInTheDocument();
+  });
+
   it('shows a pharmacist the sales trend without the profit figures', async () => {
     auth.permissions = ROLE_DEFAULT_PERMISSIONS.pharmacist;
     renderDashboard();

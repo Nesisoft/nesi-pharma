@@ -72,16 +72,15 @@ export const getLowStockReport = async () => {
 };
 
 /**
- * Expiring Products Report
+ * Expiring Products Report: batches expiring within daysThreshold days, or
+ * without it Settings > System "Expiring Soon (days)" (the server reads it)
  */
-export const getExpiringProductsReport = async (
-	branchId,
-	daysThreshold = 90
-) => {
+export const getExpiringProductsReport = async (branchId, daysThreshold) => {
 	try {
-		const response = await api.get("/reports/expiring", {
-			days: daysThreshold,
-		});
+		const response = await api.get(
+			"/reports/expiring",
+			daysThreshold === undefined ? {} : { days: daysThreshold }
+		);
 		return response.data || [];
 	} catch (error) {
 		log.error("Error getting expiring products report:", error);
