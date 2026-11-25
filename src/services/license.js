@@ -1,5 +1,4 @@
 import {
-	LEGACY_BUILTIN_FREE_FEATURES,
 	featureLabel,
 	isCompletePlan,
 	planLimits,
@@ -11,8 +10,6 @@ import {
 	FREE_PLAN_CODE,
 	currentFreePlan,
 	getCachedPlan,
-	getFreePlan,
-	getPlanComparison,
 	planDisplayName,
 } from "./plans";
 import * as licenseApi from "./licenseApi";
@@ -40,12 +37,6 @@ const log = createLogger("license");
 // Earlier versions kept the full licence key here and treated it as "this PC
 // is licensed". Only cleared now.
 const LICENSE_KEY_STORAGE = "pms_license_key";
-
-// Storage key for the free plan's features last applied on this PC by
-// earlier versions. The backend keeps that record now (plan_features_applied);
-// this one is only sent the first time, so the switch-over keeps the
-// pharmacy's own switches.
-const FREE_PLAN_APPLIED_STORAGE = "pms_free_plan_applied";
 
 // A licence the licence server activated but this PC could not save yet:
 // Activate (or the next admin sign-in) saves it without activating again,
@@ -112,19 +103,6 @@ const knownPlan = (code) => {
 	const cached = getCachedPlan(code);
 	if (cached) return { features: toAppFeatures(cached.features), limits: cached.limits };
 	return builtinPlan(code);
-};
-
-// The free plan's features last applied on this PC by an earlier version:
-// undefined if none was applied, null if the record can't be read
-const readAppliedFreePlan = () => {
-	try {
-		const raw = localStorage.getItem(FREE_PLAN_APPLIED_STORAGE);
-		if (raw === null || raw === undefined) return undefined;
-		const parsed = JSON.parse(raw);
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
-	} catch {
-		return null;
-	}
 };
 
 const readJsonStorage = (key) => {
@@ -958,82 +936,6 @@ export const switchedOffMessage = (notice) => {
 	return `${names} ${many ? "are" : "is"} not in ${plan} and ${many ? "were" : "was"} switched off.`;
 };
 
-// True only if this PC has no active licence row. Throws if it can't tell.
-const hasNoLicence = async () => {
-	const current = await api.get("/licenses/current");
-	return Boolean(current?.success) && !current.data;
-};
-
-// The admin platform's BASIC plan, if this PC has its whole plan (limits
-// included) from the licence server
-const completeFreePlan = () => {
-	const free = getFreePlan();
-	const cached = getCachedPlan(FREE_PLAN_CODE);
-	if (!free || !cached) return null;
-	const { users, branches, products } = cached.limits || {};
-	if (![users, branches, products].every((value) => typeof value === "number")) return null;
-	return { ...free, limits: { users, branches, products } };
-};
-
-/**
- * Keep a PC without a licence on the free plan (the admin platform's BASIC
- * plan), so changes to that plan reach it. The backend applies it
- * (POST /licenses/free-plan): features the plan doesn't include are switched
- * off, features new in it are switched on, and the pharmacy's own switches
- * for the rest stay. It never touches a licensed PC (the backend checks that
- * in the same transaction), and does nothing if this PC never got the whole
- * free plan from the licence server.
- *
- * refresh: ask the licence server for the plans first (else use its last
- * answer). Resolves to true when it changed this session's features.
- */
-export const applyFreePlanIfUnlicensed = async ({ refresh = true } = {}) => {
-	try {
-		if (!(await hasNoLicence())) return false;
-		// A key left by an earlier version means nothing without a licence row
-		clearStoredLicenseKey();
-		if (refresh) {
-			await getPlanComparison();
-			// A licence may have been activated while the plans were loading
-			if (!(await hasNoLicence())) return false;
-		}
-	} catch (error) {
-		log.warn("Could not check the licence, so the free plan was not applied:", error.message);
-		return false;
-	}
-
-	const free = completeFreePlan();
-	if (!free) return false;
-
-	// The first time only (the backend keeps the record afterwards): the free
-	// plan an earlier version applied, so the pharmacy's own switches stay.
-	// None: the built-in Basic plan of 1.2.0 and earlier (frozen, never the
-	// plans snapshot); a damaged record: the plan itself (then only features
-	// outside it change).
-	const applied = readAppliedFreePlan();
-	const previous =
-		applied === undefined ? { ...LEGACY_BUILTIN_FREE_FEATURES } : applied === null ? free.features : applied;
-
-	let result;
-	try {
-		result = (
-			await api.post("/licenses/free-plan", {
-				features: free.features,
-				limits: free.limits,
-				plan_code: free.code,
-				previous,
-			})
-		)?.data;
-	} catch (error) {
-		log.warn("Could not apply the free plan:", error.message);
-		return false;
-	}
-	if (!result?.applied || !result.changed) return false;
-
-	await refreshFeatureConfig();
-	return true;
-};
-
 export default {
 	getCurrentLicense,
 	verifyLicenseKey,
@@ -1048,5 +950,4 @@ export default {
 	licenceWarnings,
 	getLicenceNotice,
 	dismissLicenceNotice,
-	applyFreePlanIfUnlicensed,
 };

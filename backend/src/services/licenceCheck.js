@@ -40,7 +40,9 @@
  *
  * Requests go through Electron when the backend runs under the desktop app,
  * so Windows' proxy settings apply (services/licenceTransport.js). The check
- * also refreshes the free plan (services/freePlan.js) once a day.
+ * also refreshes the free plan (services/freePlan.js) once a day (and on
+ * Check now), and on a PC without a licence applies it to feature_config
+ * (applyFreePlanIfUnlicensed), whoever signed in.
  *
  * The network request runs outside any transaction; the writes then happen
  * in one transaction that re-reads the licence row and writes nothing if an
@@ -380,11 +382,12 @@ function askLicenceServer({ apiUrl, licenseKey, deviceId, activationId }) {
   return licenceRequest(url, { method: 'POST', json, timeoutMs: settings.requestTimeoutMs }, { fetchImpl: settings.fetchImpl });
 }
 
-// The free plan from the licence server, at most once a day (any failure
-// keeps the cached or built-in one)
-async function refreshFreePlan(apiUrl, organizationId) {
+// The free plan from the licence server, at most once a day unless forced
+// (Check now); any failure keeps the cached or built-in one
+async function refreshFreePlan(apiUrl, organizationId, { force = false } = {}) {
   try {
-    if (!organizationId || !(await isFreePlanStale(db, organizationId, settings.clock()))) return;
+    if (!organizationId) return;
+    if (!force && !(await isFreePlanStale(db, organizationId, settings.clock()))) return;
     const url = `${apiUrl.replace(/\/+$/, '')}/api/public/license/plans`;
     const answer = await licenceRequest(url, { timeoutMs: settings.requestTimeoutMs }, { fetchImpl: settings.fetchImpl });
     if (answer.status !== 200 || answer.body?.success !== true) return;
@@ -394,6 +397,36 @@ async function refreshFreePlan(apiUrl, organizationId) {
   } catch (error) {
     log.warn({ err: error }, 'Could not refresh the free plan');
   }
+}
+
+// A licence in these states keeps the free plan away (as routes/licenses.js)
+const LIVE_STATUSES = ['active', 'suspended'];
+
+/**
+ * A PC without a licence follows the free plan (the licence server's, kept
+ * by refreshFreePlan, else the built-in one): every check applies it to
+ * feature_config with the plan rule (applyPlanToFeatureConfig: features
+ * outside it off, features new in it on, the pharmacy's own switches for the
+ * rest kept). The check runs whoever signs in, so a PC where only cashiers
+ * sign in follows it too. Never touches a licensed PC (checked in the same
+ * transaction). Resolves to { applied, changed, switchedOff }.
+ */
+export async function applyFreePlanIfUnlicensed(organizationId, at = nowIso()) {
+  const none = { applied: false, changed: false, switchedOff: [] };
+  if (!organizationId) return none;
+  return db.transaction(async (trx) => {
+    const licensed = await trx('licenses').where('organization_id', organizationId).whereIn('status', LIVE_STATUSES).first('id');
+    if (licensed) return none;
+    const free = await readFreePlan(trx, organizationId);
+    const applied = await applyPlanToFeatureConfig(trx, {
+      organizationId,
+      plan: free.features,
+      source: 'free',
+      planCode: String(free.code).toLowerCase(),
+      at,
+    });
+    return { applied: true, changed: applied.changed, switchedOff: applied.switchedOff };
+  });
 }
 
 const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
@@ -644,9 +677,13 @@ async function runCheck({ id, force, maxAgeMs }) {
 
   const row = await findActiveLicence(db);
   if (!row) {
+    // No licence: the free plan, as the licence server has it now
     const organization = await db('organizations').first('id');
-    await refreshFreePlan(apiUrl, organization?.id);
-    return { ...base, outcome: 'unlicensed' };
+    await refreshFreePlan(apiUrl, organization?.id, { force });
+    if (settings.isBusy()) return { ...base, outcome: 'busy' };
+    const free = await applyFreePlanIfUnlicensed(organization?.id);
+    if (free.changed) log.info({ switchedOff: free.switchedOff }, 'Free plan applied');
+    return { ...base, outcome: 'unlicensed', changed: free.changed, switchedOff: free.switchedOff };
   }
   if (!force && !isCheckDue(row.last_checked_at, settings.clock(), maxAgeMs)) {
     return { ...base, outcome: 'throttled', licenceId: row.id };

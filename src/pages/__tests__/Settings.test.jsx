@@ -41,7 +41,6 @@ vi.mock('@/services/license', async () => {
     getCurrentLicense: vi.fn(async () => license.current),
     getLicenseHistory: vi.fn(async () => []),
     getPlanUsage: vi.fn(async () => license.usage),
-    applyFreePlanIfUnlicensed: vi.fn(async () => false),
     activateLicense: vi.fn(),
     deactivateLicense: vi.fn(),
     verifyLicenseKey: vi.fn(),

@@ -30,7 +30,6 @@ import {
   getPlanUsage,
   verifyLicenseKey,
   checkServerConnection,
-  applyFreePlanIfUnlicensed,
   runLicenceCheck,
   licenceWarnings,
   LICENCE_CHECKED_EVENT,
@@ -418,8 +417,11 @@ export const Settings = () => {
     const latest = await refreshPlanComparison();
     if (latest?.source !== 'server') return;
     // The admin platform's latest plans: a PC without a licence follows its
-    // free plan, and the licence card shows that plan's limits
-    if (await applyFreePlanIfUnlicensed({ refresh: false })) {
+    // free plan (the backend's licence check applies it; an admin's check
+    // asks the licence server for it again), and the licence card shows that
+    // plan's limits
+    const check = await runLicenceCheck({ force: isAdmin }).catch(() => null);
+    if (check?.result?.changed) {
       refreshFeatures();
       // The Features tab shows the new features, keeping unsaved switches
       const latest = await getFeatureConfig(organizationId);

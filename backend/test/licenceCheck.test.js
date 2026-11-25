@@ -6,6 +6,7 @@ import {
   isCheckDue,
   configureLicenceCheck,
   checkLicence,
+  applyFreePlanIfUnlicensed,
   FEATURE_CONFIG_KEY,
   PLAN_RECORD_KEY,
   NOTICE_KEY,
@@ -536,17 +537,14 @@ describe('Licence routes', () => {
     return row ? JSON.parse(row.setting_value) : null;
   }
 
-  it('lets only admins activate, deactivate or apply the free plan', async () => {
+  it('lets only admins activate or deactivate', async () => {
     for (const as of ['cashier', 'pharmacist']) {
       assert.equal((await store({}, as)).status, 403, `${as} store`);
       assert.equal((await t.request('POST', '/licenses/clear', { as, body: {} })).status, 403, `${as} clear`);
-      const freePlan = await t.request('POST', '/licenses/free-plan', {
-        as,
-        body: { features: { stockAdjustments: true }, limits: { users: 1, branches: 1, products: 500 } },
-      });
-      assert.equal(freePlan.status, 403, `${as} free plan`);
       assert.equal((await t.request('POST', '/licenses/notice/dismiss', { as, body: {} })).status, 403, `${as} dismiss`);
     }
+    // The licence check applies the free plan now (applyFreePlanIfUnlicensed)
+    assert.equal((await t.request('POST', '/licenses/free-plan', { body: {} })).status, 404);
   });
 
   it('shows the full licence key only to admins', async () => {
@@ -706,7 +704,7 @@ describe('Licence routes', () => {
     assert.equal((await t.request('GET', '/licenses/current')).body.data, null);
   });
 
-  it('the free plan switches off features outside it and keeps the pharmacy\'s own switches', async () => {
+  it('the licence check puts a PC without a licence on the free plan, whoever signs in', async () => {
     // No licence; the free plan applied before had stock adjustments only
     await t.db('licenses').update({ status: 'deactivated' });
     await t.db('system_settings').where({ setting_key: NOTICE_KEY }).delete();
@@ -714,47 +712,31 @@ describe('Licence routes', () => {
     await t.db('system_settings')
       .where({ organization_id: t.organization.id, setting_key: FEATURE_CONFIG_KEY })
       .update({ setting_value: JSON.stringify({ stockAdjustments: false, customers: true, backupRestore: true }) });
-    const freePlan = (features) =>
-      t.request('POST', '/licenses/free-plan', {
-        body: {
-          features,
-          limits: { users: 1, branches: 1, products: 500 },
-          plan_code: 'BASIC',
-          previous: { stockAdjustments: true },
-        },
-      });
+    configureLicenceCheck({ apiUrl: 'https://licence.test/', fetchImpl: fakeFetch });
 
-    const { status, body } = await freePlan({ stockAdjustments: true, lowStockAlerts: true });
-
-    assert.equal(status, 200, JSON.stringify(body));
-    assert.equal(body.data.applied, true);
-    assert.equal(body.data.changed, true);
-    assert.deepEqual(body.data.switchedOff.sort(), ['backupRestore', 'customers']);
+    // A cashier's sign-in check (the built-in free plan: stock adjustments only)
+    const { body } = await t.request('POST', '/licenses/check', { as: 'cashier', body: {} });
+    const result = body.data.result;
+    assert.equal(result.outcome, 'unlicensed');
+    assert.equal(result.changed, true);
+    assert.deepEqual([...result.switchedOff].sort(), ['backupRestore', 'customers']);
     const features = await setting(FEATURE_CONFIG_KEY);
     assert.equal(features.stockAdjustments, false, 'the pharmacy\'s own switch stays');
-    assert.equal(features.lowStockAlerts, true, 'new in the free plan');
     assert.equal(features.customers, false);
     assert.equal(features.backupRestore, false);
+    assert.equal((await setting(PLAN_RECORD_KEY)).source, 'free');
     assert.deepEqual((await t.request('GET', '/licenses/notice')).body.data.features.sort(), ['backupRestore', 'customers']);
 
-    // The next time it compares with what it applied (the record), not the body
-    const again = await freePlan({ stockAdjustments: true, lowStockAlerts: true });
-    assert.equal(again.body.data.changed, false);
+    // The next time it compares with what it applied (the record)
+    const again = await t.request('POST', '/licenses/check', { as: 'cashier', body: {} });
+    assert.equal(again.body.data.result.changed, false);
   });
 
-  it('the free plan never touches a licensed PC, and needs the whole plan', async () => {
+  it('the free plan never touches a licensed PC', async () => {
     await store();
     const before = await setting(FEATURE_CONFIG_KEY);
-    const licensed = await t.request('POST', '/licenses/free-plan', {
-      body: { features: { stockAdjustments: true }, limits: { users: 1, branches: 1, products: 500 } },
-    });
-    assert.equal(licensed.body.data.applied, false);
+    assert.deepEqual(await applyFreePlanIfUnlicensed(t.organization.id), { applied: false, changed: false, switchedOff: [] });
     assert.deepEqual(await setting(FEATURE_CONFIG_KEY), before);
-
-    const partial = await t.request('POST', '/licenses/free-plan', {
-      body: { features: { stockAdjustments: true }, limits: { users: 1 } },
-    });
-    assert.equal(partial.status, 400);
   });
 
   it('no longer has the mock activation route', async () => {

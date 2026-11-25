@@ -2,7 +2,6 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { requirePermission } from '../middleware/permissions.js';
 import {
   ApiError,
   generateId,
@@ -18,7 +17,6 @@ import {
   FEATURE_CONFIG_KEY,
   NOTICE_KEY,
   PLAN_RECORD_KEY,
-  applyPlanToFeatureConfig,
   deleteSetting,
   getCheckState,
   getEnforcement,
@@ -300,59 +298,6 @@ router.post('/clear', requireAdmin, async (req, res, next) => {
       return res.json(successResponse({ message: 'No active license found', features: null }));
     }
     res.json(successResponse({ message: 'License deactivated successfully', features: result.features }));
-  } catch (error) {
-    handleRouteError(error, res, next);
-  }
-});
-
-// POST /api/v1/licenses/free-plan
-// A PC without a licence follows the admin platform's free plan (BASIC):
-// features the plan doesn't include are switched off, features new in the
-// plan are switched on, the pharmacy's own switches for the rest stay.
-// Body: { features, limits: { users, branches, products }, plan_code,
-// previous } - the plan as the licence server sent it (features: this app's
-// keys; all three limits, so a partial answer is never applied) and, for the
-// first time, the free plan this PC applied before (kept in the renderer by
-// earlier versions). Same permission as saving settings.
-router.post('/free-plan', requirePermission('settings.edit_general'), async (req, res, next) => {
-  try {
-    const features = featuresFromBody(req.body?.features);
-    const limits = req.body?.limits;
-    const complete =
-      features &&
-      isCompletePlan({
-        maxUsers: limits?.users,
-        maxBranches: limits?.branches,
-        maxProducts: limits?.products,
-      });
-    if (!complete) {
-      throw new ApiError(400, 'VALIDATION_ERROR', 'The free plan must have its features and its user, branch and product limits');
-    }
-    const planCode = typeof req.body?.plan_code === 'string' ? req.body.plan_code.slice(0, 100).toLowerCase() : 'basic';
-    const previous = featuresFromBody(req.body?.previous);
-    const at = now();
-
-    const result = await db.transaction(async (trx) => {
-      // Never touch a licensed PC (an activation may have just finished)
-      const licensed = await trx('licenses')
-        .where('organization_id', req.organizationId)
-        .whereIn('status', LIVE_STATUSES)
-        .first();
-      if (licensed) {
-        return { applied: false, changed: false, switchedOff: [] };
-      }
-      const applied = await applyPlanToFeatureConfig(trx, {
-        organizationId: req.organizationId,
-        plan: toAppFeatures(features),
-        source: 'free',
-        planCode,
-        fallbackPrevious: previous ? toAppFeatures(previous) : null,
-        at,
-      });
-      return { applied: true, ...applied };
-    });
-
-    res.json(successResponse(result));
   } catch (error) {
     handleRouteError(error, res, next);
   }
