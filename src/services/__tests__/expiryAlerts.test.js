@@ -36,7 +36,8 @@ describe('Expiry Alerts Service', () => {
       expect(EXPIRY_RANGE_LABELS[EXPIRY_RANGES.EXPIRED]).toBe('Expired');
       expect(EXPIRY_RANGE_LABELS[EXPIRY_RANGES.CRITICAL]).toBe('Expires in 7 days');
       expect(EXPIRY_RANGE_LABELS[EXPIRY_RANGES.WARNING]).toBe('Expires in 30 days');
-      expect(EXPIRY_RANGE_LABELS[EXPIRY_RANGES.UPCOMING]).toBe('Expires in 90 days');
+      // Upcoming ends at Settings > System "Expiring Soon (days)", not at a fixed 90
+      expect(EXPIRY_RANGE_LABELS[EXPIRY_RANGES.UPCOMING]).toBe('Expires later, within the Expiring Soon days');
     });
 
     it('has day values for all ranges', () => {
