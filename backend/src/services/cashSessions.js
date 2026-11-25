@@ -112,14 +112,24 @@ export function cashPaidOnSale(sale) {
   return 0;
 }
 
+/**
+ * The part of a refund of `amount` that goes back to one tender of the sale
+ * (`paid` of its `saleTotal`), when the sale had refunded `before` already;
+ * all in pesewas. Worked out on the sale's refunds so far, so the parts of
+ * a sale refunded in several goes add up to the tender: 1.00 of a 3.00 sale
+ * comes back as 0.33 + 0.33 + 0.34, not 0.99. original_method refunds use it
+ * for the cash part (cash-up) and the store credit part (services/storeCredit.js).
+ */
+export function tenderShareOfRefund({ amount, saleTotal, paid, before }) {
+  if (saleTotal <= 0 || paid <= 0) return 0;
+  const shareOf = (refunded) => round(paid * Math.min(refunded / saleTotal, 1));
+  return shareOf(Math.max(before, 0) + amount) - shareOf(Math.max(before, 0));
+}
+
 // The cash a refund of amount pays out, all in pesewas (see cashPaidOutOnRefund)
 function cashOfRefund({ amount, method, saleTotal, cash, before }) {
   if (method === 'cash') return amount;
-  if (method === 'original_method') {
-    if (saleTotal <= 0) return 0;
-    const cashShareOf = (refunded) => round(cash * Math.min(refunded / saleTotal, 1));
-    return cashShareOf(Math.max(before, 0) + amount) - cashShareOf(Math.max(before, 0));
-  }
+  if (method === 'original_method') return tenderShareOfRefund({ amount, saleTotal, paid: cash, before });
   return 0;
 }
 

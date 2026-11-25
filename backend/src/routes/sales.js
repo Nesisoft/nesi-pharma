@@ -27,6 +27,7 @@ import {
 	moneyToApi,
 	MONEY_COLUMNS,
 } from "../utils/moneyDb.js";
+import { STORE_CREDIT, isStoreCredit, spendCredit } from "../services/storeCredit.js";
 import {
 	parseListQuery,
 	applySort,
@@ -524,7 +525,8 @@ function parseTenders(payments, paymentMethod, total) {
 			throw new ApiError(400, "VALIDATION_ERROR", `The ${method} payment needs an amount above zero`);
 		}
 		return {
-			method,
+			// Store credit under one name, however it was sent
+			method: isStoreCredit(method) ? STORE_CREDIT : method,
 			amount,
 			reference: payment.reference ? String(payment.reference).trim() || null : null,
 		};
@@ -673,8 +675,9 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				}
 			}
 
+			let customer = null;
 			if (customer_id) {
-				const customer = await trx("customers")
+				customer = await trx("customers")
 					.where("id", customer_id)
 					.where("organization_id", req.organizationId)
 					.first();
@@ -754,6 +757,17 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 
 			const tenders = parseTenders(payments, payment_method, total);
 			const isMixedPayment = tenders.length > 1;
+
+			// Paying with store credit needs the customer whose credit it is
+			// (services/storeCredit.js); the balance is checked when it is spent
+			const creditTender = tenders.find((tender) => tender.method === STORE_CREDIT);
+			if (creditTender && !customer) {
+				throw new ApiError(
+					400,
+					"CUSTOMER_REQUIRED",
+					"Choose the customer whose store credit pays for this sale"
+				);
+			}
 
 			// Only a single cash tender can be more than the total (change given)
 			let amountTendered = total;
@@ -886,6 +900,29 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				created_at: now(),
 			}));
 			await trx("sale_payments").insert(salePayments);
+
+			if (creditTender) {
+				const { balance } = await spendCredit(trx, {
+					customer,
+					amount: creditTender.amount,
+					organizationId: req.organizationId,
+					branchId: targetBranch,
+					saleId: sale.id,
+					userId: req.user.id,
+				});
+				await createAuditLog(trx, {
+					organizationId: req.organizationId,
+					userId: req.user.id,
+					branchId: targetBranch,
+					entityType: "customer",
+					entityId: customer.id,
+					action: "store_credit_used",
+					description: `Store credit of ${formatPlain(creditTender.amount)} used by ${customer.full_name} on sale ${sale.sale_number} (balance ${formatPlain(balance)})`,
+					newValues: { sale_number: sale.sale_number, amount: toApi(creditTender.amount), balance: toApi(balance) },
+					ipAddress: req.ip || req.connection?.remoteAddress,
+					userAgent: req.headers["user-agent"],
+				});
+			}
 
 			await createAuditLog(trx, {
 				organizationId: req.organizationId,

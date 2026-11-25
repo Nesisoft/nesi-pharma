@@ -22,9 +22,14 @@ function spentColumn(req) {
   return sales.as('spent');
 }
 
-// A customer row (with spentColumn) as the API sends it (cedis)
-function customerToApi({ spent, ...row }) {
-  return { ...rowToApi(row, MONEY_COLUMNS.customers), total_purchases: toApi(fromDbSum(spent)) };
+// A customer row (with spentColumn and creditBalanceColumn) as the API
+// sends it (cedis): store_credit is their store credit balance
+function customerToApi({ spent, store_credit, ...row }) {
+  return {
+    ...rowToApi(row, MONEY_COLUMNS.customers),
+    total_purchases: toApi(fromDbSum(spent)),
+    store_credit: toApi(fromDbSum(store_credit)),
+  };
 }
 
 // One customer of the organization, with what they have spent
@@ -32,11 +37,12 @@ function findCustomer(req, id) {
   return db('customers')
     .where('id', id)
     .where('organization_id', req.organizationId)
-    .select('customers.*', spentColumn(req))
+    .select('customers.*', spentColumn(req), creditBalanceColumn(db))
     .first();
 }
 import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 import { whereCounted } from '../services/salesMetrics.js';
+import { creditBalanceColumn, creditHistory } from '../services/storeCredit.js';
 
 const router = express.Router();
 
@@ -63,7 +69,7 @@ router.get('/', requirePermission('customers.view'), async (req, res, next) => {
     whereSearch(query, ['full_name', 'phone', 'email'], list.search);
 
     const { count } = await query.clone().count('* as count').first();
-    const customers = await applySort(query, CUSTOMER_SORTS, list).select('customers.*', spentColumn(req)).limit(list.limit).offset(list.offset);
+    const customers = await applySort(query, CUSTOMER_SORTS, list).select('customers.*', spentColumn(req), creditBalanceColumn(db)).limit(list.limit).offset(list.offset);
 
     res.json(paginatedResponse(customers.map(customerToApi), Number(count) || 0, list.page, list.limit));
   } catch (error) {
@@ -120,6 +126,29 @@ router.get('/:id', requirePermission('customers.view'), async (req, res, next) =
     res.json(successResponse(customerToApi(customer)));
   } catch (error) {
     next(error);
+  }
+});
+
+// GET /api/v1/customers/:id/credit - the customer's store credit:
+// { balance, entries } with the newest 50 entries (refunds that added
+// credit, sales that spent it). Everyone who can see customers may see it,
+// so the till can show what a customer has.
+router.get('/:id/credit', requirePermission('customers.view'), async (req, res, next) => {
+  try {
+    const customer = await db('customers')
+      .where('id', req.params.id)
+      .where('organization_id', req.organizationId)
+      .first('id');
+    if (!customer) {
+      return res.status(404).json(errorResponse('NOT_FOUND', 'Customer not found'));
+    }
+    const { balance, entries } = await creditHistory(db, customer.id);
+    res.json(successResponse({
+      balance: toApi(balance),
+      entries: entries.map((entry) => ({ ...entry, amount: toApi(entry.amount) })),
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
   }
 });
 

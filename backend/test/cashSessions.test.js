@@ -120,6 +120,7 @@ async function newBranch() {
     const { status, body } = await request(as, 'POST', '/returns', {
       sale_id: sale.id,
       refund_method: refundMethod,
+      ...(await t.storeCreditCustomer(refundMethod)),
       items: [{ sale_item_id: sale.item.id, quantity_returned: qty }],
     });
     assert.equal(status, 201, JSON.stringify(body));

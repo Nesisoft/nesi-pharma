@@ -85,10 +85,15 @@ async function saleWithoutRule(as, options) {
   return { ...body.data, item };
 }
 
-function refund(as, sale, refundMethod, quantity = 1) {
+async function refund(as, sale, refundMethod, quantity = 1) {
   return t.request('POST', '/returns', {
     as,
-    body: { sale_id: sale.id, refund_method: refundMethod, items: [{ sale_item_id: sale.item.id, quantity_returned: quantity }] },
+    body: {
+      sale_id: sale.id,
+      refund_method: refundMethod,
+      ...(await t.storeCreditCustomer(refundMethod)),
+      items: [{ sale_item_id: sale.item.id, quantity_returned: quantity }],
+    },
   });
 }
 

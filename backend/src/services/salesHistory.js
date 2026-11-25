@@ -48,6 +48,7 @@ const PAYMENT_METHOD_KEYS = {
   card: ['card', 'creditcard', 'debitcard'],
   mobile_money: ['mobilemoney', 'momo'],
   bank_transfer: ['banktransfer', 'bank', 'transfer'],
+  store_credit: ['storecredit'],
 };
 export const PAYMENT_METHOD_FILTERS = Object.keys(PAYMENT_METHOD_KEYS);
 

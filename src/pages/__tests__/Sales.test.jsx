@@ -281,3 +281,80 @@ describe('Sales: the refund dialog shows what the server will refund', () => {
     expect(processRefundButton()).toBeEnabled();
   });
 });
+
+describe('Sales: refunds as store credit', () => {
+  const CUSTOMERS = [{ id: 'c9', full_name: 'Kofi Boateng', phone: '0201234567', store_credit: 0 }];
+
+  beforeEach(() => {
+    api.get.mockReset();
+    api.get.mockImplementation((url) =>
+      Promise.resolve(url === '/customers' ? { success: true, data: CUSTOMERS, total: 1 } : { success: true, data: [SALE] })
+    );
+    getRefundTill.mockReset();
+    getRefundTill.mockResolvedValue(tillAnswer({ till: { ...CASHIER_TILL, own: true } }));
+    processRefund.mockReset();
+    previewRefund.mockReset();
+    previewRefund.mockResolvedValue(fullPreview);
+    toast.mockReset();
+    toast.success.mockReset();
+    toast.error.mockReset();
+  });
+
+  it("adds the refund to the sale's customer's store credit, and says so", async () => {
+    getSaleForRefund.mockResolvedValue({ ...SALE_FOR_REFUND, customer_id: 'c1', customer_name: 'Ama Mensah' });
+    processRefund.mockResolvedValue({
+      totalRefundAmount: 30,
+      isFullRefund: true,
+      cashSessionId: 'till-1',
+      storeCredit: { customer_id: 'c1', customer_name: 'Ama Mensah', amount: 30, balance: 45 },
+    });
+    await openRefundDialog();
+    chooseMethod('store_credit');
+
+    expect(screen.getByTestId('refund-credit-to')).toHaveTextContent("The refund is added to Ama Mensah's store credit, to spend at the till.");
+    expect(screen.queryByRole('combobox', { name: /Customer who gets the store credit/ })).not.toBeInTheDocument();
+    await refund();
+
+    await waitFor(() => expect(processRefund).toHaveBeenCalledTimes(1));
+    expect(processRefund.mock.calls[0][0]).toMatchObject({ refundMethod: 'store_credit', customerId: null });
+    expect(toast.success).toHaveBeenCalledWith("GHS 30.00 added to Ama Mensah's store credit (now GHS 45.00)", expect.anything());
+  });
+
+  it('asks who gets the store credit when the sale has no customer', async () => {
+    getSaleForRefund.mockResolvedValue({ ...SALE_FOR_REFUND, customer_id: null });
+    processRefund.mockResolvedValue({ totalRefundAmount: 30, isFullRefund: true, cashSessionId: 'till-1', storeCredit: null });
+    await openRefundDialog();
+    chooseMethod('store_credit');
+    fireEvent.change(reasonSelect(), { target: { value: 'customer_request' } });
+
+    // Held until a customer is chosen
+    await waitFor(() => expect(screen.getByTestId('refund-total')).toHaveTextContent('GHS 30.00'));
+    expect(processRefundButton()).toBeDisabled();
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Customer who gets the store credit' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Kofi Boateng/ }));
+
+    await waitFor(() => expect(processRefundButton()).toBeEnabled());
+    fireEvent.click(processRefundButton());
+    await waitFor(() => expect(processRefund).toHaveBeenCalledTimes(1));
+    expect(processRefund.mock.calls[0][0]).toMatchObject({ refundMethod: 'store_credit', customerId: 'c9' });
+  });
+
+  it('offers no cash refund for a sale paid with store credit', async () => {
+    getSaleForRefund.mockResolvedValue({
+      ...SALE_FOR_REFUND,
+      customer_id: 'c1',
+      customer_name: 'Ama Mensah',
+      payment_method: 'Mixed (Store Credit, Cash)',
+      payments: [
+        { payment_method: 'Store Credit', amount: 10 },
+        { payment_method: 'Cash', amount: 20 },
+      ],
+    });
+    await openRefundDialog();
+
+    expect(screen.queryByDisplayValue('cash')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('original_method')).toBeChecked();
+    expect(screen.getByTestId('refund-credit-to')).toHaveTextContent("The store credit part goes back to Ama Mensah's store credit");
+    expect(screen.getByText(/paid with store credit, which is not paid out in cash/)).toBeInTheDocument();
+  });
+});

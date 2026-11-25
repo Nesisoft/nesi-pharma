@@ -10,6 +10,13 @@ import { createLogger } from "../utils/logger";
 
 const log = createLogger("sales");
 
+// The tender paid with a customer's store credit (backend services/storeCredit.js)
+export const STORE_CREDIT = "Store Credit";
+
+/** Is this stored payment method store credit ('Store Credit', 'store_credit'...)? */
+export const isStoreCredit = (method) =>
+	String(method ?? "").toLowerCase().replace(/[^a-z]/g, "") === "storecredit";
+
 /**
  * Get all sales for a branch
  */

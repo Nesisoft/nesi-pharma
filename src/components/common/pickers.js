@@ -1,8 +1,17 @@
 // Shared settings for SearchSelect pickers (src/components/common/SearchSelect.jsx)
 import api from '@/api/client';
+import { formatCurrency } from '@/utils/money';
 
 // Active rows, by name (products, suppliers)
 export const ACTIVE_BY_NAME = Object.freeze({ status: 'active', sort: 'name' });
+
+// Customers: shown by name, with their phone and any store credit below
+export const customerLabel = (customer) => customer?.full_name || '';
+export function customerDetail(customer) {
+  if (!customer) return '';
+  const credit = Number(customer.store_credit) || 0;
+  return [customer.phone, credit > 0 ? `Store credit ${formatCurrency(credit)}` : null].filter(Boolean).join(' · ');
+}
 
 // "Amoxicillin 500mg (Amoxicillin)": the name, then the generic name if any
 export function productLabel(product) {

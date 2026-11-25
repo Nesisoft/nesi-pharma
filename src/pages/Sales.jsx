@@ -11,6 +11,10 @@ import { useUpgradeHint } from '@/hooks/useUpgradeHint';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
 import { getSaleForRefund, processRefund, previewRefund, refundCashPaidOut, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
 import { getRefundTill } from '@/services/cashReconciliation';
+import { isStoreCredit } from '@/services/sales';
+import { SearchSelect } from '@/components/common/SearchSelect';
+import { ACTIVE_BY_NAME, customerLabel, customerDetail } from '@/components/common/pickers';
+import { sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
 
 // Sales History pages on the server (GET /sales, /sales/summary)
@@ -90,6 +94,10 @@ const RefundTillNotice = ({ info, method, refundTotal }) => {
     );
 };
 
+// The store credit a sale was paid with (its Store Credit tender)
+const storeCreditPaid = (sale) =>
+    sumMoney((sale?.payments || []).filter((payment) => isStoreCredit(payment.payment_method)).map((payment) => payment.amount));
+
 export const Sales = () => {
     const { userId, branchId, organizationId, user } = useAuth();
     const { hasSalesRefund } = useFeatures();
@@ -117,6 +125,8 @@ export const Sales = () => {
     const [refundReason, setRefundReason] = useState('');
     const [refundNotes, setRefundNotes] = useState('');
     const [refundMethod, setRefundMethod] = useState('cash');
+    // Store credit for a sale made without a customer: the customer chosen
+    const [refundCustomer, setRefundCustomer] = useState(null);
     const [isProcessingRefund, setIsProcessingRefund] = useState(false);
     const [showRefundSuccess, setShowRefundSuccess] = useState(false);
     const [lastRefundAmount, setLastRefundAmount] = useState(0);
@@ -158,6 +168,14 @@ export const Sales = () => {
         return () => clearTimeout(timer);
     }, [refundSaleId, refundKey, refundPreviewAttempt]);
     const refundReady = refundPreview.status === 'ready';
+    // Store credit (backend services/storeCredit.js): a sale paid with it is
+    // never refunded in cash, and the credit goes to the sale's customer or,
+    // for a sale made without one, to the customer chosen here
+    const refundSaleCredit = storeCreditPaid(refundSale);
+    const refundMethods = refundSaleCredit > 0 ? ['original_method', 'store_credit'] : ['cash', 'original_method', 'store_credit'];
+    const refundGivesCredit = refundMethod === 'store_credit' || (refundMethod === 'original_method' && refundSaleCredit > 0);
+    const refundNeedsCustomer = refundGivesCredit && Boolean(refundSale) && !refundSale.customer_id;
+    const refundCreditGoesTo = refundGivesCredit && refundSale?.customer_id ? (refundSale.customer_name || 'the customer') : null;
 
     // The search box asks the server once typing pauses
     useEffect(() => {
@@ -319,7 +337,10 @@ export const Sales = () => {
             );
             setRefundReason('');
             setRefundNotes('');
-            setRefundMethod('cash');
+            // Store credit is not paid out in cash, so a sale paid with it
+            // goes back the way it was paid by default
+            setRefundMethod(storeCreditPaid(saleData) > 0 ? 'original_method' : 'cash');
+            setRefundCustomer(null);
             setRefundPreview(NO_REFUND_PREVIEW);
             setShowRefundModal(true);
             loadRefundTill(saleId);
@@ -379,6 +400,10 @@ export const Sales = () => {
         }
         // Only refund the amount the dialog shows
         if (!refundReady) return;
+        if (refundNeedsCustomer && !refundCustomer) {
+            toast.error('Choose the customer who gets the store credit');
+            return;
+        }
 
         setIsProcessingRefund(true);
         try {
@@ -394,6 +419,7 @@ export const Sales = () => {
                 reason: refundReason,
                 notes: refundNotes,
                 refundMethod,
+                customerId: refundNeedsCustomer ? refundCustomer?.id : null,
             });
 
             setLastRefundAmount(result.totalRefundAmount);
@@ -410,6 +436,13 @@ export const Sales = () => {
                 toast(
                     `No till was open, so the ${formatCurrency(cashPaidOut)} paid out in cash is not in any cash-up. The Cash Reconciliation page lists it for today.`,
                     { duration: 10000 }
+                );
+            }
+
+            if (result.storeCredit) {
+                toast.success(
+                    `${formatCurrency(result.storeCredit.amount)} added to ${result.storeCredit.customer_name}'s store credit (now ${formatCurrency(result.storeCredit.balance)})`,
+                    { duration: 8000 }
                 );
             }
 
@@ -839,7 +872,7 @@ export const Sales = () => {
                                 Refund Method
                             </label>
                             <div className="flex gap-4">
-                                {['cash', 'original_method', 'store_credit'].map((method) => (
+                                {refundMethods.map((method) => (
                                     <label key={method} className="flex items-center gap-2">
                                         <input
                                             type="radio"
@@ -856,6 +889,38 @@ export const Sales = () => {
                                 ))}
                             </div>
                         </div>
+
+                        {/* Who gets the store credit */}
+                        {refundCreditGoesTo && (
+                            <p className="text-sm text-slate-600 dark:text-slate-300" data-testid="refund-credit-to">
+                                {refundMethod === 'store_credit'
+                                    ? `The refund is added to ${refundCreditGoesTo}'s store credit, to spend at the till.`
+                                    : `The store credit part goes back to ${refundCreditGoesTo}'s store credit; the rest goes back the way it was paid.`}
+                            </p>
+                        )}
+                        {refundNeedsCustomer && (
+                            <div>
+                                <SearchSelect
+                                    label="Customer who gets the store credit"
+                                    path="/customers"
+                                    params={ACTIVE_BY_NAME}
+                                    getOptionLabel={customerLabel}
+                                    getOptionDetail={customerDetail}
+                                    placeholder="Search customers by name or phone..."
+                                    value={refundCustomer?.id || ''}
+                                    onChange={(e) => setRefundCustomer(e.target.item || null)}
+                                    required
+                                />
+                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                    This sale has no customer. Add them on the Customers page first if they are new.
+                                </p>
+                            </div>
+                        )}
+                        {refundSaleCredit > 0 && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                This sale was paid with store credit, which is not paid out in cash, so it can't be refunded in cash.
+                            </p>
+                        )}
 
                         {/* Where the cash comes from */}
                         <RefundTillNotice
@@ -915,7 +980,7 @@ export const Sales = () => {
                                 variant="danger"
                                 icon={RotateCcw}
                                 onClick={handleProcessRefund}
-                                disabled={isProcessingRefund || !refundReady || refundPreview.total === 0}
+                                disabled={isProcessingRefund || !refundReady || refundPreview.total === 0 || (refundNeedsCustomer && !refundCustomer)}
                             >
                                 {isProcessingRefund ? 'Processing...' : 'Process Refund'}
                             </Button>

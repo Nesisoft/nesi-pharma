@@ -39,7 +39,7 @@ vi.mock('@/services/runtimeSettings', () => ({
   getRuntimeSettings: vi.fn(),
   clearRuntimeSettingsCache: vi.fn(),
 }));
-vi.mock('@/services/sales', () => ({ createSale: vi.fn() }));
+vi.mock('@/services/sales', () => ({ createSale: vi.fn(), STORE_CREDIT: 'Store Credit' }));
 vi.mock('@/services/receipt', () => ({
   generateReceiptData: vi.fn().mockResolvedValue(null),
   printReceipt: vi.fn(),
@@ -126,12 +126,25 @@ const posProducts = (params = {}) => {
   return PRODUCTS;
 };
 
+// GET /customers for the customer picker
+let CUSTOMERS = [];
+
 const productsOnly = () => {
   api.get.mockImplementation((url, params) => {
     if (url === '/sales/pos-products') return Promise.resolve({ success: true, data: posProducts(params) });
+    if (url === '/customers') return Promise.resolve({ success: true, data: CUSTOMERS, total: CUSTOMERS.length });
     return Promise.resolve({ success: false, data: [] });
   });
 };
+
+// Pick the sale's customer in the payment dialog
+const chooseCustomer = async (name) => {
+  fireEvent.focus(screen.getByRole('combobox', { name: 'Customer (optional)' }));
+  fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }));
+};
+
+// The Payment Method dropdown (while it shows this method)
+const paymentMethodSelect = (shown = 'Cash') => screen.getByDisplayValue(shown);
 
 describe('POS selling loop', () => {
   beforeEach(() => {
@@ -356,5 +369,95 @@ describe('POS: "Require cash session"', () => {
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Open your till first'), expect.anything());
     // The cart is kept for when the till is open (the product list and the cart line)
     expect(screen.getAllByText('Amoxicillin').length).toBeGreaterThan(1);
+  });
+});
+
+describe('POS: the customer and store credit', () => {
+  beforeEach(() => {
+    auth.permissions = ['pos.access', 'pos.process_sale'];
+    CUSTOMERS = [
+      { id: 'c1', full_name: 'Ama Mensah', phone: '0241234567', store_credit: 5 },
+      { id: 'c2', full_name: 'Kofi Boateng', phone: '0201234567', store_credit: 1.5 },
+      { id: 'c3', full_name: 'Yaw Darko', phone: null, store_credit: 0 },
+    ];
+    productsOnly();
+    getRuntimeSettings.mockResolvedValue({ requireCashSession: false, receipt: {} });
+    createSale.mockReset();
+    createSale.mockResolvedValue({ id: 'sale-1' });
+  });
+
+  it('sends no customer when none is chosen', async () => {
+    await renderPOS();
+    await scan('60022');
+    openPayment('2');
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    await waitFor(() => expect(createSale).toHaveBeenCalledTimes(1));
+    expect(createSale.mock.calls[0][0].customerId).toBeNull();
+  });
+
+  it('offers Store Credit only for a customer who has some, and pays with it', async () => {
+    await renderPOS();
+    await scan('60022');
+    openPayment();
+    expect(screen.queryByRole('option', { name: 'Store Credit' })).not.toBeInTheDocument();
+
+    // The picker shows each customer's credit
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Customer (optional)' }));
+    expect(await screen.findByRole('option', { name: /Ama Mensah.*Store credit GHS 5\.00/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: /Ama Mensah/ }));
+    expect(screen.getByTestId('customer-credit')).toHaveTextContent('Store credit available: GHS 5.00');
+
+    fireEvent.change(paymentMethodSelect(), { target: { value: 'Store Credit' } });
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    await waitFor(() => expect(createSale).toHaveBeenCalledTimes(1));
+    expect(createSale.mock.calls[0][0]).toMatchObject({ customerId: 'c1', paymentMethod: 'Store Credit', totalAmount: 2 });
+  });
+
+  it('holds the sale when the store credit is less than asked for', async () => {
+    await renderPOS();
+    await scan('60022');
+    openPayment();
+    await chooseCustomer('Kofi Boateng');
+
+    fireEvent.change(paymentMethodSelect(), { target: { value: 'Store Credit' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('Kofi Boateng has GHS 1.50 of store credit, less than GHS 2.00. Use Split Payment to pay the rest another way.');
+    expect(screen.getByText('Complete Sale').closest('button')).toBeDisabled();
+  });
+
+  it('takes part of a split payment from store credit', async () => {
+    await renderPOS();
+    await scan('60022');
+    openPayment();
+    await chooseCustomer('Kofi Boateng');
+
+    fireEvent.change(paymentMethodSelect(), { target: { value: 'Mixed' } });
+    // The two splits start as Cash and Card: make the card one store credit
+    fireEvent.change(screen.getByDisplayValue('Card'), { target: { value: 'Store Credit' } });
+    const [first, second] = screen.getAllByPlaceholderText('0.00').slice(-2);
+    fireEvent.change(first, { target: { value: '0.50' } });
+    fireEvent.change(second, { target: { value: '1.50' } });
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    await waitFor(() => expect(createSale).toHaveBeenCalledTimes(1));
+    expect(createSale.mock.calls[0][0]).toMatchObject({ customerId: 'c2', isMixedPayment: true });
+    expect(createSale.mock.calls[0][0].paymentSplits.map((split) => [split.method, split.amount])).toEqual([
+      ['Cash', 0.5],
+      ['Store Credit', 1.5],
+    ]);
+  });
+
+  it('drops Store Credit when the customer is changed to one without credit', async () => {
+    await renderPOS();
+    await scan('60022');
+    openPayment();
+    await chooseCustomer('Ama Mensah');
+    fireEvent.change(paymentMethodSelect(), { target: { value: 'Store Credit' } });
+
+    await chooseCustomer('Yaw Darko');
+    expect(screen.getByTestId('customer-credit')).toHaveTextContent('No store credit');
+    expect(screen.queryByRole('option', { name: 'Store Credit' })).not.toBeInTheDocument();
+    expect(paymentMethodSelect('Cash')).toBeInTheDocument();
   });
 });

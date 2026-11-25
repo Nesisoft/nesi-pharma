@@ -11,6 +11,7 @@ import { findTillSession, normalizeRefundMethod, saleCashForRefund, refundCashPa
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
 import { cashSessionRequired } from '../services/runtimeSettings.js';
+import { storeCreditPaidOnSale, creditOfRefund, refundCreditCustomer, addRefundCredit } from '../services/storeCredit.js';
 
 const router = express.Router();
 
@@ -214,7 +215,7 @@ router.post('/preview', requirePermission('sales.process_refund'), async (req, r
 // written in one transaction.
 router.post('/', requirePermission('sales.process_refund'), async (req, res, next) => {
   try {
-    const { sale_id, refund_method, notes } = req.body;
+    const { sale_id, refund_method, notes, customer_id } = req.body;
     // The frontend service sends return_reason
     const refundReason = req.body.refund_reason || req.body.return_reason || 'Customer request';
 
@@ -229,6 +230,14 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
 
     const result = await db.transaction(async trx => {
       const { sale, returnLines, totalRefund, previousRefunds, fullyReturned } = await priceReturn(trx, req, sale_id, lines);
+
+      // Store credit (services/storeCredit.js): a store_credit refund adds
+      // to the customer's credit, and so does the store credit part of a
+      // sale paid with it when refunded to the original method. Such a sale
+      // can't be refunded in cash.
+      const creditPaid = await storeCreditPaidOnSale(trx, sale.id);
+      const creditCustomer = await refundCreditCustomer(trx, req, { method: refundMethod, sale, creditPaid, chosenCustomerId: customer_id });
+      const creditAmount = creditCustomer ? creditOfRefund({ method: refundMethod, amount: totalRefund, sale, creditPaid }) : 0;
 
       // The till the refund is paid from: the user's own open cash session,
       // or the branch's latest open one (a pharmacist refunding at a
@@ -326,6 +335,32 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         }
       }
 
+      let storeCredit = null;
+      if (creditCustomer && creditAmount > 0) {
+        const { balance } = await addRefundCredit(trx, {
+          customer: creditCustomer,
+          amount: creditAmount,
+          organizationId: req.organizationId,
+          branchId: sale.branch_id,
+          saleId: sale.id,
+          returnId: returnRecord.id,
+          userId: req.user.id,
+        });
+        storeCredit = { customer_id: creditCustomer.id, customer_name: creditCustomer.full_name, amount: toApi(creditAmount), balance: toApi(balance) };
+        await createAuditLog(trx, {
+          organizationId: req.organizationId,
+          userId: req.user.id,
+          branchId: sale.branch_id,
+          entityType: 'customer',
+          entityId: creditCustomer.id,
+          action: 'store_credit_added',
+          description: `Store credit of ${formatPlain(creditAmount)} added for ${creditCustomer.full_name} by return ${returnRecord.return_number} (balance ${formatPlain(balance)})`,
+          newValues: { return_number: returnRecord.return_number, amount: toApi(creditAmount), balance: toApi(balance) },
+          ipAddress: req.ip || req.connection?.remoteAddress,
+          userAgent: req.headers['user-agent']
+        });
+      }
+
       const newRefundTotal = previousRefunds + totalRefund;
       await trx('sales').where('id', sale.id).update({
         status: fullyReturned ? 'refunded' : 'partially_refunded',
@@ -348,7 +383,7 @@ router.post('/', requirePermission('sales.process_refund'), async (req, res, nex
         userAgent: req.headers['user-agent']
       });
 
-      return { ...returnToApi(returnRecord), items: returnItemsToApi(returnItems), is_full_refund: fullyReturned };
+      return { ...returnToApi(returnRecord), items: returnItemsToApi(returnItems), is_full_refund: fullyReturned, store_credit: storeCredit };
     });
 
     res.status(201).json(successResponse(result));
