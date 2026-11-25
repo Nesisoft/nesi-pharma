@@ -115,10 +115,14 @@ describe('Migration 029: money as whole pesewas', () => {
 
   const one = (file, sql, ...params) => queryFile(file, sql, ...params)[0];
   const indexSql = (file) => queryFile(file, "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name");
-  // Indexes of the tables that existed before 029 (later migrations add tables of their own)
+  // Indexes of the tables that existed before 029 (later migrations add tables
+  // of their own, and indexes of their own on older tables: LATER_INDEXES)
+  const LATER_INDEXES = new Set(['notifications_user_created']);
   const indexSqlOf = (file, before) => {
     const tables = new Set(queryFile(file, "SELECT DISTINCT tbl_name FROM sqlite_master WHERE type = 'index' AND name IN (" + before.map(() => '?').join(', ') + ')', ...before.map((index) => index.name)).map((row) => row.tbl_name));
-    return queryFile(file, "SELECT name, sql, tbl_name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name").filter((index) => tables.has(index.tbl_name)).map(({ name, sql }) => ({ name, sql }));
+    return queryFile(file, "SELECT name, sql, tbl_name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name")
+      .filter((index) => tables.has(index.tbl_name) && !LATER_INDEXES.has(index.name))
+      .map(({ name, sql }) => ({ name, sql }));
   };
 
   it('converts every amount to exact whole pesewas, keeps NULLs and reads text amounts', async () => {
