@@ -28,6 +28,11 @@ export const TEST_PASSWORD = 'Test-password-1';
  *   order as src/index.js
  * - migrate: run the migrations (default true)
  * - roles: the users to seed, one per role (default admin, cashier, pharmacist)
+ * - plan: 'full' (default) stores a signed licence for a plan with every
+ *   feature and no limits (useFullPlan), since the server refuses features
+ *   outside the plan (middleware/features.js); 'free' leaves the seeded
+ *   pharmacy unlicensed, on the free plan (1 user, 1 branch, 50 products,
+ *   almost no features), for licence, plan and backup tests
  */
 export async function startTestServer({
   dbFile,
@@ -36,6 +41,7 @@ export async function startTestServer({
   setupFlow = false,
   migrate = true,
   roles = ['admin', 'cashier', 'pharmacist'],
+  plan = 'full',
 } = {}) {
   if (dbFile) process.env.TEST_DB_PATH = dbFile;
   if (dataDir) process.env.DATA_DIR = dataDir;
@@ -216,6 +222,30 @@ export async function startTestServer({
     if (answer.status !== 201) throw new Error(`Could not store the test licence: ${JSON.stringify(answer.body)}`);
   }
 
+  // Another organization of the database (made by a test, or in a restored
+  // database) on a plan with every feature: a licence signed for this PC
+  async function fullPlanFor(organizationId) {
+    const stamp = now();
+    const licenseKey = `TEST-FULL-${String(organizationId).slice(0, 8).toUpperCase()}`;
+    await db('licenses').where('organization_id', organizationId).delete();
+    await db('licenses').insert({
+      id: generateId(),
+      organization_id: organizationId,
+      license_key: licenseKey,
+      tier: 'standard',
+      plan_code: 'standard',
+      status: 'active',
+      activation_id: `activation-${generateId()}`,
+      valid_from: stamp,
+      activated_at: stamp,
+      features: JSON.stringify(signing.FULL_PLAN),
+      limits: JSON.stringify({ users: -1, branches: -1, products: -1 }),
+      licence_token: licenceToken({ licenseKey }),
+      created_at: stamp,
+      updated_at: stamp,
+    });
+  }
+
   async function createProduct(fields = {}) {
     const product = {
       id: generateId(),
@@ -312,12 +342,20 @@ export async function startTestServer({
     await db.destroy();
   }
 
+  if (seed && plan === 'full') {
+    if (!users.admin) throw new Error("plan: 'full' needs the admin role among the roles (or pass plan: 'free')");
+    await useFullPlan();
+  } else if (plan !== 'full' && plan !== 'free') {
+    throw new Error(`Unknown test plan: ${plan}`);
+  }
+
   return {
     db,
     deviceId,
     licenceToken,
     storeBody,
     useFullPlan,
+    fullPlanFor,
     stored,
     cedis,
     storedMoney,

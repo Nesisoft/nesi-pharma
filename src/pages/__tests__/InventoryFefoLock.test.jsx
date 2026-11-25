@@ -25,7 +25,9 @@ vi.mock('@/hooks/useAuth', () => ({
     hasPermission: (...keys) => keys.some((key) => PHARMACIST.includes(key)),
   }),
 }));
-vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => ({ hasFefoRecommendations: false }) }));
+vi.mock('@/hooks/useFeatures', () => ({
+  useFeatures: () => ({ hasFefoRecommendations: false, isFeatureEnabled: () => true }),
+}));
 vi.mock('@/hooks/useBarcodeScanner', () => ({
   useBarcodeScanner: () => ({ isScanning: false, scannerEnabled: false, toggleScanner: vi.fn() }),
 }));

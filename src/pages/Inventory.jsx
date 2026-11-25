@@ -33,7 +33,9 @@ export const Inventory = () => {
   const { userId, branchId, organizationId, user, hasPermission } = useAuth();
   // The server sends batch cost prices only to users who may see stock at cost
   const canSeeCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
-  const { hasFefoRecommendations } = useFeatures();
+  const { hasFefoRecommendations, isFeatureEnabled } = useFeatures();
+  // Adjusting stock needs the plan's Stock Adjustments (the server refuses it otherwise)
+  const canAdjustStock = isFeatureEnabled('stockAdjustments');
   const [showModal, setShowModal] = useState(false);
   const [filter, setFilter] = useState('all'); // all, low-stock, expiring
   const { expiryAlertDays } = useStockSettings();
@@ -335,20 +337,24 @@ export const Inventory = () => {
       header: 'Selling Price',
       render: (row) => formatCurrency(row.selling_price),
     },
-    {
-      header: 'Actions',
-      render: (row) => (
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={Edit3}
-          onClick={() => openAdjustModal(row)}
-          title="Adjust Stock"
-        >
-          Adjust
-        </Button>
-      ),
-    },
+    ...(canAdjustStock
+      ? [
+          {
+            header: 'Actions',
+            render: (row) => (
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={Edit3}
+                onClick={() => openAdjustModal(row)}
+                title="Adjust Stock"
+              >
+                Adjust
+              </Button>
+            ),
+          },
+        ]
+      : []),
   ];
 
   // Products (not batches) at or below their reorder level, or out of stock

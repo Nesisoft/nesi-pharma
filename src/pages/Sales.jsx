@@ -100,7 +100,7 @@ const storeCreditPaid = (sale) =>
 
 export const Sales = () => {
     const { userId, branchId, organizationId, user } = useAuth();
-    const { hasSalesRefund } = useFeatures();
+    const { hasSalesRefund, hasCustomers } = useFeatures();
     // Refunds locked: which plan includes them, or that they are switched off
     const refundHint = useUpgradeHint('salesRefund', { active: !hasSalesRefund });
     const [sales, setSales] = useState([]);
@@ -172,7 +172,10 @@ export const Sales = () => {
     // never refunded in cash, and the credit goes to the sale's customer or,
     // for a sale made without one, to the customer chosen here
     const refundSaleCredit = storeCreditPaid(refundSale);
-    const refundMethods = refundSaleCredit > 0 ? ['original_method', 'store_credit'] : ['cash', 'original_method', 'store_credit'];
+    // Store credit is a customer's: offered only with the plan's Customers
+    // feature (a sale paid with it still gets it back through original_method)
+    const creditMethods = hasCustomers ? ['store_credit'] : [];
+    const refundMethods = refundSaleCredit > 0 ? ['original_method', ...creditMethods] : ['cash', 'original_method', ...creditMethods];
     const refundGivesCredit = refundMethod === 'store_credit' || (refundMethod === 'original_method' && refundSaleCredit > 0);
     const refundNeedsCustomer = refundGivesCredit && Boolean(refundSale) && !refundSale.customer_id;
     const refundCreditGoesTo = refundGivesCredit && refundSale?.customer_id ? (refundSale.customer_name || 'the customer') : null;

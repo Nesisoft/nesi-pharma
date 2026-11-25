@@ -374,6 +374,30 @@ describe('Reports page', () => {
       expect(screen.queryByText(/or higher/i)).toBeNull();
     });
 
+    it('asks the server for no report of a locked tab (it would refuse them) and shows no load error', async () => {
+      auth.isAdmin = true;
+      renderReports();
+      await screen.findByText(/Product Performance is included in the Professional plan\./);
+
+      for (const report of [
+        'getSalesSummary',
+        'getTopSellingProducts',
+        'getLowStockReport',
+        'getExpiringProductsReport',
+        'getOutOfStockReport',
+        'getInventoryValueReport',
+        'getSalesByHourReport',
+        'getProfitMarginReport',
+        'getSalesByCategoryReport',
+        'getBatchWiseStockReport',
+        'getPeriodComparisonReport',
+        'getDeadStockReport',
+      ]) {
+        expect(reports[report], report).not.toHaveBeenCalled();
+      }
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
     it('gives a user who can\'t open Settings no link, only what to ask the administrator', async () => {
       auth.permissions = ROLE_DEFAULT_PERMISSIONS.accountant.filter((key) => key !== 'settings.view');
       renderReports();

@@ -25,8 +25,10 @@ vi.mock('@/hooks/useAuth', () => ({
     hasPermission: (...required) => required.some((p) => auth.permissions.includes(p)),
   }),
 }));
+// Plan features switched off in a test (everything on otherwise)
+const featuresOff = vi.hoisted(() => new Set());
 vi.mock('@/hooks/useFeature', () => ({
-  useFeature: () => ({ isEnabled: true, loading: false }),
+  useFeature: (key) => ({ isEnabled: !featuresOff.has(key), loading: false }),
 }));
 vi.mock('@/api/client', () => ({ default: { get: vi.fn() } }));
 vi.mock('@/services/heldCarts', () => ({
@@ -57,6 +59,7 @@ vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() 
 import api from '@/api/client';
 import toast from 'react-hot-toast';
 import { createSale } from '@/services/sales';
+import { getHeldCartsCount, cleanupExpiredCarts } from '@/services/heldCarts';
 import { getCurrentSession } from '@/services/cashReconciliation';
 import { getRuntimeSettings } from '@/services/runtimeSettings';
 import { POS } from '../POS';
@@ -149,9 +152,23 @@ const paymentMethodSelect = (shown = 'Cash') => screen.getByDisplayValue(shown);
 describe('POS selling loop', () => {
   beforeEach(() => {
     auth.permissions = ['pos.access', 'pos.process_sale', 'pos.apply_discount'];
+    featuresOff.clear();
     productsOnly();
     getRuntimeSettings.mockResolvedValue({ requireCashSession: false, receipt: {} });
     createSale.mockResolvedValue({ id: 'sale-1' });
+  });
+
+  it('leaves out the customer picker and held carts the plan does not include', async () => {
+    featuresOff.add('customers');
+    featuresOff.add('cartHolding');
+    await renderPOS();
+    fireEvent.click(screen.getByText('Paracetamol'));
+    openPayment('5');
+
+    expect(screen.queryByRole('combobox', { name: 'Customer (optional)' })).toBeNull();
+    expect(api.get).not.toHaveBeenCalledWith('/customers', expect.anything());
+    expect(getHeldCartsCount).not.toHaveBeenCalled();
+    expect(cleanupExpiredCarts).not.toHaveBeenCalled();
   });
 
   it('opens on the best sellers and searches the whole catalogue on the server', async () => {

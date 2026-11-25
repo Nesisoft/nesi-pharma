@@ -161,8 +161,9 @@ supplier returns with credit notes, reorder-to-PO.
   pruning LicenseVerification rows on the admin platform).
 - Databases from 1.1.0 still hold the full key in `organizations.license_key` (masked in
   responses, never read): clear or drop it in a later migration.
-- Apart from `backupRestore` and the Settings clamp (`feature_config` can't go past the
-  entitlement), plan features are enforced only in the UI, not by the routes.
+- Plan features are enforced by the routes since 1.5.0 (`middleware/features.js`). Not
+  covered yet: `discounts`, `multiPayment` and `barcodeScanning` (only the app checks them),
+  and the admin-only `/sync/import`.
 - Hide feature-edit buttons for non-super-admins in `FeaturesPage`; admin tokens: shorter
   lifetime, httpOnly cookie or refresh rotation.
 - Business features: Paystack / mobile-money subscription billing, install heartbeat and

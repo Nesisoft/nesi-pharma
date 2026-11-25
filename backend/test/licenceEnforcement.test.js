@@ -76,7 +76,7 @@ async function storeLicence(key = KEY) {
 }
 
 before(async () => {
-  t = await startTestServer();
+  t = await startTestServer({ plan: 'free' });
   service = await import('../src/services/licenceCheck.js');
   ({ isBackupLicensed } = await import('../src/services/backups.js'));
   service.configureLicenceCheck({ apiUrl: 'https://licence.test', fetchImpl: fakeFetch, isBusy: () => false, clock: () => localNow, routeWaitMs: 5000 });

@@ -17,7 +17,9 @@ vi.hoisted(() => {
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({ userId: 'u1', branchId: 'b1', organizationId: 'o1', user: { id: 'u1' }, hasPermission: () => true }),
 }));
-vi.mock('@/hooks/useFeatures', () => ({ useFeatures: () => ({ hasFefoRecommendations: false }) }));
+vi.mock('@/hooks/useFeatures', () => ({
+  useFeatures: () => ({ hasFefoRecommendations: false, isFeatureEnabled: () => true }),
+}));
 vi.mock('@/hooks/useBarcodeScanner', () => ({
   useBarcodeScanner: () => ({ isScanning: false, scannerEnabled: false, toggleScanner: vi.fn() }),
 }));

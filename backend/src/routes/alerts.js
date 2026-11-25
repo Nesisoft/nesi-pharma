@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { successResponse, ApiError, handleRouteError } from '../utils/helpers.js';
 import { toPesewas, multiply, sum } from '../constants/money.js';
@@ -28,7 +29,7 @@ async function upcomingHorizon(req) {
 }
 
 // GET /api/v1/alerts/expiry - Get expiring and expired items
-router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
+router.get('/expiry', requireFeature('expiryAlerts'), requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
     // Cost and value at cost only for users who may see stock at cost (null otherwise)
     const showCost = canSeeStockCost(req);
@@ -149,7 +150,7 @@ router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.v
 });
 
 // GET /api/v1/alerts/expiry/summary - Get expiry summary stats
-router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
+router.get('/expiry/summary', requireFeature('expiryAlerts'), requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
     // The value at risk is stock at cost: null for users who may not see it
     const showCost = canSeeStockCost(req);
@@ -286,7 +287,7 @@ function stockAlertRow(level, showCost) {
 }
 
 // GET /api/v1/alerts/stock?status=all|out_of_stock|critical|low&search=
-router.get('/stock', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
+router.get('/stock', requireFeature('lowStockAlerts'), requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
     const status = String(req.query.status || 'all');
     if (!STOCK_FILTERS.includes(status)) {
@@ -329,7 +330,7 @@ router.get('/stock/summary', requirePermission('dashboard.view_analytics', 'inve
 });
 
 // GET /api/v1/alerts/stock/reorder-list - products to reorder, worst first
-router.get('/stock/reorder-list', requirePermission('inventory.view'), async (req, res, next) => {
+router.get('/stock/reorder-list', requireFeature('lowStockAlerts'), requirePermission('inventory.view'), async (req, res, next) => {
   try {
     const scope = await reportScope(db, req);
     const showCost = canSeeStockCost(req);

@@ -36,7 +36,7 @@ describe('Licence check timer', () => {
     root = makeTempDir('adurofie-licence-');
     dataDir = path.join(root, 'data');
     fs.mkdirSync(dataDir);
-    t = await startTestServer({ dbFile: path.join(dataDir, 'pharmacy.db'), dataDir });
+    t = await startTestServer({ dbFile: path.join(dataDir, 'pharmacy.db'), dataDir, plan: 'free' });
     // After the harness: the service must open the test database
     service = await import('../src/services/licenceCheck.js');
     const stored = await t.request('POST', '/licenses/store', {

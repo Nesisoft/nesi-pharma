@@ -304,6 +304,26 @@ changes to backups/restore (they rely on Windows file locking).
     role, so a cashier's till gets the real plan). When the backend changed them, call
     `refreshFeatureConfig()` (event `adurofie:features-changed`); open apps also poll every
     10 min.
+  - Plan features on the server (1.5.0, `backend/src/middleware/features.js`): a route that
+    belongs to a plan feature answers 403 `FEATURE_NOT_IN_PLAN` (naming the feature) when
+    the ENTITLEMENT lacks it (the signed plan, else the free plan); the pharmacy's own
+    switches in Settings > Features are not enforced, and editing `feature_config` switches
+    nothing on. Whole routers: customers, prescriptions, purchase orders (read also with
+    goodsReceiving), goods receipts (read also with supplierInvoicing), supplier invoices and
+    payments (supplierInvoicing), audit logs, held carts (cartHolding), notifications;
+    suppliers writes only (reads stay open: Inventory's Add Stock picks one). Single routes:
+    `POST /returns` and `/returns/preview` (salesRefund), `POST /cash-sessions/open` and
+    pay-ins/outs (cashReconciliation; closing a till stays open), `POST /inventory/adjust`
+    (stockAdjustments), `/alerts/expiry*` (expiryAlerts), `/alerts/stock` and
+    `/stock/reorder-list` (lowStockAlerts; `/stock/summary` stays open for Inventory's
+    count), and each report by the tab that shows it (Sales Analytics, Inventory Reports,
+    Period Comparison, Product Performance = advancedReporting, the Dashboard's charts =
+    dashboardAnalytics, FEFO); `/reports/dashboard-stats` stays open. A page must not ask for
+    a feature the plan lacks (Reports loads only unlocked tabs; the till's customer picker
+    and held carts follow Customers and Cart Holding). A new route of a feature gets
+    `requireFeature` too. Tests: `startTestServer()` stores a full plan (`plan: 'full'`);
+    licence, plan and backup tests pass `plan: 'free'`; another organization in a test gets
+    one with `t.fullPlanFor(organizationId)`.
   - The licence key is for admins only: activating and deactivating are admin only, and
     `GET /licenses/current`, `/history` and every response with the organizations row
     (login, `/auth/me`, `/organizations`, `/settings/organization`; `organizationForViewer()`

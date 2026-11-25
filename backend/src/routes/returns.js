@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { requireFeature } from '../middleware/features.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { allocate, share, sum, formatPlain } from '../constants/money.js';
@@ -191,7 +192,7 @@ async function priceReturn(trx, req, saleId, lines) {
 // POST /api/v1/returns/preview - what a refund of these lines would pay
 // back, line by line, without booking it. The refund dialog shows these
 // amounts: they take line and cart discounts into account.
-router.post('/preview', requirePermission('sales.process_refund'), async (req, res, next) => {
+router.post('/preview', requireFeature('salesRefund'), requirePermission('sales.process_refund'), async (req, res, next) => {
   try {
     const lines = readReturnLines(req.body);
     const priced = await db.transaction(trx => priceReturn(trx, req, req.body.sale_id, lines));
@@ -213,7 +214,7 @@ router.post('/preview', requirePermission('sales.process_refund'), async (req, r
 // POST /api/v1/returns
 // The return, its items, restored stock and the sale's refund totals are
 // written in one transaction.
-router.post('/', requirePermission('sales.process_refund'), async (req, res, next) => {
+router.post('/', requireFeature('salesRefund'), requirePermission('sales.process_refund'), async (req, res, next) => {
   try {
     const { sale_id, refund_method, notes, customer_id } = req.body;
     // The frontend service sends return_reason
