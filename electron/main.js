@@ -27,6 +27,7 @@ import fs from 'fs';
 import { createMenu } from './menu.js';
 import { withDevTools } from './devTools.js';
 import { isDevelopmentRun, externalBackendUrl } from './runMode.js';
+import { backupFolders, describeBackup, restoreAtStartup } from './startupRestore.js';
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 import { loadWindowState, trackWindowState } from './windowState.js';
 import { licenceServerUrl } from './licenceServer.js';
@@ -658,18 +659,21 @@ function settleBackendRequests(child) {
 }
 
 /**
- * Explain a backend failure and let the user retry, open the logs or quit.
- * Resolves with 'retry' or 'quit'.
+ * Explain a backend failure and let the user retry, restore a backup, open
+ * the logs or quit. Resolves with 'retry' or 'quit'.
  */
 async function showBackendErrorDialog(error, parentWindow) {
+  const advice = error.code === 'DATABASE_TOO_NEW'
+    ? 'If an older version of Adurofie was installed over a newer one, install the latest version instead: a backup only has what was saved before it was made.'
+    : 'If the data on this PC is damaged, you can restore a backup. The data that is there now is kept as a safety copy.';
   const options = {
     type: 'error',
     title: 'Adurofie PMS',
     message: 'Adurofie PMS could not start its data service.',
-    detail: `${error.message}\n\nLog file: ${getBackendLogFile()}`,
-    buttons: ['Retry', 'Open Logs Folder', 'Quit'],
+    detail: `${error.message}\n\n${advice}\n\nLog file: ${getBackendLogFile()}`,
+    buttons: ['Retry', 'Restore from a Backup...', 'Open Logs Folder', 'Quit'],
     defaultId: 0,
-    cancelId: 2,
+    cancelId: 3,
     noLink: true,
   };
 
@@ -680,11 +684,96 @@ async function showBackendErrorDialog(error, parentWindow) {
       : await dialog.showMessageBox(options);
 
     if (response === 1) {
+      if (await restoreBackupAtStartup(parent)) return 'retry';
+      continue;
+    }
+    if (response === 2) {
       fs.mkdirSync(getLogsPath(), { recursive: true });
       await shell.openPath(getLogsPath());
       continue;
     }
     return response === 0 ? 'retry' : 'quit';
+  }
+}
+
+/**
+ * The backend that failed to start says so, then exits: wait for that (and
+ * stop it after a few seconds) before touching its files
+ */
+async function stopFailedBackend(timeoutMs = 5000) {
+  const child = backendProcess;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      setTimeout(resolve, 2000);
+    }, timeoutMs);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Choose a backup and put it in place of this PC's data while the backend
+ * is stopped (electron/startupRestore.js). Resolves with true when it was
+ * restored, so the backend can start on it.
+ */
+async function restoreBackupAtStartup(parent) {
+  const show = (options) => (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options));
+  const dataDir = getDataPath();
+  const { backups } = backupFolders(dataDir);
+  const chooser = {
+    title: 'Choose the backup to restore',
+    defaultPath: fs.existsSync(backups) ? backups : dataDir,
+    buttonLabel: 'Choose',
+    filters: [{ name: 'Adurofie backups', extensions: ['db'] }, { name: 'All files', extensions: ['*'] }],
+    properties: ['openFile'],
+  };
+  const picked = parent ? await dialog.showOpenDialog(parent, chooser) : await dialog.showOpenDialog(chooser);
+  if (picked.canceled || !picked.filePaths?.length) return false;
+
+  const file = picked.filePaths[0];
+  const info = describeBackup(file);
+  let made = '';
+  try {
+    made = info ? `${info.label}, made ${info.createdAt.toLocaleString()}` : `Last changed ${fs.statSync(file).mtime.toLocaleString()}`;
+  } catch {
+    made = '';
+  }
+  const { response } = await show({
+    type: 'warning',
+    title: 'Adurofie PMS',
+    message: 'Replace the data on this PC with this backup?',
+    detail:
+      `${path.basename(file)}${made ? `\n${made}` : ''}\n\n` +
+      'Sales and changes saved after this backup was made will be gone from this PC. ' +
+      'The data that is there now is not deleted: it is kept as a safety copy, which you can restore in Settings > Backup & Restore.',
+    buttons: ['Restore', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response !== 0) return false;
+
+  await stopFailedBackend();
+  try {
+    const { keptAs } = restoreAtStartup({ dataDir, backupFile: file });
+    writeBackendLog(`[${new Date().toISOString()}] Restored ${path.basename(file)} at startup; the data before is kept as ${keptAs || '(there was none)'}\n`);
+    sendSplashStatus('Starting with the restored data...');
+    return true;
+  } catch (restoreError) {
+    writeBackendLog(`[${new Date().toISOString()}] Restore at startup failed: ${restoreError.message}\n`);
+    await show({
+      type: 'error',
+      title: 'Adurofie PMS',
+      message: 'The backup was not restored.',
+      detail: restoreError.message,
+      buttons: ['OK'],
+      noLink: true,
+    });
+    return false;
   }
 }
 

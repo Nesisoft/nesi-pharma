@@ -1376,6 +1376,45 @@ export async function setStartupNotice(code, message) {
   }
 }
 
+/**
+ * The desktop app restored a backup while this backend could not start
+ * (electron/startupRestore.js writes startup-restore.json): once the
+ * restored data has started, say so with the backup notices, naming the
+ * safety copy that undoes it, and remove the file. Never throws.
+ */
+export async function noteStartupRestore() {
+  let file;
+  try {
+    file = path.join(getFolders().dataDir, 'startup-restore.json');
+  } catch {
+    return;
+  }
+  let marker;
+  try {
+    marker = JSON.parse(await fsp.readFile(file, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      log.warn({ err: error }, 'Could not read startup-restore.json');
+      await fsp.rm(file, { force: true }).catch(() => {});
+    }
+    return;
+  }
+  const backup = typeof marker?.backup === 'string' ? marker.backup : 'a backup';
+  const when = Number.isFinite(Date.parse(marker?.at)) ? new Date(marker.at).toLocaleString() : 'start-up';
+  const undo = typeof marker?.keptAs === 'string' && marker.keptAs
+    ? ` The data from before is kept as the safety copy ${marker.keptAs}: restore it here to undo.`
+    : '';
+  log.info({ backup, keptAs: marker?.keptAs || null }, 'Started on data restored while the app could not start');
+  try {
+    await updateStatus((s) => {
+      addNotice(s, 'STARTUP_RESTORE', `Adurofie could not start, so the data was replaced with ${backup} (${when}).${undo}`);
+    });
+  } catch (error) {
+    log.warn({ err: error }, 'Could not record the restore at start-up');
+  }
+  await fsp.rm(file, { force: true }).catch(() => {});
+}
+
 // ---------------------------------------------------------------------------
 // Inspecting a backup file
 
