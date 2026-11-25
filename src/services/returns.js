@@ -125,7 +125,7 @@ export const getSaleForRefund = async (saleId) => {
  */
 export const processRefund = async (refundData) => {
 	try {
-		const { saleId, items, reason, notes, refundMethod } = refundData;
+		const { saleId, items, reason, notes, refundMethod, customerId } = refundData;
 
 		if (!saleId) throw new Error("Sale ID is required");
 		if (!items || items.length === 0)
@@ -137,6 +137,8 @@ export const processRefund = async (refundData) => {
 			return_reason: reason,
 			refund_method: refundMethod || "cash",
 			notes: notes?.trim() || null,
+			// Store credit for a sale made without a customer: who gets it
+			...(customerId ? { customer_id: customerId } : {}),
 			items: items.map((item) => ({
 				sale_item_id: item.saleItemId,
 				quantity_returned: item.quantityToReturn,
@@ -153,6 +155,8 @@ export const processRefund = async (refundData) => {
 			isFullRefund: returnRecord.is_full_refund || false,
 			// The till the refund was paid from; null = no till was open
 			cashSessionId: returnRecord.cash_session_id ?? null,
+			// Store credit it added: { customer_id, customer_name, amount, balance } or null
+			storeCredit: returnRecord.store_credit ?? null,
 		};
 	} catch (error) {
 		log.error("Error processing refund:", error);

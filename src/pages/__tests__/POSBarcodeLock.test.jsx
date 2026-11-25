@@ -35,7 +35,7 @@ vi.mock('@/services/heldCarts', () => ({
   cleanupExpiredCarts: vi.fn(),
 }));
 vi.mock('@/services/cashReconciliation', () => ({ getCurrentSession: vi.fn() }));
-vi.mock('@/services/sales', () => ({ createSale: vi.fn() }));
+vi.mock('@/services/sales', () => ({ createSale: vi.fn(), STORE_CREDIT: 'Store Credit' }));
 vi.mock('@/services/receipt', () => ({
   generateReceiptData: vi.fn().mockResolvedValue(null),
   printReceipt: vi.fn(),

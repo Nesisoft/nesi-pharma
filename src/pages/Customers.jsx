@@ -25,6 +25,7 @@ import {
   deleteCustomer,
   getCustomerPurchaseHistory,
   getCustomerStats,
+  getCustomerCredit,
 } from '@/services/customers';
 import { formatCurrency } from '@/services/receipt';
 import { useFormValidation } from '@/hooks/useFormValidation';
@@ -50,6 +51,8 @@ export const Customers = () => {
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [customerStats, setCustomerStats] = useState(null);
   const [purchaseHistory, setPurchaseHistory] = useState([]);
+  // The viewed customer's store credit: { balance, entries } or null
+  const [customerCredit, setCustomerCredit] = useState(null);
 
   const [saving, setSaving] = useState(false);
 
@@ -198,6 +201,11 @@ export const Customers = () => {
   const openViewModal = async (customer) => {
     setSelectedCustomer(customer);
     setShowViewModal(true);
+    setCustomerCredit(null);
+    // Loaded on its own: users who may not see purchase history still see it
+    getCustomerCredit(customer.id)
+      .then(setCustomerCredit)
+      .catch((error) => console.error('Error loading store credit:', error));
 
     try {
       const [stats, history] = await Promise.all([
@@ -260,6 +268,15 @@ export const Customers = () => {
       ),
     },
     {
+      header: 'Store Credit',
+      accessor: 'store_credit',
+      render: (row) => (
+        <span className="text-slate-600 dark:text-slate-300">
+          {Number(row.store_credit) > 0 ? formatCurrency(row.store_credit) : '-'}
+        </span>
+      ),
+    },
+    {
       header: 'Joined',
       accessor: 'created_at',
       render: (row) => (
@@ -318,6 +335,7 @@ export const Customers = () => {
               { key: 'gender', header: 'Gender' },
               { key: 'date_of_birth', header: 'Date of Birth' },
               { key: 'loyalty_points', header: 'Loyalty Points' },
+              { key: 'store_credit', header: 'Store Credit' },
               { key: 'created_at', header: 'Joined Date' },
             ]}
             filename="customers"
@@ -676,6 +694,44 @@ export const Customers = () => {
                       : 'Never'}
                   </p>
                 </div>
+              </div>
+            )}
+
+            {/* Store credit: refunds given as store credit add to it, sales paid with it take from it */}
+            {customerCredit && (
+              <div data-testid="customer-store-credit">
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="font-medium text-slate-900 dark:text-white">Store Credit</h4>
+                  <span className="font-bold text-slate-900 dark:text-white" data-testid="store-credit-balance">
+                    {formatCurrency(customerCredit.balance)}
+                  </span>
+                </div>
+                {customerCredit.entries.length > 0 ? (
+                  <ul className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg max-h-48 overflow-y-auto">
+                    {customerCredit.entries.map((entry) => (
+                      <li key={entry.id} className="flex items-start justify-between gap-4 px-3 py-2 text-sm">
+                        <div>
+                          <p className="text-slate-900 dark:text-white">
+                            {entry.kind === 'refund'
+                              ? `Refund ${entry.return_number || ''}`
+                              : `Spent on sale ${entry.sale_number || ''}`}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {new Date(entry.created_at).toLocaleString()}
+                            {entry.user_name ? ` · ${entry.user_name}` : ''}
+                          </p>
+                        </div>
+                        <span className={`font-medium whitespace-nowrap ${entry.amount > 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+                          {entry.amount > 0 ? '+' : '-'}{formatCurrency(Math.abs(entry.amount))}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    No store credit yet. A refund given as store credit adds to it, to spend at the till.
+                  </p>
+                )}
               </div>
             )}
 

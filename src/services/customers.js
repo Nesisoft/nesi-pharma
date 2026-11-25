@@ -136,6 +136,22 @@ export const getCustomerStats = async (customerId, branchId) => {
 };
 
 /**
+ * A customer's store credit (GET /customers/:id/credit): { balance, entries }
+ * with the newest entries first, each { id, kind: 'refund' | 'sale', amount
+ * (above 0 added, below 0 spent), sale_number, return_number, user_name,
+ * branch_name, created_at }
+ */
+export const getCustomerCredit = async (customerId) => {
+	try {
+		const response = await api.get(`/customers/${customerId}/credit`);
+		return response.data || { balance: 0, entries: [] };
+	} catch (error) {
+		log.error("Error getting store credit:", error);
+		throw error;
+	}
+};
+
+/**
  * Search customers by phone or name
  */
 export const searchCustomers = async (organizationId, searchTerm) => {
@@ -158,6 +174,7 @@ export const searchCustomers = async (organizationId, searchTerm) => {
 export default {
 	getCustomers,
 	getCustomer,
+	getCustomerCredit,
 	createCustomer,
 	updateCustomer,
 	deleteCustomer,

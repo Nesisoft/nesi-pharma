@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, Input, Button, Modal, Select, Badge } from '@/components/common';
+import { SearchSelect } from '@/components/common/SearchSelect';
+import { ACTIVE_BY_NAME, customerLabel, customerDetail } from '@/components/common/pickers';
 import { POSCart, Receipt, HeldCartsDrawer, OpenCashSessionModal, BatchSelectionModal } from '@/components/features';
 import { Search, Scan, CreditCard, Banknote, ScanLine, Volume2, VolumeX, Printer, X, CheckCircle, User, Phone, Plus, Trash2, Split, Download, Loader2 } from 'lucide-react';
 import api from '@/api/client';
@@ -13,7 +15,7 @@ import { generateReceiptData, printReceipt, downloadReceiptPDF } from '@/service
 import { holdCart, getHeldCartsCount, cleanupExpiredCarts } from '@/services/heldCarts';
 import { getCurrentSession } from '@/services/cashReconciliation';
 import { getRuntimeSettings, clearRuntimeSettingsCache } from '@/services/runtimeSettings';
-import { createSale } from '@/services/sales';
+import { createSale, STORE_CREDIT } from '@/services/sales';
 import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals } from '@/utils/cart';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
@@ -72,6 +74,12 @@ export const POS = () => {
     // Mixed payment states
     const [paymentSplits, setPaymentSplits] = useState([]);
     const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Money', 'Bank Transfer'];
+
+    // The sale's customer (optional): their row from the picker, with their
+    // store credit balance. Store Credit is offered only when they have some.
+    const [saleCustomer, setSaleCustomer] = useState(null);
+    const customerCredit = roundMoney(Number(saleCustomer?.store_credit) || 0);
+    const paymentMethods = customerCredit > 0 ? [...PAYMENT_METHODS, STORE_CREDIT] : PAYMENT_METHODS;
 
     // Cart-level discount
     const [cartDiscount, setCartDiscount] = useState(0);
@@ -401,10 +409,23 @@ export const POS = () => {
         setShowPaymentModal(true);
     };
 
+    // Choosing another customer (or none): Store Credit stays only if they have some
+    const handleCustomerChange = (e) => {
+        const customer = e.target.item || null;
+        setSaleCustomer(customer);
+        if ((Number(customer?.store_credit) || 0) > 0) return;
+        if (paymentMethod === STORE_CREDIT) setPaymentMethod('Cash');
+        setPaymentSplits(splits => {
+            if (!splits.some(s => s.method === STORE_CREDIT)) return splits;
+            const free = PAYMENT_METHODS.filter(m => !splits.some(s => s.method === m));
+            return splits.map(s => (s.method === STORE_CREDIT ? { ...s, method: free[0] } : s));
+        });
+    };
+
     // Mixed payment helpers
     const addPaymentSplit = () => {
         const usedMethods = paymentSplits.map(s => s.method);
-        const availableMethods = PAYMENT_METHODS.filter(m => !usedMethods.includes(m));
+        const availableMethods = paymentMethods.filter(m => !usedMethods.includes(m));
 
         if (availableMethods.length === 0) {
             toast.error('All payment methods already added');
@@ -439,6 +460,13 @@ export const POS = () => {
     const splitsBalanced = compareMoney(splitTotal, total) === 0;
     const isMixedPaymentValid = paymentSplits.length >= 2 && splitsBalanced &&
         paymentSplits.every(s => parseFloat(s.amount) > 0);
+    // Store credit asked for: never more than the customer has
+    const creditAsked = paymentMethod === STORE_CREDIT
+        ? total
+        : paymentMethod === 'Mixed'
+            ? roundMoney(paymentSplits.find(s => s.method === STORE_CREDIT)?.amount || 0)
+            : 0;
+    const creditShort = creditAsked > 0 && compareMoney(creditAsked, customerCredit) > 0;
 
     const processPayment = async () => {
         // A second click (or Enter) while the sale is being saved must not create another sale
@@ -452,6 +480,10 @@ export const POS = () => {
             }
         } else if (paymentMethod === 'Cash' && change === null) {
             toast.error('Amount tendered is less than total');
+            return;
+        }
+        if (creditShort) {
+            toast.error(`${saleCustomer?.full_name || 'The customer'} has only ${formatCurrency(customerCredit)} of store credit`);
             return;
         }
 
@@ -477,6 +509,7 @@ export const POS = () => {
             // Create sale using service (includes audit logging); the backend
             // gives the sale its number
             const { id: saleId } = await createSale({
+                customerId: saleCustomer?.id || null,
                 branchId,
                 organizationId,
                 userId,
@@ -508,6 +541,7 @@ export const POS = () => {
             setShowPaymentModal(false);
             setAmountTendered('');
             setPaymentSplits([]);
+            setSaleCustomer(null);
             loadProducts();
         } catch (error) {
             console.error('Error processing payment:', error);
@@ -818,6 +852,27 @@ export const POS = () => {
                     </div>
                 </div>
 
+                {/* The customer (optional): needed to pay with their store credit */}
+                <div>
+                    <SearchSelect
+                        label="Customer (optional)"
+                        path="/customers"
+                        params={ACTIVE_BY_NAME}
+                        getOptionLabel={customerLabel}
+                        getOptionDetail={customerDetail}
+                        placeholder="Search customers by name or phone..."
+                        value={saleCustomer?.id || ''}
+                        onChange={handleCustomerChange}
+                    />
+                    {saleCustomer && (
+                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300" data-testid="customer-credit">
+                            {customerCredit > 0
+                                ? `Store credit available: ${formatCurrency(customerCredit)}`
+                                : 'No store credit'}
+                        </p>
+                    )}
+                </div>
+
                 <Select
                     label="Payment Method"
                     value={paymentMethod}
@@ -836,9 +891,17 @@ export const POS = () => {
                     { value: 'Card', label: 'Card' },
                     { value: 'Mobile Money', label: 'Mobile Money' },
                     { value: 'Bank Transfer', label: 'Bank Transfer' },
+                    ...(customerCredit > 0 ? [{ value: STORE_CREDIT, label: 'Store Credit' }] : []),
                     { value: 'Mixed', label: 'Split Payment (Multiple Methods)' },
                     ]}
                 />
+
+                {creditShort && (
+                    <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100">
+                        {saleCustomer?.full_name} has {formatCurrency(customerCredit)} of store credit, less than {formatCurrency(creditAsked)}.
+                        {paymentMethod === STORE_CREDIT ? ' Use Split Payment to pay the rest another way.' : ''}
+                    </div>
+                )}
 
                 {paymentMethod === 'Cash' && (
                     <>
@@ -868,7 +931,7 @@ export const POS = () => {
                     <div className="space-y-3">
                         <div className="flex items-center justify-between">
                             <label className="text-sm font-medium text-slate-700 dark:text-slate-300">Payment Splits</label>
-                            {paymentSplits.length < PAYMENT_METHODS.length && (
+                            {paymentSplits.length < paymentMethods.length && (
                                 <Button
                                     size="sm"
                                     variant="ghost"
@@ -886,7 +949,7 @@ export const POS = () => {
                                     <Select
                                         value={split.method}
                                         onChange={(e) => updatePaymentSplit(split.id, 'method', e.target.value)}
-                                        options={PAYMENT_METHODS
+                                        options={paymentMethods
                                             .filter(m => m === split.method || !paymentSplits.some(s => s.id !== split.id && s.method === m))
                                             .map(m => ({ value: m, label: m }))
                                         }
@@ -963,7 +1026,8 @@ export const POS = () => {
                     disabled={
                         isSubmitting ||
                         (paymentMethod === 'Cash' && change === null) ||
-                        (paymentMethod === 'Mixed' && !isMixedPaymentValid)
+                        (paymentMethod === 'Mixed' && !isMixedPaymentValid) ||
+                        creditShort
                     }
                     >
                     {isSubmitting ? (

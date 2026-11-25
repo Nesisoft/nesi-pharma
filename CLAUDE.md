@@ -356,6 +356,17 @@ changes to backups/restore (they rely on Windows file locking).
   (admins and pharmacists by default: a pay-out could hide missing cash), at the user's own
   till, or another's with `cash_sessions.close_others`; a pay-out can't be more than the
   drawer should hold. `GET /cash-sessions/:id/movements` lists them.
+- Store credit (1.5.0, migration 035, `customer_credits`, `backend/src/services/storeCredit.js`):
+  a ledger per customer (refunds add, sales spend; the balance is the sum), the customer's in
+  the whole organization. A `store_credit` refund credits the sale's customer, or for a sale
+  made without one the `customer_id` sent with the refund (else 400 `CUSTOMER_REQUIRED`).
+  A sale pays with it through the "Store Credit" tender, which needs the sale's
+  `customer_id` and can't be more than the balance (400 `NOT_ENOUGH_CREDIT`). Owner's
+  decision: store credit is never paid out in cash, so a sale paid with it can't be refunded
+  in cash (400 `STORE_CREDIT_NOT_CASH`); refunded to the original method, its store credit
+  share goes back to the credit (`tenderShareOfRefund`, the same rule as the cash share).
+  `GET /customers/:id/credit` gives the balance and history; customer rows carry
+  `store_credit`. Audit actions `store_credit_added` / `store_credit_used`.
 - Reports (`backend/src/services/salesMetrics.js`, `reportPeriods.js`, `reportAccess.js`;
   low stock in `constants/stockLevels.js` + `services/stockLevels.js`):
   - Sales count by an allow-list of statuses (`COUNTED_SALE_STATUSES`). Gross sales by sale

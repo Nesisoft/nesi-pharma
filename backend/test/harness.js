@@ -266,6 +266,30 @@ export async function startTestServer({
     return supplier;
   }
 
+  // A customer of the pharmacy (store credit goes to one)
+  async function createCustomer(fields = {}) {
+    const customer = {
+      id: generateId(),
+      organization_id: organization.id,
+      full_name: fields.full_name || `Customer ${Math.random().toString(36).slice(2, 8)}`,
+      phone: fields.phone || null,
+      loyalty_points: 0,
+      total_purchases: 0,
+      is_active: 1,
+      created_at: now(),
+      updated_at: now(),
+    };
+    await db('customers').insert(customer);
+    return customer;
+  }
+
+  // The customer_id a store credit refund of a sale made without a customer
+  // needs (services/storeCredit.js); nothing for other refund methods
+  async function storeCreditCustomer(refundMethod) {
+    if (String(refundMethod ?? '').trim().toLowerCase() !== 'store_credit') return {};
+    return { customer_id: (await createCustomer()).id };
+  }
+
   async function setPermission(role, permission, granted) {
     await db('user_permissions').where({ user_id: users[role].id, permission }).delete();
     await db('user_permissions').insert({ id: generateId(), user_id: users[role].id, permission, granted });
@@ -308,6 +332,8 @@ export async function startTestServer({
     createProduct,
     createBatch,
     createSupplier,
+    createCustomer,
+    storeCreditCustomer,
     setPermission,
     stockOf,
     count,

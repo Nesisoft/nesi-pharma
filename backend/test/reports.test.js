@@ -77,6 +77,7 @@ async function refund(sold, lines, { at, method = 'cash', restore = true } = {})
     body: {
       sale_id: sold.sale.id,
       refund_method: method,
+      ...(await t.storeCreditCustomer(method)),
       items: lines.map(([item, quantity]) => ({
         sale_item_id: sold.items.find((line) => line.batch_number === item.batch.batch_number).id,
         quantity_returned: quantity,

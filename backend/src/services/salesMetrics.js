@@ -335,7 +335,7 @@ export async function categorySaleCounts(db, scope, window) {
 // ---------------------------------------------------------------------------
 // Payment methods
 
-export const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Money', 'Bank Transfer'];
+export const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Money', 'Bank Transfer', 'Store Credit'];
 export const UNRECORDED_SPLIT = 'Split payment (details not recorded)';
 
 const METHOD_ALIASES = {
@@ -348,6 +348,7 @@ const METHOD_ALIASES = {
   banktransfer: 'Bank Transfer',
   bank: 'Bank Transfer',
   transfer: 'Bank Transfer',
+  storecredit: 'Store Credit',
 };
 
 // The canonical label of a stored payment method ('cash', 'mobile_money', ...)
