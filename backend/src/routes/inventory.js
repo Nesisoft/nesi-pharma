@@ -8,6 +8,7 @@ import { parseListQuery, applySort, parseStatusList, queryText, whereSearch } fr
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
+import { stockSettings, MAX_EXPIRY_ALERT_DAYS } from '../services/stockSettings.js';
 import { productStockLevels, byUrgency } from '../services/stockLevels.js';
 import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { parseMoney, formatPlain } from '../constants/money.js';
@@ -56,7 +57,8 @@ const INVENTORY_SORTS = {
 // low: products at or below their reorder level, out of stock included
 // (the low stock rule, constants/stockLevels.js); out: no sellable stock;
 // expiring: batches with stock expiring within expiring_within_days
-// (default 90) from today; expired: batches with stock past their expiry
+// (default: Settings > System "Expiring Soon (days)", services/stockSettings.js)
+// from today; expired: batches with stock past their expiry
 const INVENTORY_STATUSES = ['low', 'out', 'expiring', 'expired'];
 
 // Cost prices only for users who may see stock at cost (rows already in
@@ -72,7 +74,7 @@ function withoutCost(row) {
  * inventory table alone otherwise). `productsFirst` starts from products,
  * for the product name order.
  */
-function filteredBatches(req, scope, { status, search, productsFirst = false, withProduct = false, onDate }) {
+function filteredBatches(req, scope, { status, search, productsFirst = false, withProduct = false, onDate, expiringWithinDays }) {
   const needsProduct = withProduct || productsFirst || Boolean(search) || status === 'low' || status === 'out';
   const query = productsFirst
     ? db('products as p').joinRaw('CROSS JOIN inventory AS i ON i.product_id = p.id')
@@ -102,7 +104,7 @@ function filteredBatches(req, scope, { status, search, productsFirst = false, wi
         [scope.organizationId, scope.branchId || scope.organizationId, onDate]
       );
   } else if (status === 'expiring') {
-    const days = intParam(req.query.expiring_within_days, { name: 'expiring_within_days', min: 1, max: 365, fallback: 90 });
+    const days = expiringWithinDays;
     query
       .where('i.quantity_in_stock', '>', 0)
       .whereRaw("i.expiry_date IS NOT NULL AND i.expiry_date != ''")
@@ -140,7 +142,17 @@ router.get('/', requirePermission('inventory.view'), async (req, res, next) => {
     let status = statuses?.[0] || null;
     if (queryText(req.query.low_stock) === 'true') status = 'low'; // older parameter
     const onDate = today();
-    const filters = { status, search: list.search, onDate };
+    // Expiring: within ?expiring_within_days=, else Settings > System "Expiring Soon (days)"
+    const expiringWithinDays =
+      status === 'expiring'
+        ? intParam(req.query.expiring_within_days, {
+            name: 'expiring_within_days',
+            min: 1,
+            max: MAX_EXPIRY_ALERT_DAYS,
+            fallback: (await stockSettings(db, req.organizationId)).expiryAlertDays,
+          })
+        : null;
+    const filters = { status, search: list.search, onDate, expiringWithinDays };
 
     const { count } = await filteredBatches(req, scope, filters).count('* as count').first();
 

@@ -389,6 +389,16 @@ changes to backups/restore (they rely on Windows file locking).
   - Low stock is per product on sellable stock (active, unexpired batches of active
     products that have had stock): out = 0, critical = at most 25% of the reorder level,
     low = at most the reorder level; a reorder level of 0 means "warn only when it runs out".
+  - Settings > System stock levels (`backend/src/services/stockSettings.js`; also
+    `GET /settings/runtime` `stock`, `useStockSettings()` in the app): "Default Reorder
+    Level" (`low_stock_threshold`) fills in a new product's reorder level (the form,
+    `POST /products`, CSV rows without one); "Expiring Soon (days)" (`expiry_alert_days`,
+    1-365) is the expiring-soon window of the Dashboard, Inventory, the expiring report and
+    the Expiry page's Upcoming band (never shorter than 30 days there). Never type 90 days
+    into a page.
+  - Stock value (`/reports/inventory-value`) is sellable stock of active products; expired
+    stock and stock of switched-off or deleted products are reported apart (`expired*`,
+    `inactive*`).
 - `POST /sales` prices lines from the selected batch (client prices are ignored), rejects
   expired batches, and checks the client's `total_amount` and `payments[]` (`method`,
   `amount`, `reference`; one `sale_payments` row each) against its own total. Discounts

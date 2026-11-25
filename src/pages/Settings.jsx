@@ -296,6 +296,16 @@ export const Settings = () => {
   };
 
   const saveSystemSettings = async () => {
+    const reorderLevel = String(systemSettings.low_stock_threshold ?? '').trim();
+    if (!/^\d+$/.test(reorderLevel)) {
+      toast.error('Default Reorder Level must be a whole number, 0 or more');
+      return;
+    }
+    const expiringDays = String(systemSettings.expiry_alert_days ?? '').trim();
+    if (!/^\d+$/.test(expiringDays) || Number(expiringDays) < 1 || Number(expiringDays) > 365) {
+      toast.error('Expiring Soon must be a whole number of days from 1 to 365');
+      return;
+    }
     setLoading(true);
     try {
       // Save this tab's settings only: writing back other settings (such as
@@ -752,18 +762,25 @@ export const Settings = () => {
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <Input
-                    label="Low Stock Threshold"
+                    label="Default Reorder Level"
                     name="low_stock_threshold"
                     type="number"
+                    min="0"
+                    step="1"
                     value={systemSettings.low_stock_threshold}
                     onChange={handleSystemChange}
+                    helperText="New products start with this reorder level. Each product's own level decides when its stock is low."
                   />
                   <Input
-                    label="Expiry Alert Days"
+                    label="Expiring Soon (days)"
                     name="expiry_alert_days"
                     type="number"
+                    min="1"
+                    max="365"
+                    step="1"
                     value={systemSettings.expiry_alert_days}
                     onChange={handleSystemChange}
+                    helperText="Batches expiring within this many days show as expiring soon on the Dashboard, Inventory, Expiry and Reports pages."
                   />
                 </div>
 

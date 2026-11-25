@@ -10,6 +10,7 @@ import {
 import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImport.js';
 import { assertWithinLimit } from '../services/planLimits.js';
+import { stockSettings } from '../services/stockSettings.js';
 
 const router = express.Router();
 
@@ -93,6 +94,14 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
     if (!name) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Product name is required'));
     }
+    // Settings > System "Default Reorder Level" when none is sent
+    const reorderLevel =
+      reorder_level === undefined || reorder_level === null || reorder_level === ''
+        ? (await stockSettings(db, req.organizationId)).defaultReorderLevel
+        : Number(reorder_level);
+    if (!Number.isInteger(reorderLevel) || reorderLevel < 0) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Reorder level must be a whole number, 0 or more'));
+    }
 
     const product = {
       id: generateId(),
@@ -106,7 +115,7 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
       dosage_form: dosage_form || null,
       strength: strength || null,
       unit_of_measure: unit_of_measure || null,
-      reorder_level: reorder_level || 10,
+      reorder_level: reorderLevel,
       requires_prescription: requires_prescription || false,
       is_active: 1,
       created_at: now(),

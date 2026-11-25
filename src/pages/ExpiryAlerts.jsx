@@ -311,12 +311,14 @@ export const ExpiryAlerts = () => {
     },
   ];
 
+  // The Upcoming band ends at Settings > System "Expiring Soon (days)" (the server says where)
+  const upcomingDays = summary?.upcoming?.days ?? 90;
   const rangeOptions = [
     { value: 'all', label: 'All Alerts' },
     { value: EXPIRY_RANGES.EXPIRED, label: `Expired (${summary?.expired?.count || 0})` },
     { value: EXPIRY_RANGES.CRITICAL, label: `Critical - 7 days (${summary?.critical?.count || 0})` },
     { value: EXPIRY_RANGES.WARNING, label: `Warning - 30 days (${summary?.warning?.count || 0})` },
-    { value: EXPIRY_RANGES.UPCOMING, label: `Upcoming - 90 days (${summary?.upcoming?.count || 0})` },
+    { value: EXPIRY_RANGES.UPCOMING, label: `Upcoming - ${upcomingDays} days (${summary?.upcoming?.count || 0})` },
   ];
 
   // Show loading spinner while checking feature
@@ -387,7 +389,7 @@ export const ExpiryAlerts = () => {
               <Calendar className="w-6 h-6 text-slate-600" />
             </div>
             <div>
-              <div className="text-slate-600 dark:text-slate-300 text-sm font-medium">Upcoming (90 days)</div>
+              <div className="text-slate-600 dark:text-slate-300 text-sm font-medium">Upcoming ({upcomingDays} days)</div>
               <div className="text-2xl font-bold text-slate-900 dark:text-white">{summary?.upcoming?.count || 0}</div>
               {atRisk(summary?.upcoming?.value) && <div className="text-xs text-slate-600 dark:text-slate-300">{atRisk(summary?.upcoming?.value)}</div>}
             </div>

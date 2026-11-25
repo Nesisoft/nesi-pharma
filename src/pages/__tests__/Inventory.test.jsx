@@ -27,6 +27,7 @@ vi.mock('@/services/reports', () => ({ getFEFORecommendations: vi.fn() }));
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 
 import { Inventory } from '../Inventory';
+import { clearRuntimeSettingsCache } from '@/services/runtimeSettings';
 
 // GET /inventory rows: one per batch, with the product's sellable stock
 const batch = (fields) => ({
@@ -52,6 +53,7 @@ const inventoryCalls = () => api.get.mock.calls.filter(([path]) => path === '/in
 describe('Inventory page low stock', () => {
   beforeEach(() => {
     api.get.mockReset();
+    clearRuntimeSettingsCache();
     // As the server answers: filters, totals over the whole branch, and the
     // low stock summary counted per product
     api.get.mockImplementation(async (path, params = {}) => {
@@ -75,10 +77,35 @@ describe('Inventory page low stock', () => {
     );
 
     expect(await screen.findByText('1 product is at or below the reorder level or out of stock.')).toBeInTheDocument();
-    expect(await screen.findByText('2 items will expire in the next 90 days.')).toBeInTheDocument();
+    expect(await screen.findByText('2 batches will expire in the next 90 days.')).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Low or Out of Stock (1)' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Expiring Soon (2)' })).toBeInTheDocument();
     expect(inventoryCalls()).toContainEqual({ status: 'expiring', expiring_within_days: 90, limit: 1 });
+  });
+
+  it('counts and filters expiring batches over Settings > System "Expiring Soon (days)"', async () => {
+    const answer = api.get.getMockImplementation();
+    api.get.mockImplementation(async (path, params) =>
+      path === '/settings/runtime'
+        ? { success: true, data: { requireCashSession: false, receipt: {}, stock: { defaultReorderLevel: 10, expiryAlertDays: 45 } } }
+        : answer(path, params)
+    );
+    const { container } = render(
+      <MemoryRouter>
+        <Inventory />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('2 batches will expire in the next 45 days.')).toBeInTheDocument();
+    expect(inventoryCalls()).toContainEqual({ status: 'expiring', expiring_within_days: 45, limit: 1 });
+
+    const filter = [...container.querySelectorAll('select')].find((select) =>
+      [...select.options].some((option) => option.value === 'expiring')
+    );
+    fireEvent.change(filter, { target: { value: 'expiring' } });
+    await waitFor(() =>
+      expect(inventoryCalls().at(-1)).toEqual({ status: 'expiring', expiring_within_days: 45, search: undefined, page: 1, limit: 50 })
+    );
   });
 
   it("judges a batch on its product's stock in all batches, and filters on the server", async () => {

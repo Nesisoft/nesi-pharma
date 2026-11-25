@@ -7,6 +7,7 @@ import { useDataService } from '@/hooks/useDataAccess';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
 import { useFormValidation } from '@/hooks/useFormValidation';
+import { useStockSettings } from '@/hooks/useStockSettings';
 import { ValidationRules } from '@/utils/validation';
 import toast from 'react-hot-toast';
 
@@ -25,6 +26,9 @@ export const Products = () => {
   const [showImportModal, setShowImportModal] = useState(false);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
+  // A new product starts with Settings > System "Default Reorder Level"
+  // (resetForm, used before Add Product opens, reads it each time)
+  const { defaultReorderLevel } = useStockSettings();
 
   // Product form validation
   const productValidation = useFormValidation(
@@ -38,7 +42,7 @@ export const Products = () => {
       strength: '',
       unit_of_measure: 'Pieces',
       description: '',
-      reorder_level: 10,
+      reorder_level: defaultReorderLevel,
       requires_prescription: false,
     },
     {
@@ -46,7 +50,8 @@ export const Products = () => {
       category_id: [ValidationRules.required],
       unit_of_measure: [ValidationRules.required],
       barcode: [ValidationRules.barcode],
-      reorder_level: [ValidationRules.required, ValidationRules.positive, ValidationRules.integer],
+      // 0: warn only when it runs out (constants/stockLevels.js)
+      reorder_level: [ValidationRules.required, ValidationRules.nonNegative, ValidationRules.integer],
     },
     async (formValues) => {
       try {
@@ -356,7 +361,7 @@ export const Products = () => {
             type="number"
             {...productValidation.getFieldProps('reorder_level')}
             required
-            helperText="Minimum stock level before reordering"
+            helperText="Stock at or below this level shows as low. 0: warn only when it runs out."
           />
 
           <div>

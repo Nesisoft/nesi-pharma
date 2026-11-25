@@ -21,6 +21,7 @@
 import { generateId, now, roundMoney, createAuditLog } from '../utils/helpers.js';
 import { toPesewas } from '../constants/money.js';
 import { toDb } from '../utils/moneyDb.js';
+import { stockSettings } from './stockSettings.js';
 
 export const MAX_IMPORT_ROWS = 5000;
 
@@ -94,7 +95,8 @@ export function parseQuantity(raw) {
 
 function parseReorderLevel(raw) {
   let value = text(raw).replace(/\s+/g, '');
-  if (value === '') return { value: 10 };
+  // None given: readRow uses Settings > System "Default Reorder Level"
+  if (value === '') return { value: null };
   if (/^[1-9]\d{0,2}(,\d{3})+$/.test(value)) value = value.replace(/,/g, '');
   if (!/^\d+$/.test(value)) return { error: 'must be a whole number' };
   const number = Number(value);
@@ -222,7 +224,7 @@ function localToday() {
  * { row, errors, warnings, product, stock } with stock null for a row
  * without a quantity.
  */
-export function readRow(raw, index, { today = localToday(), monthFirst = false } = {}) {
+export function readRow(raw, index, { today = localToday(), monthFirst = false, defaultReorderLevel = 10 } = {}) {
   const row = Number.isInteger(raw?.row) && raw.row > 1 ? raw.row : index + 2;
   const errors = [];
   const warnings = [];
@@ -254,7 +256,8 @@ export function readRow(raw, index, { today = localToday(), monthFirst = false }
 
   const reorder = parseReorderLevel(source.reorder_level);
   if (reorder.error) errors.push(`Reorder level ${reorder.error}`);
-  product.reorder_level = reorder.value ?? 10;
+  // Settings > System "Default Reorder Level" for a row without one
+  product.reorder_level = reorder.value ?? defaultReorderLevel;
 
   const prescription = parseYesNo(source.requires_prescription);
   if (prescription.error) errors.push(`Prescription only ${prescription.error}`);
@@ -328,7 +331,8 @@ function label(key) {
  */
 export async function planImport(db, rawRows, { organizationId, branchId, canCreateCategories, today, pcMonthFirst = false } = {}) {
   const monthFirst = looksMonthFirst(rawRows);
-  const rows = rawRows.map((raw, index) => readRow(raw, index, { today, monthFirst }));
+  const { defaultReorderLevel } = await stockSettings(db, organizationId);
+  const rows = rawRows.map((raw, index) => readRow(raw, index, { today, monthFirst, defaultReorderLevel }));
 
   const existingProducts = await db('products')
     .where('organization_id', organizationId)

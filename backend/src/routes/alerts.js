@@ -10,6 +10,7 @@ import { computeSessionCash } from '../services/cashSessions.js';
 import { STOCK_STATUS, STOCK_STATUS_LABELS, REORDER_STATUSES } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { productsToReorder, reorderQuantities } from '../services/stockLevels.js';
+import { stockSettings } from '../services/stockSettings.js';
 
 const router = express.Router();
 
@@ -17,6 +18,14 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 // ==================== EXPIRY ALERTS ====================
+// Bands: expired, critical (within 7 days), warning (8-30 days), upcoming (31
+// days to Settings > System "Expiring Soon (days)"; nothing when that is 30
+// or less, since the first two bands always show)
+
+async function upcomingHorizon(req) {
+  const { expiryAlertDays } = await stockSettings(db, req.organizationId);
+  return Math.max(expiryAlertDays, 30);
+}
 
 // GET /api/v1/alerts/expiry - Get expiring and expired items
 router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
@@ -69,18 +78,18 @@ router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.v
       query = query.where('i.expiry_date', '>=', eightDays.toISOString().split('T')[0])
         .where('i.expiry_date', '<=', thirtyDays.toISOString().split('T')[0]);
     } else if (range === 'upcoming') {
-      // 31-90 days
+      // 31 days to the Upcoming horizon
       const thirtyOneDays = new Date();
       thirtyOneDays.setDate(thirtyOneDays.getDate() + 31);
-      const ninetyDays = new Date();
-      ninetyDays.setDate(ninetyDays.getDate() + 90);
+      const horizon = new Date();
+      horizon.setDate(horizon.getDate() + (await upcomingHorizon(req)));
       query = query.where('i.expiry_date', '>=', thirtyOneDays.toISOString().split('T')[0])
-        .where('i.expiry_date', '<=', ninetyDays.toISOString().split('T')[0]);
+        .where('i.expiry_date', '<=', horizon.toISOString().split('T')[0]);
     } else if (range === 'all') {
-      // Show only items expiring within 90 days or already expired
-      const ninetyDays = new Date();
-      ninetyDays.setDate(ninetyDays.getDate() + 90);
-      query = query.where('i.expiry_date', '<=', ninetyDays.toISOString().split('T')[0]);
+      // Show only items expiring within the Upcoming horizon or already expired
+      const horizon = new Date();
+      horizon.setDate(horizon.getDate() + (await upcomingHorizon(req)));
+      query = query.where('i.expiry_date', '<=', horizon.toISOString().split('T')[0]);
     }
 
     const items = await query
@@ -187,12 +196,13 @@ router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inv
       .select(db.raw('SUM(i.quantity_in_stock * i.cost_price) as value'))
       .first();
 
-    // Upcoming: 31-90 days
-    const ninetyDays = new Date();
-    ninetyDays.setDate(ninetyDays.getDate() + 90);
+    // Upcoming: 31 days to the Upcoming horizon
+    const upcomingDays = await upcomingHorizon(req);
+    const horizon = new Date();
+    horizon.setDate(horizon.getDate() + upcomingDays);
     const upcoming = await baseQuery.clone()
       .where('i.expiry_date', '>', thirtyDays.toISOString().split('T')[0])
-      .where('i.expiry_date', '<=', ninetyDays.toISOString().split('T')[0])
+      .where('i.expiry_date', '<=', horizon.toISOString().split('T')[0])
       .count('* as count')
       .sum('i.quantity_in_stock as units')
       .select(db.raw('SUM(i.quantity_in_stock * i.cost_price) as value'))
@@ -227,7 +237,9 @@ router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inv
       upcoming: {
         count: parseInt(upcoming.count) || 0,
         units: parseFloat(upcoming.units) || 0,
-        value: money(valueOf(upcoming))
+        value: money(valueOf(upcoming)),
+        // Where the Upcoming band ends, in days from today
+        days: upcomingDays
       },
       total: {
         count: totalCount,

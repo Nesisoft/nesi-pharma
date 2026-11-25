@@ -16,16 +16,18 @@ import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, productLabel, findProductByBarcode } from '@/components/common/pickers';
 
-// "Expiring soon" on this page: batches with stock expiring within 90 days
-const EXPIRING_WITHIN_DAYS = 90;
-// The page's filter -> GET /inventory's status (low includes out of stock)
-const INVENTORY_FILTERS = {
-  all: {},
-  'low-stock': { status: 'low' },
-  expiring: { status: 'expiring', expiring_within_days: EXPIRING_WITHIN_DAYS },
-};
 import toast from 'react-hot-toast';
 import { formatCurrency } from '@/utils/money';
+import { useStockSettings } from '@/hooks/useStockSettings';
+
+// The page's filter -> GET /inventory's status (low includes out of stock).
+// "Expiring soon": batches with stock expiring within Settings > System
+// "Expiring Soon (days)", sent so the list and its count use the same days
+function inventoryFilter(filter, expiringWithinDays) {
+  if (filter === 'low-stock') return { status: 'low' };
+  if (filter === 'expiring') return { status: 'expiring', expiring_within_days: expiringWithinDays };
+  return {};
+}
 
 export const Inventory = () => {
   const { userId, branchId, organizationId, user, hasPermission } = useAuth();
@@ -34,10 +36,11 @@ export const Inventory = () => {
   const { hasFefoRecommendations } = useFeatures();
   const [showModal, setShowModal] = useState(false);
   const [filter, setFilter] = useState('all'); // all, low-stock, expiring
+  const { expiryAlertDays } = useStockSettings();
   // One page of the branch's stock batches from the server; the search
   // (product, generic name, barcode, batch) and the filters run there
   const inventoryList = useServerList('/inventory', {
-    params: INVENTORY_FILTERS[filter] || {},
+    params: inventoryFilter(filter, expiryAlertDays),
     enabled: Boolean(branchId && organizationId),
   });
   const { rows: filteredInventory, searchTerm, setSearchTerm } = inventoryList;
@@ -123,7 +126,8 @@ export const Inventory = () => {
         loadFEFORecommendations();
       }
     }
-  }, [branchId, organizationId, hasFefoRecommendations]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadCounts is redefined every render
+  }, [branchId, organizationId, hasFefoRecommendations, expiryAlertDays]);
 
   const loadFEFORecommendations = async () => {
     if (!branchId) return;
@@ -142,7 +146,7 @@ export const Inventory = () => {
     try {
       const [stock, expiring] = await Promise.all([
         api.get('/alerts/stock/summary'),
-        api.get('/inventory', { status: 'expiring', expiring_within_days: EXPIRING_WITHIN_DAYS, limit: 1 }),
+        api.get('/inventory', { ...inventoryFilter('expiring', expiryAlertDays), limit: 1 }),
       ]);
       setCounts({
         lowStock: Number(stock.data?.total?.count) || 0,
@@ -305,7 +309,7 @@ export const Inventory = () => {
       header: 'Expiry Date',
       render: (row) => {
         const daysLeft = getDaysUntilExpiry(row.expiry_date);
-        const isExpiringSoon = daysLeft <= 90 && daysLeft > 0;
+        const isExpiringSoon = daysLeft <= expiryAlertDays && daysLeft > 0;
         const isExpired = daysLeft <= 0;
 
         return (
@@ -371,7 +375,7 @@ export const Inventory = () => {
         <Alert
           type="info"
           title="Expiring Products"
-          message={`${expiringCount} items will expire in the next 90 days.`}
+          message={`${expiringCount} batch${expiringCount === 1 ? '' : 'es'} will expire in the next ${expiryAlertDays} days.`}
         />
       )}
 

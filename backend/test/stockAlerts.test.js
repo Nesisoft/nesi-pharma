@@ -202,10 +202,13 @@ describe('Low stock per product', () => {
     // Expired: D 50 + E 2 units at cost 5
     assert.equal(body.data.expiredUnits, 52);
     assert.equal(body.data.expiredCostValue, 260);
-    // Sellable units in active batches with stock, at cost 5
-    const sellable = 53 + 9 + 4 + 30 + 3 + 20 + 1 + 2 + 1 + 5 + 4;
+    // Sellable units in active batches with stock of active products, at cost 5
+    const sellable = 53 + 9 + 4 + 30 + 3 + 20 + 2 + 5 + 4;
     assert.equal(body.data.totalUnits, sellable);
     assert.equal(body.data.totalCostValue, sellable * 5);
+    // I (deactivated) and L (deleted product), 1 unit each, apart
+    assert.equal(body.data.inactiveUnits, 2);
+    assert.equal(body.data.inactiveCostValue, 10);
   });
 
   it('follows sales and deliveries', async () => {

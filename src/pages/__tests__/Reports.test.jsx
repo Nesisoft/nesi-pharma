@@ -313,6 +313,30 @@ describe('Reports page', () => {
     await waitFor(() => expect(reports.getDeadStockReport).toHaveBeenLastCalledWith('b1', 30));
   });
 
+  it('says what the stock value leaves out, and lets the server pick the expiring window', async () => {
+    auth.isAdmin = true;
+    reports.getInventoryValueReport.mockResolvedValue({
+      totalCostValue: 100,
+      totalRetailValue: 200,
+      potentialProfit: 100,
+      expiredCostValue: 8,
+      inactiveCostValue: 30,
+      inactiveRetailValue: 50,
+      inactiveUnits: 6,
+      categoryBreakdown: {},
+    });
+    renderReports();
+    fireEvent.click(await screen.findByText('Inventory Reports'));
+
+    expect(await screen.findByTestId('inactive-stock-value')).toHaveTextContent(
+      'Not counting stock of switched-off products (GHS 30.00 at cost)'
+    );
+    expect(screen.getByText('Not counting expired stock (GHS 8.00 at cost)')).toBeInTheDocument();
+    // Settings > System "Expiring Soon (days)": the server's default, 90 here
+    expect(reports.getExpiringProductsReport).toHaveBeenCalledWith('b1');
+    expect(screen.getByText('Batches expiring in the next 90 days')).toBeInTheDocument();
+  });
+
   describe('on a plan without the report features', () => {
     beforeEach(() => {
       clearPlanEntitlement();

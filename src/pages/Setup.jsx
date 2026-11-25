@@ -471,16 +471,21 @@ export const Setup = ({ onSetupComplete }) => {
 
       <div className="grid grid-cols-2 gap-4">
         <Input
-          label="Low Stock Threshold"
+          label="Default Reorder Level"
           type="number"
+          min="0"
           placeholder="10"
+          helperText="New products start with this reorder level"
           value={formData.settings.low_stock_threshold}
           onChange={(e) => updateFormData('settings', 'low_stock_threshold', e.target.value)}
         />
         <Input
-          label="Expiry Alert Days"
+          label="Expiring Soon (days)"
           type="number"
+          min="1"
+          max="365"
           placeholder="90"
+          helperText="Batches expiring within this many days show as expiring soon"
           value={formData.settings.expiry_alert_days}
           onChange={(e) => updateFormData('settings', 'expiry_alert_days', e.target.value)}
         />
@@ -557,8 +562,8 @@ export const Setup = ({ onSetupComplete }) => {
         <div className="text-sm text-slate-600 dark:text-slate-400 space-y-1">
           <p><strong>Currency:</strong> {formData.settings.currency}</p>
           <p><strong>Tax Rate:</strong> {formData.settings.tax_rate}%</p>
-          <p><strong>Low Stock Alert:</strong> {formData.settings.low_stock_threshold} units</p>
-          <p><strong>Expiry Alert:</strong> {formData.settings.expiry_alert_days} days</p>
+          <p><strong>Default Reorder Level:</strong> {formData.settings.low_stock_threshold} units</p>
+          <p><strong>Expiring Soon:</strong> within {formData.settings.expiry_alert_days} days</p>
         </div>
       </div>
     </div>

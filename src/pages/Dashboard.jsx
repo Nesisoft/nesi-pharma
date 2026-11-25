@@ -259,7 +259,7 @@ export const Dashboard = () => {
           <Alert
             type="info"
             title="Expiring Products"
-            message={`${stats.expiringSoon} batches will expire in the next 90 days.`}
+            message={`${stats.expiringSoon} batch${stats.expiringSoon === 1 ? '' : 'es'} will expire in the next ${stats.expiringWithinDays ?? 90} days.`}
           />
         </div>
       )}
