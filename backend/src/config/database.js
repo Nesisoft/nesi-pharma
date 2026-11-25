@@ -109,6 +109,8 @@ export async function initializeDatabase() {
     }
     if (backups) {
       await backups.clearPreUpdateMarker();
+      // Data the desktop app restored while this backend couldn't start
+      await backups.noteStartupRestore();
       // For the backup when the app closes: after a restore cut off, back up
       if (!interruptedRestore) {
         await backups.recordStartupBaseline({ databaseModifiedMs });

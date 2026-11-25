@@ -109,4 +109,29 @@ describe('Safety copy before a database update', () => {
     assert.deepEqual(preUpdate.copy, { name: result.backup.name, path: result.backup.path });
     await initializeDatabase();
   });
+
+  it('says when the desktop app restored a backup because Adurofie could not start, naming the copy that undoes it', async () => {
+    const marker = path.join(dataDir, 'startup-restore.json');
+    const statusFile = path.join(dataDir, 'backup-status.json');
+    fs.writeFileSync(marker, JSON.stringify({
+      backup: 'adurofie-20261120-183000-auto-a1b2c3.db',
+      keptAs: 'adurofie-20261125-091507-pre-restore-a1b2c3.db',
+      at: '2026-11-25T09:15:07.000Z',
+    }));
+
+    await initializeDatabase();
+
+    assert.equal(fs.existsSync(marker), false);
+    const [notice] = JSON.parse(fs.readFileSync(statusFile, 'utf8')).notices;
+    assert.equal(notice.code, 'STARTUP_RESTORE');
+    assert.match(notice.message, /^Adurofie could not start, so the data was replaced with adurofie-20261120-183000-auto-a1b2c3\.db \(/);
+    assert.match(notice.message, /The data from before is kept as the safety copy adurofie-20261125-091507-pre-restore-a1b2c3\.db: restore it here to undo\.$/);
+
+    // Once only; and a damaged file is removed without a notice
+    const count = JSON.parse(fs.readFileSync(statusFile, 'utf8')).notices.length;
+    fs.writeFileSync(marker, '{ half a fi');
+    await initializeDatabase();
+    assert.equal(fs.existsSync(marker), false);
+    assert.equal(JSON.parse(fs.readFileSync(statusFile, 'utf8')).notices.length, count);
+  });
 });

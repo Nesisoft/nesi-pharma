@@ -445,6 +445,14 @@ changes to backups/restore (they rely on Windows file locking).
     next start, and data not backed up at closing is backed up by the first scheduled check.
     `npm run verify:package -- --source` runs the packaging check (backup, close backup,
     first-run restore) on the source tree.
+  - Restore when the app can't start (1.5.0, `electron/startupRestore.js`): the startup
+    error dialog has "Restore from a Backup..." (a file chooser in `backups/`, then a
+    confirmation). With the failed backend stopped, Electron moves pharmacy.db (with its
+    -journal/-wal/-shm files) to `safety-copies/` as an ordinary `pre-restore` safety copy
+    (Settings lists it, so the restore can be undone there), copies the backup in through
+    a temporary name, and writes `startup-restore.json`; `initializeDatabase()` turns that
+    into a backup notice (`noteStartupRestore`) at the next good start. Only an SQLite
+    header is checked first: a bad backup simply fails to start and the dialog comes back.
   - Tests needing a real file: `startTestServer({ dbFile, dataDir })` (the knex test profile
     uses `TEST_DB_PATH`); see `backend/test/backupFixtures.js`. `database.js` refuses to
     load under `node --test` unless NODE_ENV is "test", so import `test/harness.js` first.

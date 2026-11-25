@@ -22,11 +22,9 @@ Delete items as they ship; this file replaces the old planning docs.
 These produce wrong numbers or lost data today. Do them before new features.
 
 1. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,
-   safety copies before migrations and restores, and restore in Settings and in the
-   first-run wizard shipped (`backend/src/services/backups.js`). Still to do:
-   - "Restore from a backup" in Electron's startup error dialog, for a database that can't
-     open or comes from a newer version (today: copy a safety copy over pharmacy.db by
-     hand while the app is closed).
+   safety copies before migrations and restores, restore in Settings and in the
+   first-run wizard, and restore from the error when the app can't start (1.5.0)
+   shipped (`backend/src/services/backups.js`, `electron/startupRestore.js`). Still to do:
    - A backup after a quiet spell (no sale for a while), for PCs that are switched off
      without closing Adurofie: today the next start backs them up.
    - Encrypt backups: they hold password hashes and customer/prescription data.
