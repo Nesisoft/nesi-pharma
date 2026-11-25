@@ -4,7 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { toPesewas, formatPlain } from '../constants/money.js';
+import { toPesewas, formatPlain, parseMoney } from '../constants/money.js';
 import { toDb, toApi, rowToApi, rowsToApi, moneyToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import {
   CASH_MONEY,
@@ -402,6 +402,108 @@ router.post('/open', requirePermission('pos.access'), async (req, res, next) => 
   }
 });
 
+// Pay-ins and pay-outs (services/cashSessions.js counts them in the expected cash)
+const MOVEMENT_REASON_MAX = 200;
+const movementToApi = (row) => rowToApi(row, MONEY_COLUMNS.cash_movements);
+
+// GET /api/v1/cash-sessions/:id/movements - a till's pay-ins and pay-outs,
+// newest first (for whoever may see the till)
+router.get('/:id/movements', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
+  try {
+    const session = await findVisibleSession(req, req.params.id);
+    const rows = await db('cash_movements as m')
+      .leftJoin('users as u', 'm.user_id', 'u.id')
+      .where('m.cash_session_id', session.id)
+      .orderBy('m.created_at', 'desc')
+      .orderBy('m.id', 'desc')
+      .select('m.*', 'u.full_name as user_name');
+    res.json(successResponse(rows.map(movementToApi)));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/cash-sessions/:id/movements - record cash put into the drawer
+// (direction 'in') or taken out of it ('out') for another reason than a sale.
+// Body: { direction, amount (cedis, above 0), reason }. Needs
+// cash_sessions.pay_in_out, at the user's own open till, or another user's
+// with cash_sessions.close_others. A pay-out can't be more than the drawer
+// should hold. In the audit trail.
+router.post('/:id/movements', requirePermission('cash_sessions.pay_in_out'), async (req, res, next) => {
+  try {
+    const direction = req.body?.direction;
+    if (direction !== 'in' && direction !== 'out') {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Choose a pay-in or a pay-out'));
+    }
+    const { value: amount, error: amountError } = parseMoney(req.body?.amount, { allowZero: false, label: 'The amount' });
+    if (amountError) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', amountError));
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, MOVEMENT_REASON_MAX) : '';
+    if (!reason) {
+      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Say what the cash was for (for example: paid the delivery, change brought in)'));
+    }
+
+    const movement = await db.transaction(async (trx) => {
+      const session = await findOrganizationSession(trx, req, req.params.id);
+      if (!session) {
+        throw new ApiError(404, 'NOT_FOUND', 'Cash session not found');
+      }
+      const ownSession = session.user_id === req.user.id;
+      if (!ownSession && !hasPermission(req, 'cash_sessions.close_others')) {
+        throw new ApiError(403, 'FORBIDDEN', 'You can only record pay-ins and pay-outs at your own till');
+      }
+      if (session.status !== 'open') {
+        throw new ApiError(400, 'INVALID_STATUS', 'This cash session is closed');
+      }
+      if (direction === 'out') {
+        const cash = await computeSessionCash(trx, session);
+        if (amount > cash.expectedBalance) {
+          throw new ApiError(
+            400,
+            'NOT_ENOUGH_CASH',
+            `The drawer should hold only ${formatPlain(Math.max(0, cash.expectedBalance))}, so the pay-out can't be more than that.`
+          );
+        }
+      }
+
+      const row = {
+        id: generateId(),
+        organization_id: req.organizationId,
+        branch_id: session.branch_id,
+        cash_session_id: session.id,
+        user_id: req.user.id,
+        direction,
+        amount: toDb(amount),
+        reason,
+        created_at: now(),
+      };
+      await trx('cash_movements').insert(row);
+
+      const what = direction === 'in' ? 'Pay-in' : 'Pay-out';
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: session.branch_id,
+        entityType: 'cash_session',
+        entityId: session.id,
+        action: direction === 'in' ? 'pay_in' : 'pay_out',
+        description: `${what} of ${formatPlain(amount)} at till ${session.session_number}${ownSession ? '' : ` of ${session.user_name || 'another user'}`}: ${reason}`,
+        // Audit entries keep cedis
+        newValues: { movement_id: row.id, direction, amount: toApi(amount), reason },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+
+      return { ...row, user_name: (await trx('users').where('id', req.user.id).first('full_name'))?.full_name || null };
+    });
+
+    res.status(201).json(successResponse(movementToApi(movement)));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
 // POST /api/v1/cash-sessions/:id/close - Close a cash session
 // Users close their own session; closing someone else's (a till left open)
 // needs cash_sessions.close_others. The expected cash is worked out with the
@@ -445,6 +547,8 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
           variance: toDb(variance),
           cash_sales: toDb(cash.cashSales),
           cash_refunds: toDb(cash.cashRefunds),
+          pay_ins: toDb(cash.payIns),
+          pay_outs: toDb(cash.payOuts),
           transaction_count: cash.transactionCount,
           refund_count: cash.refundCount,
           status: 'closed',
@@ -478,6 +582,8 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
           variance: toApi(variance),
           cash_sales: toApi(cash.cashSales),
           cash_refunds: toApi(cash.cashRefunds),
+          pay_ins: toApi(cash.payIns),
+          pay_outs: toApi(cash.payOuts),
           transaction_count: cash.transactionCount,
           refund_count: cash.refundCount,
           status: 'closed',

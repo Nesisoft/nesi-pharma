@@ -85,6 +85,34 @@ export const getSessionExpected = async (sessionId) => {
 	}
 };
 
+/**
+ * A till's pay-ins and pay-outs, newest first: [{ id, direction: 'in' | 'out',
+ * amount, reason, user_name, created_at }]
+ */
+export const getSessionMovements = async (sessionId) => {
+	try {
+		const response = await api.get(`/cash-sessions/${sessionId}/movements`);
+		return response.data || [];
+	} catch (error) {
+		log.error("Error getting pay-ins and pay-outs:", error);
+		throw error;
+	}
+};
+
+/**
+ * Record cash put into the drawer (direction 'in') or taken out of it
+ * ('out') for another reason than a sale: { amount (cedis), reason }
+ */
+export const recordCashMovement = async (sessionId, { direction, amount, reason }) => {
+	try {
+		const response = await api.post(`/cash-sessions/${sessionId}/movements`, { direction, amount, reason });
+		return response.data;
+	} catch (error) {
+		log.error("Error recording a pay-in or pay-out:", error);
+		throw error;
+	}
+};
+
 const NO_REFUNDS = { count: 0, cashTotal: 0 };
 
 /**

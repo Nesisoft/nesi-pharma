@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, Button, Modal, Table, Badge, FeatureUpgradePage } from '@/components/common';
-import { DollarSign, Clock, CheckCircle, AlertTriangle, TrendingUp, TrendingDown, Play, Square, History, Wallet } from 'lucide-react';
+import { DollarSign, Clock, CheckCircle, AlertTriangle, TrendingUp, TrendingDown, Play, Square, History, Wallet, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
 import { FEATURES } from '@/config/features';
@@ -8,6 +8,8 @@ import {
   openCashSession,
   getCurrentSession,
   getSessionExpected,
+  getSessionMovements,
+  recordCashMovement,
   getSalesWithoutSession,
   closeCashSession,
   getSessionHistory,
@@ -64,10 +66,16 @@ export const CashReconciliation = () => {
   const canUseTill = hasPermission('pos.access');
   const canViewAll = hasPermission('cash_sessions.view_all');
   const canCloseOthers = hasPermission('cash_sessions.close_others');
+  // Pay-ins and pay-outs (owner's decision: admins and pharmacists by default)
+  const canPayInOut = hasPermission('cash_sessions.pay_in_out');
 
   const [currentSession, setCurrentSession] = useState(null);
   const [sessionLoadFailed, setSessionLoadFailed] = useState(false);
   const [cashFlowData, setCashFlowData] = useState(null);
+  // The open till's pay-ins and pay-outs, newest first
+  const [movements, setMovements] = useState([]);
+  // The pay-in / pay-out being recorded: { direction, amount, reason } or null
+  const [movementForm, setMovementForm] = useState(null);
   const [sessionHistory, setSessionHistory] = useState([]);
   const [openTills, setOpenTills] = useState([]);
   const [stats, setStats] = useState(null);
@@ -119,14 +127,19 @@ export const CashReconciliation = () => {
 
     // The expected cash comes from the server, worked out the way the close does it
     let figures = null;
+    let sessionMovements = [];
     if (session) {
-      try {
-        figures = await getSessionExpected(session.id);
-      } catch {
-        failed.push('the expected cash');
-      }
+      const [expectedResult, movementsResult] = await Promise.allSettled([
+        getSessionExpected(session.id),
+        getSessionMovements(session.id),
+      ]);
+      if (expectedResult.status === 'fulfilled') figures = expectedResult.value;
+      else failed.push('the expected cash');
+      if (movementsResult.status === 'fulfilled') sessionMovements = movementsResult.value;
+      else failed.push('the pay-ins and pay-outs');
     }
     setCashFlowData(figures);
+    setMovements(sessionMovements);
 
     if (failed.length > 0) {
       toast.error(`Could not load ${failed.join(', ')}. Try again in a moment.`);
@@ -139,6 +152,35 @@ export const CashReconciliation = () => {
       loadData();
     }
   }, [branchId, user?.id, loadData]);
+
+  const handleRecordMovement = async (e) => {
+    e.preventDefault();
+    if (!currentSession || !movementForm) return;
+    const amount = Number(movementForm.amount);
+    if (!(amount > 0)) {
+      toast.error('Enter an amount above 0');
+      return;
+    }
+    if (!movementForm.reason.trim()) {
+      toast.error('Say what the cash was for');
+      return;
+    }
+    setIsProcessing(true);
+    try {
+      await recordCashMovement(currentSession.id, {
+        direction: movementForm.direction,
+        amount: movementForm.amount,
+        reason: movementForm.reason,
+      });
+      toast.success(`${movementForm.direction === 'in' ? 'Pay-in' : 'Pay-out'} of ${formatCurrency(amount)} recorded`);
+      setMovementForm(null);
+      await loadData();
+    } catch (error) {
+      toast.error(error.message || 'Could not record it');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
 
   const handleOpenSession = async (e) => {
     e.preventDefault();
@@ -382,6 +424,18 @@ export const CashReconciliation = () => {
                   <span>Cash Refunds:</span>
                   <span className="font-medium">-{formatCurrency(closeFigures.cashRefunds)}</span>
                 </div>
+                {toAmount(closeFigures.payIns) > 0 && (
+                  <div className="flex justify-between text-green-600">
+                    <span>Pay-ins:</span>
+                    <span className="font-medium" data-testid="close-pay-ins">+{formatCurrency(closeFigures.payIns)}</span>
+                  </div>
+                )}
+                {toAmount(closeFigures.payOuts) > 0 && (
+                  <div className="flex justify-between text-red-600">
+                    <span>Pay-outs:</span>
+                    <span className="font-medium" data-testid="close-pay-outs">-{formatCurrency(closeFigures.payOuts)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between pt-3 border-t border-slate-200 dark:border-slate-700">
                   <span className="font-medium text-slate-900 dark:text-white">Expected Balance:</span>
                   <span className="font-bold text-lg" data-testid="close-expected">{formatCurrency(closeFigures.expectedBalance)}</span>
@@ -645,9 +699,21 @@ export const CashReconciliation = () => {
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Current Session</h2>
             {currentSession ? (
-              <Button variant="danger" icon={Square} onClick={() => startClosing(currentSession)}>
-                End Session
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                {canPayInOut && (
+                  <>
+                    <Button variant="secondary" icon={ArrowDownCircle} onClick={() => setMovementForm({ direction: 'in', amount: '', reason: '' })}>
+                      Pay In
+                    </Button>
+                    <Button variant="secondary" icon={ArrowUpCircle} onClick={() => setMovementForm({ direction: 'out', amount: '', reason: '' })}>
+                      Pay Out
+                    </Button>
+                  </>
+                )}
+                <Button variant="danger" icon={Square} onClick={() => startClosing(currentSession)}>
+                  End Session
+                </Button>
+              </div>
             ) : !sessionLoadFailed && (
               <Button variant="primary" icon={Play} onClick={() => setShowOpenModal(true)}>
                 Start Session
@@ -691,6 +757,18 @@ export const CashReconciliation = () => {
                       -{formatCurrency(cashFlowData?.cashRefunds)} ({cashFlowData?.refundCount ?? 0})
                     </p>
                   </div>
+                  <div>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">Pay-ins</p>
+                    <p className="font-medium text-green-600 dark:text-green-400" data-testid="current-pay-ins">
+                      +{formatCurrency(cashFlowData?.payIns)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">Pay-outs</p>
+                    <p className="font-medium text-red-600 dark:text-red-400" data-testid="current-pay-outs">
+                      -{formatCurrency(cashFlowData?.payOuts)}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="mt-4 pt-4 border-t border-green-200 dark:border-green-800">
@@ -701,10 +779,31 @@ export const CashReconciliation = () => {
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
-                    Counts the cash part of every sale and refund at this till since it opened, including those by staff with no session of their own.
+                    Counts the cash part of every sale and refund at this till since it opened, including those by staff with no session of their own, and its pay-ins and pay-outs.
                   </p>
                 </div>
               </div>
+
+              {movements.length > 0 && (
+                <div data-testid="movements">
+                  <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Pay-ins and pay-outs</h3>
+                  <ul className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg">
+                    {movements.map((movement) => (
+                      <li key={movement.id} className="flex items-start justify-between gap-4 px-4 py-2 text-sm">
+                        <div>
+                          <p className="text-slate-900 dark:text-white">{movement.reason}</p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {formatDateTime(movement.created_at)}{movement.user_name ? ` · ${movement.user_name}` : ''}
+                          </p>
+                        </div>
+                        <span className={`font-medium whitespace-nowrap ${movement.direction === 'in' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+                          {movement.direction === 'in' ? '+' : '-'}{formatCurrency(movement.amount)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           ) : (
             <div className="text-center py-8">
@@ -748,6 +847,61 @@ export const CashReconciliation = () => {
           </div>
         )}
       </Card>
+
+      {/* Pay In / Pay Out Modal */}
+      <Modal
+        isOpen={Boolean(movementForm)}
+        onClose={() => setMovementForm(null)}
+        title={movementForm?.direction === 'in' ? 'Pay In' : 'Pay Out'}
+        size="sm"
+      >
+        {movementForm && (
+          <form onSubmit={handleRecordMovement} className="space-y-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {movementForm.direction === 'in'
+                ? 'Cash put into the drawer that is not from a sale, for example change brought from the bank.'
+                : 'Cash taken out of the drawer that is not a refund, for example paying a delivery or buying supplies.'}
+            </p>
+            <div>
+              <label htmlFor="movement-amount" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Amount <span className="text-red-500">*</span>
+              </label>
+              <input
+                id="movement-amount"
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={movementForm.amount}
+                onChange={(e) => setMovementForm({ ...movementForm, amount: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-slate-700 dark:text-white"
+                required
+                autoFocus
+              />
+            </div>
+            <div>
+              <label htmlFor="movement-reason" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                What was it for? <span className="text-red-500">*</span>
+              </label>
+              <input
+                id="movement-reason"
+                type="text"
+                maxLength={200}
+                value={movementForm.reason}
+                onChange={(e) => setMovementForm({ ...movementForm, reason: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-slate-700 dark:text-white"
+                required
+              />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">It counts in the cash this till should hold, and is recorded in the audit trail.</p>
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="ghost" onClick={() => setMovementForm(null)}>Cancel</Button>
+              <Button type="submit" variant="primary" disabled={isProcessing}>
+                {isProcessing ? 'Saving...' : movementForm.direction === 'in' ? 'Record Pay-in' : 'Record Pay-out'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* Open Session Modal */}
       <Modal

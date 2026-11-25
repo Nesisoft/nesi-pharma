@@ -40,6 +40,8 @@ vi.mock('@/services/cashReconciliation', () => ({
   openCashSession: vi.fn(),
   getCurrentSession: vi.fn(),
   getSessionExpected: vi.fn(),
+  getSessionMovements: vi.fn(),
+  recordCashMovement: vi.fn(),
   getSalesWithoutSession: vi.fn(),
   closeCashSession: vi.fn(),
   getSessionHistory: vi.fn(),
@@ -52,6 +54,8 @@ import toast from 'react-hot-toast';
 import {
   getCurrentSession,
   getSessionExpected,
+  getSessionMovements,
+  recordCashMovement,
   getSalesWithoutSession,
   closeCashSession,
   getSessionHistory,
@@ -129,6 +133,8 @@ describe('Cash Reconciliation page', () => {
   beforeEach(() => {
     getCurrentSession.mockResolvedValue(null);
     getSessionExpected.mockResolvedValue(figures());
+    getSessionMovements.mockResolvedValue([]);
+    recordCashMovement.mockResolvedValue({});
     getSalesWithoutSession.mockResolvedValue({ count: 0, cashTotal: 0, scope: 'own' });
     getReconciliationStats.mockResolvedValue({ ...STATS, scope: 'all' });
     closeCashSession.mockResolvedValue({ variance: -5 });
@@ -156,6 +162,69 @@ describe('Cash Reconciliation page', () => {
       expect(screen.getByText('Your Sessions This Month')).toBeInTheDocument();
       expect(screen.queryByText('Open Tills')).not.toBeInTheDocument();
       expect(getSessionHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows no Pay In or Pay Out without the permission', async () => {
+      await renderPage();
+      expect(await screen.findByText('Session Active')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Pay In' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Pay Out' })).not.toBeInTheDocument();
+    });
+
+    it('shows the till\'s pay-ins and pay-outs, with their reasons, and counts them at closing', async () => {
+      getSessionExpected.mockResolvedValue(figures({ payIns: 50, payOuts: 30.5, expectedBalance: 129.5 }));
+      getSessionMovements.mockResolvedValue([
+        { id: 'm2', direction: 'out', amount: 30.5, reason: 'Paid the delivery driver', user_name: 'Pharmacist', created_at: '2026-11-25T10:00:00Z' },
+        { id: 'm1', direction: 'in', amount: 50, reason: 'Change from the bank', user_name: 'Pharmacist', created_at: '2026-11-25T09:00:00Z' },
+      ]);
+      await renderPage();
+
+      expect(await screen.findByTestId('current-pay-ins')).toHaveTextContent('+GHS 50.00');
+      expect(screen.getByTestId('current-pay-outs')).toHaveTextContent('-GHS 30.50');
+      expect(screen.getByTestId('current-expected')).toHaveTextContent('GHS 129.50');
+      const list = screen.getByTestId('movements');
+      expect(within(list).getByText('Paid the delivery driver')).toBeInTheDocument();
+      expect(within(list).getByText('-GHS 30.50')).toBeInTheDocument();
+      expect(within(list).getByText('+GHS 50.00')).toBeInTheDocument();
+      expect(getSessionMovements).toHaveBeenCalledWith('0007');
+
+      fireEvent.click(screen.getByRole('button', { name: 'End Session' }));
+      expect(await screen.findByTestId('close-pay-ins')).toHaveTextContent('+GHS 50.00');
+      expect(screen.getByTestId('close-pay-outs')).toHaveTextContent('-GHS 30.50');
+      expect(screen.getByTestId('close-expected')).toHaveTextContent('GHS 129.50');
+    });
+
+    it('with the permission: records a pay-out with its amount and reason, then reloads', async () => {
+      signIn('cashier', ['pos.access', 'pos.process_sale', 'cash_sessions.pay_in_out']);
+      await renderPage();
+      await screen.findByText('Session Active');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Pay Out' }));
+      fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: '12.50' } });
+      fireEvent.change(screen.getByLabelText(/What was it for/), { target: { value: 'Bought printer paper' } });
+      const callsBefore = getSessionExpected.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: 'Record Pay-out' }));
+
+      await waitFor(() =>
+        expect(recordCashMovement).toHaveBeenCalledWith('0007', { direction: 'out', amount: '12.50', reason: 'Bought printer paper' })
+      );
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Pay-out of GHS 12.50 recorded'));
+      await waitFor(() => expect(getSessionExpected.mock.calls.length).toBeGreaterThan(callsBefore));
+    });
+
+    it('keeps the form open and says why when the server refuses the pay-out', async () => {
+      signIn('cashier', ['pos.access', 'cash_sessions.pay_in_out']);
+      recordCashMovement.mockRejectedValue(new Error('The drawer should hold only 110.00, so the pay-out can\'t be more than that.'));
+      await renderPage();
+      await screen.findByText('Session Active');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Pay Out' }));
+      fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: '500' } });
+      fireEvent.change(screen.getByLabelText(/What was it for/), { target: { value: 'Rent' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Record Pay-out' }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('should hold only 110.00')));
+      expect(screen.getByRole('button', { name: 'Record Pay-out' })).toBeInTheDocument();
     });
 
     it('still shows the session when the totals can\'t be loaded', async () => {

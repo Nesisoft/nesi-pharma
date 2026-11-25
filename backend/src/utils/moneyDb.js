@@ -115,7 +115,8 @@ export const MONEY_COLUMNS = Object.freeze({
   supplier_invoice_items: ['unit_cost', 'line_total'],
   supplier_accounts: ['total_invoiced', 'total_paid', 'balance_due'],
   supplier_payments: ['amount'],
-  cash_sessions: ['opening_balance', 'closing_balance', 'expected_balance', 'variance', 'cash_sales', 'cash_refunds'],
+  cash_sessions: ['opening_balance', 'closing_balance', 'expected_balance', 'variance', 'cash_sales', 'cash_refunds', 'pay_ins', 'pay_outs'],
+  cash_movements: ['amount'],
   held_carts: ['subtotal'],
 });
 

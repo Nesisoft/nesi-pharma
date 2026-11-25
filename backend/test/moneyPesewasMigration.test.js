@@ -10,7 +10,7 @@ import path from 'path';
 import crypto from 'crypto';
 import knex from 'knex';
 import { makeTempDir, removeDir, buildPharmacyDatabase, migrationsFrom, queryFile, editFile, MIGRATIONS_DIR } from './backupFixtures.js';
-import { checkMoneyStorage } from '../src/utils/moneyDb.js';
+import { checkMoneyStorage, MONEY_COLUMNS } from '../src/utils/moneyDb.js';
 
 const MIGRATION = '029_store_money_as_pesewas.js';
 const stamp = '2025-06-01T10:00:00.000Z';
@@ -115,6 +115,11 @@ describe('Migration 029: money as whole pesewas', () => {
 
   const one = (file, sql, ...params) => queryFile(file, sql, ...params)[0];
   const indexSql = (file) => queryFile(file, "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name");
+  // Indexes of the tables that existed before 029 (later migrations add tables of their own)
+  const indexSqlOf = (file, before) => {
+    const tables = new Set(queryFile(file, "SELECT DISTINCT tbl_name FROM sqlite_master WHERE type = 'index' AND name IN (" + before.map(() => '?').join(', ') + ')', ...before.map((index) => index.name)).map((row) => row.tbl_name));
+    return queryFile(file, "SELECT name, sql, tbl_name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name").filter((index) => tables.has(index.tbl_name)).map(({ name, sql }) => ({ name, sql }));
+  };
 
   it('converts every amount to exact whole pesewas, keeps NULLs and reads text amounts', async () => {
     const { file, ids } = await oldDatabase();
@@ -141,8 +146,9 @@ describe('Migration 029: money as whole pesewas', () => {
 
     // Every money value is a whole number now
     const tables = queryFile(file, "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'money_whole_pesewas_%_insert'");
-    assert.equal(tables.length, 17);
-    assert.deepEqual(indexSql(file), indexesBefore, 'indexes untouched');
+    // One per table with money (later migrations add tables: cash_movements in 034)
+    assert.equal(tables.length, Object.keys(MONEY_COLUMNS).length);
+    assert.deepEqual(indexSqlOf(file, indexesBefore), indexesBefore, 'indexes untouched');
     assert.equal(one(file, "SELECT value FROM database_info WHERE key = 'money_unit'").value, 'pesewas');
     assert.equal(queryFile(file, "SELECT key FROM database_info WHERE key LIKE 'money_029_%'").length, 0);
   });
