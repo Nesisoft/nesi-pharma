@@ -99,6 +99,7 @@ export async function startTestServer({
     settings: '../src/routes/settings.js',
     reports: '../src/routes/reports.js',
     alerts: '../src/routes/alerts.js',
+    notifications: '../src/routes/notifications.js',
     customers: '../src/routes/customers.js',
     suppliers: '../src/routes/suppliers.js',
     users: '../src/routes/users.js',
