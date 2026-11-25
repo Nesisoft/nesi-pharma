@@ -22,7 +22,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import db from '../config/database.js';
 import { entitlement } from '../services/entitlement.js';
-import { errorResponse } from '../utils/helpers.js';
+import { ApiError, errorResponse } from '../utils/helpers.js';
 
 const SNAPSHOT_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'constants', 'plansSnapshot.json');
 
@@ -54,6 +54,22 @@ export async function planIncludes(conn, organizationId, keys) {
   return keys.some((key) => features[key] === true);
 }
 
+function refusalMessage(feature) {
+  return `${featureName(feature)} isn't included in this pharmacy's plan. Settings > License shows the plans that include it.`;
+}
+
+/**
+ * Inside a route, for a feature that is part of a request rather than a
+ * whole route (a discount on a sale, a split payment, a barcode lookup):
+ * throws ApiError 403 FEATURE_NOT_IN_PLAN when the plan lacks it. Call it
+ * with db before any transaction (the pool has one connection).
+ */
+export async function assertPlanIncludes(conn, organizationId, feature) {
+  if (!(await planIncludes(conn, organizationId, [feature]))) {
+    throw new ApiError(403, 'FEATURE_NOT_IN_PLAN', refusalMessage(feature));
+  }
+}
+
 export function requireFeature(feature, { readAlso = [], readsOpen = false } = {}) {
   return async (req, res, next) => {
     try {
@@ -62,18 +78,11 @@ export function requireFeature(feature, { readAlso = [], readsOpen = false } = {
       if (await planIncludes(db, req.organizationId, reading ? [feature, ...readAlso] : [feature])) {
         return next();
       }
-      return res
-        .status(403)
-        .json(
-          errorResponse(
-            'FEATURE_NOT_IN_PLAN',
-            `${featureName(feature)} isn't included in this pharmacy's plan. Settings > License shows the plans that include it.`
-          )
-        );
+      return res.status(403).json(errorResponse('FEATURE_NOT_IN_PLAN', refusalMessage(feature)));
     } catch (error) {
       return next(error);
     }
   };
 }
 
-export default { requireFeature, planIncludes, featureName };
+export default { requireFeature, assertPlanIncludes, planIncludes, featureName };

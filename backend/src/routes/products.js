@@ -11,6 +11,7 @@ import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } 
 import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImport.js';
 import { assertWithinLimit } from '../services/planLimits.js';
 import { stockSettings } from '../services/stockSettings.js';
+import { assertPlanIncludes } from '../middleware/features.js';
 
 const router = express.Router();
 
@@ -29,7 +30,8 @@ const PRODUCT_SORTS = {
 // GET /api/v1/products - the organization's products, deleted ones never.
 // ?search= (name, generic name, brand, barcode), ?status=active|inactive|all
 // (default all; the older ?is_active=1|0 still works), ?category_id=,
-// ?barcode= (exact, also the product's extra barcodes), ?requires_prescription=1|0, ?sort=name|generic_name|
+// ?barcode= (exact, also the product's extra barcodes; needs the plan's
+// Barcode Scanning), ?requires_prescription=1|0, ?sort=name|generic_name|
 // created_at|updated_at.
 router.get('/', async (req, res, next) => {
   try {
@@ -43,6 +45,8 @@ router.get('/', async (req, res, next) => {
     if (categoryId) query.where('category_id', categoryId);
     const barcode = queryText(req.query.barcode);
     if (barcode) {
+      // The exact barcode lookup (a scan) needs the plan's Barcode Scanning
+      await assertPlanIncludes(db, req.organizationId, 'barcodeScanning');
       // The product's own barcode, or one of its extra barcodes (product_barcodes)
       query.where(function byBarcode() {
         this.where('barcode', barcode).orWhereIn('id', db('product_barcodes').select('product_id').where('barcode', barcode));

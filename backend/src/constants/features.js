@@ -22,6 +22,10 @@ export const FEATURE_MODULES = {
   AUDIT_LOG: 'auditLog',
   NOTIFICATIONS: 'notifications',
   CART_HOLDING: 'cartHolding',
+  // Discounts at the till (with the pos.apply_discount permission) and
+  // paying one sale with more than one method (1.5.0)
+  DISCOUNTS: 'discounts',
+  MULTI_PAYMENT: 'multiPayment',
   CASH_RECONCILIATION: 'cashReconciliation',
   EXPIRY_ALERTS: 'expiryAlerts',
   LOW_STOCK_ALERTS: 'lowStockAlerts',

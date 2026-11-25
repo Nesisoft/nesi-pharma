@@ -110,7 +110,16 @@ export async function entitlement(conn, organizationId, options = {}) {
 export async function effectiveFeatures(conn, organizationId, config) {
   if (!isObject(config)) return config ?? null;
   const { features: entitled } = await entitlement(conn, organizationId);
-  return clampToEntitlement(config, entitled);
+  // A feature newer than the saved config (added to the app later) follows
+  // the entitlement until the plan is next applied, as mergePlanFeatures
+  // would switch it on
+  const filled = { ...config };
+  if (isObject(entitled)) {
+    for (const key of APP_FEATURE_KEYS) {
+      if (!(key in filled)) filled[key] = entitled[key] === true;
+    }
+  }
+  return clampToEntitlement(filled, entitled);
 }
 
 /**

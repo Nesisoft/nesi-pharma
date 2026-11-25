@@ -277,6 +277,22 @@ describe('POS selling loop', () => {
     expect(createSale.mock.calls[0][0]).toMatchObject({ discountAmount: 0, totalAmount: 2 });
   });
 
+  it('offers no discount and no split payment on a plan without them', async () => {
+    featuresOff.add('discounts');
+    featuresOff.add('multiPayment');
+    await renderPOS();
+
+    await scan('60022');
+    openPayment('2');
+    expect(screen.queryByText('Cart Discount (Optional)')).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Split Payment (Multiple Methods)' })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Mobile Money' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Complete Sale'));
+
+    await waitFor(() => expect(createSale).toHaveBeenCalledTimes(1));
+    expect(createSale.mock.calls[0][0]).toMatchObject({ discountAmount: 0, totalAmount: 2 });
+  });
+
   it("shows the backend's reason when a sale is refused and reloads the products", async () => {
     const refusal = Object.assign(new Error('Amoxicillin batch AM1 expired on 2026-01-31 and cannot be sold'), {
       code: 'BATCH_EXPIRED',
