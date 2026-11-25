@@ -21,6 +21,8 @@ router.use(tenantIsolation);
 // GET /api/v1/alerts/expiry - Get expiring and expired items
 router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
+    // Cost and value at cost only for users who may see stock at cost (null otherwise)
+    const showCost = canSeeStockCost(req);
     const { range = 'all', include_zero_stock = 'false', search } = req.query;
     // The user's branch; another branch of the organization for admins only
     const scope = await reportScope(db, req, 'stock');
@@ -124,8 +126,8 @@ router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.v
         days_until_expiry: daysUntilExpiry,
         expiry_category,
         expiry_date_formatted: formatDate(item.expiry_date),
-        total_value: toApi(multiply(costPrice, parseFloat(item.quantity_in_stock || 0))),
-        cost_price: toApi(costPrice),
+        total_value: showCost ? toApi(multiply(costPrice, parseFloat(item.quantity_in_stock || 0))) : null,
+        cost_price: showCost ? toApi(costPrice) : null,
         selling_price: toApi(fromDbOr0(item.selling_price)),
         quantity_in_stock: parseFloat(item.quantity_in_stock || 0)
       };
@@ -140,6 +142,8 @@ router.get('/expiry', requirePermission('dashboard.view_analytics', 'inventory.v
 // GET /api/v1/alerts/expiry/summary - Get expiry summary stats
 router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inventory.view'), async (req, res, next) => {
   try {
+    // The value at risk is stock at cost: null for users who may not see it
+    const showCost = canSeeStockCost(req);
     // The user's branch; another branch of the organization for admins only
     const scope = await reportScope(db, req, 'stock');
     const today = new Date().toISOString().split('T')[0];
@@ -201,33 +205,34 @@ router.get('/expiry/summary', requirePermission('dashboard.view_analytics', 'inv
                        (parseFloat(warning.units) || 0) + (parseFloat(upcoming.units) || 0);
     // Stock at cost, in pesewas until the answer
     const valueOf = (row) => fromDbSum(row.value);
+    const money = (pesewas) => (showCost ? toApi(pesewas) : null);
     const totalValue = valueOf(expired) + valueOf(critical) + valueOf(warning) + valueOf(upcoming);
 
     const summary = {
       expired: {
         count: parseInt(expired.count) || 0,
         units: parseFloat(expired.units) || 0,
-        value: toApi(valueOf(expired))
+        value: money(valueOf(expired))
       },
       critical: {
         count: parseInt(critical.count) || 0,
         units: parseFloat(critical.units) || 0,
-        value: toApi(valueOf(critical))
+        value: money(valueOf(critical))
       },
       warning: {
         count: parseInt(warning.count) || 0,
         units: parseFloat(warning.units) || 0,
-        value: toApi(valueOf(warning))
+        value: money(valueOf(warning))
       },
       upcoming: {
         count: parseInt(upcoming.count) || 0,
         units: parseFloat(upcoming.units) || 0,
-        value: toApi(valueOf(upcoming))
+        value: money(valueOf(upcoming))
       },
       total: {
         count: totalCount,
         units: totalUnits,
-        value: toApi(totalValue)
+        value: money(totalValue)
       }
     };
 

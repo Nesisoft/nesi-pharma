@@ -88,9 +88,6 @@ supplier returns with credit notes, reorder-to-PO.
 
 ## 4. Roles and access (remaining)
 
-- Strip cost prices from inventory and POS payloads unless the user has
-  `inventory.view_cost_prices`; hide cost columns (reports already leave out cost and
-  profit without `reports.view_financial`).
 - Enforce `users.*` keys (with "only admins grant admin"), `prescriptions.dispense`
   (endpoint missing), refund/export buttons by permission (`pos.apply_discount` is
   enforced by `POST /sales`).
