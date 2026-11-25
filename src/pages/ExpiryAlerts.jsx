@@ -17,6 +17,10 @@ import { discountedPrice, formatCurrency } from '@/utils/money';
 
 export const ExpiryAlerts = () => {
   const { branchId, user, hasPermission } = useAuth();
+  // Stock at cost (the value at risk, cost prices): only with these permissions,
+  // as the backend sends it
+  const showCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
+  const atRisk = (value) => (showCost && typeof value === 'number' ? `${formatCurrency(value)} at risk` : null);
   const canEditPrices = hasPermission('inventory.edit_prices');
   const { isEnabled: expiryAlertsEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.EXPIRY_ALERTS);
 
@@ -230,13 +234,15 @@ export const ExpiryAlerts = () => {
         <span className="font-medium">{row.quantity_in_stock} units</span>
       ),
     },
-    {
-      header: 'Value at Risk',
-      accessor: 'total_value',
-      render: (row) => (
-        <span className="font-medium text-slate-900 dark:text-white">{formatCurrency(row.total_value)}</span>
-      ),
-    },
+    ...(showCost
+      ? [{
+        header: 'Value at Risk',
+        accessor: 'total_value',
+        render: (row) => (
+          <span className="font-medium text-slate-900 dark:text-white">{formatCurrency(row.total_value)}</span>
+        ),
+      }]
+      : []),
     {
       header: 'Status',
       accessor: 'expiry_category',
@@ -344,7 +350,7 @@ export const ExpiryAlerts = () => {
             <div>
               <div className="text-red-600 text-sm font-medium">Expired</div>
               <div className="text-2xl font-bold text-red-900">{summary?.expired?.count || 0}</div>
-              <div className="text-xs text-red-600">{formatCurrency(summary?.expired?.value)} at risk</div>
+              {atRisk(summary?.expired?.value) && <div className="text-xs text-red-600">{atRisk(summary?.expired?.value)}</div>}
             </div>
           </div>
         </Card>
@@ -357,7 +363,7 @@ export const ExpiryAlerts = () => {
             <div>
               <div className="text-orange-600 text-sm font-medium">Critical (7 days)</div>
               <div className="text-2xl font-bold text-orange-900">{summary?.critical?.count || 0}</div>
-              <div className="text-xs text-orange-600">{formatCurrency(summary?.critical?.value)} at risk</div>
+              {atRisk(summary?.critical?.value) && <div className="text-xs text-orange-600">{atRisk(summary?.critical?.value)}</div>}
             </div>
           </div>
         </Card>
@@ -370,7 +376,7 @@ export const ExpiryAlerts = () => {
             <div>
               <div className="text-yellow-600 text-sm font-medium">Warning (30 days)</div>
               <div className="text-2xl font-bold text-yellow-900">{summary?.warning?.count || 0}</div>
-              <div className="text-xs text-yellow-600">{formatCurrency(summary?.warning?.value)} at risk</div>
+              {atRisk(summary?.warning?.value) && <div className="text-xs text-yellow-600">{atRisk(summary?.warning?.value)}</div>}
             </div>
           </div>
         </Card>
@@ -383,14 +389,14 @@ export const ExpiryAlerts = () => {
             <div>
               <div className="text-slate-600 dark:text-slate-300 text-sm font-medium">Upcoming (90 days)</div>
               <div className="text-2xl font-bold text-slate-900 dark:text-white">{summary?.upcoming?.count || 0}</div>
-              <div className="text-xs text-slate-600 dark:text-slate-300">{formatCurrency(summary?.upcoming?.value)} at risk</div>
+              {atRisk(summary?.upcoming?.value) && <div className="text-xs text-slate-600 dark:text-slate-300">{atRisk(summary?.upcoming?.value)}</div>}
             </div>
           </div>
         </Card>
       </div>
 
       {/* Total Value at Risk Banner */}
-      {summary?.total?.value > 0 && (
+      {showCost && summary?.total?.value > 0 && (
         <Card className="mb-6 bg-gradient-to-r from-red-500 to-orange-500 text-white">
           <div className="flex items-center justify-between">
             <div>
@@ -446,8 +452,12 @@ export const ExpiryAlerts = () => {
               { key: 'expiry_date_formatted', header: 'Expiry Date' },
               { key: 'days_until_expiry', header: 'Days Until Expiry' },
               { key: 'quantity_in_stock', header: 'Stock' },
-              { key: 'cost_price', header: 'Cost Price', money: true },
-              { key: 'total_value', header: 'Total Value', money: true },
+              ...(showCost
+                ? [
+                  { key: 'cost_price', header: 'Cost Price', money: true },
+                  { key: 'total_value', header: 'Total Value', money: true },
+                ]
+                : []),
               { key: 'expiry_category', header: 'Status' },
             ]}
             filename="expiry-alerts"
@@ -507,9 +517,11 @@ export const ExpiryAlerts = () => {
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 Quantity: <span className="font-medium">{selectedItem.quantity_in_stock} units</span>
               </p>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                Value: <span className="font-medium">{formatCurrency(selectedItem.total_value)}</span>
-              </p>
+              {showCost && (
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Value: <span className="font-medium">{formatCurrency(selectedItem.total_value)}</span>
+                </p>
+              )}
             </div>
 
             <div className="flex justify-end gap-3 pt-4">
@@ -650,9 +662,11 @@ export const ExpiryAlerts = () => {
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 Quantity: <span className="font-medium">{selectedItem.quantity_in_stock} units</span>
               </p>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                Value: <span className="font-medium">{formatCurrency(selectedItem.total_value)}</span>
-              </p>
+              {showCost && (
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Value: <span className="font-medium">{formatCurrency(selectedItem.total_value)}</span>
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">

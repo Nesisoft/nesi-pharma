@@ -59,6 +59,16 @@ const router = express.Router();
 // A sale, its lines and its payments as the API sends them (cedis)
 const saleToApi = (sale) => rowToApi(sale, MONEY_COLUMNS.sales);
 const saleItemsToApi = (items) => rowsToApi(items, MONEY_COLUMNS.sale_items);
+// What each line cost the pharmacy, only for users who may see stock at cost
+// (inventory.view_cost_prices or reports.view_financial): a cashier opening
+// their own sale must not read the pharmacy's margins
+const linesForViewer = (req, items) => {
+	if (canSeeStockCost(req)) return items;
+	return items.map((item) => {
+		const { cost_price: _cost, ...line } = item;
+		return line;
+	});
+};
 const paymentsRowsToApi = (payments) => rowsToApi(payments, MONEY_COLUMNS.sale_payments);
 
 router.use(authenticate);
@@ -425,7 +435,7 @@ router.get("/:id/receipt", requirePermission(...SALE_READ_PERMISSIONS), async (r
 		// Get payments
 		const payments = await db("sale_payments").where("sale_id", sale.id);
 
-		res.json(successResponse({ ...saleToApi(sale), items: saleItemsToApi(items), payments: paymentsRowsToApi(payments) }));
+		res.json(successResponse({ ...saleToApi(sale), items: linesForViewer(req, saleItemsToApi(items)), payments: paymentsRowsToApi(payments) }));
 	} catch (error) {
 		next(error);
 	}
@@ -457,7 +467,7 @@ router.get("/:id", requirePermission(...SALE_READ_PERMISSIONS), async (req, res,
 		// Get payments
 		const payments = await db("sale_payments").where("sale_id", sale.id);
 
-		res.json(successResponse({ ...saleToApi(sale), items: saleItemsToApi(items), payments: paymentsRowsToApi(payments) }));
+		res.json(successResponse({ ...saleToApi(sale), items: linesForViewer(req, saleItemsToApi(items)), payments: paymentsRowsToApi(payments) }));
 	} catch (error) {
 		next(error);
 	}

@@ -362,8 +362,13 @@ changes to backups/restore (they rely on Windows file locking).
     `return_date`: migration 026 indexes exactly those pairs, and a report that reads every
     sale holds up the till (`backend/test/reportIndexes.test.js` checks the query plans).
   - Cost, profit and margin are left out server-side without `reports.view_financial`; stock
-    at cost needs it or `inventory.view_cost_prices`. `?branch_id=` is for admins of the same
-    organization only. Report pages load each section with `Promise.allSettled`.
+    at cost needs it or `inventory.view_cost_prices` (`canSeeStockCost(req)` in
+    `services/reportAccess.js`). The same rule leaves cost prices out of the stock lists, the
+    till's products, the stock and expiry alerts (null) and a sale's lines (`GET /sales/:id`,
+    `/receipt`); pages hide those columns with the same permissions. Purchasing (orders,
+    goods receipts, supplier invoices) shows costs to whoever may use it. `?branch_id=` is for
+    admins of the same organization only. Report pages load each section with
+    `Promise.allSettled`.
   - Low stock is per product on sellable stock (active, unexpired batches of active
     products that have had stock): out = 0, critical = at most 25% of the reorder level,
     low = at most the reorder level; a reorder level of 0 means "warn only when it runs out".
