@@ -8,6 +8,7 @@
 import { api } from "../api/client";
 import { createLogger } from "../utils/logger";
 import { clearRuntimeSettingsCache } from "./runtimeSettings";
+import { passwordProblem } from "../../backend/src/constants/passwordRules.js";
 
 const log = createLogger("auth");
 
@@ -139,9 +140,9 @@ export async function requiresPasswordChange(userId) {
  */
 export async function completePasswordReset(userId, newPassword) {
 	try {
-		if (newPassword.length < 6) {
-			throw new Error("Password must be at least 6 characters long");
-		}
+		// The server's password rule (it also checks the username)
+		const problem = passwordProblem(newPassword);
+		if (problem) throw new Error(problem);
 
 		await api.auth.changePassword(null, newPassword);
 		return { success: true, message: "Password changed successfully" };

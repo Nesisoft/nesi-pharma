@@ -7,6 +7,7 @@
 
 import { api } from "../api/client";
 import { createLogger } from "../utils/logger";
+import { passwordProblem } from "../../backend/src/constants/passwordRules.js";
 
 const log = createLogger("users");
 
@@ -198,9 +199,9 @@ export const updateUserPassword = async (
 			throw new Error("Current password and new password are required");
 		}
 
-		if (newPassword.length < 6) {
-			throw new Error("Password must be at least 6 characters");
-		}
+		// The server's password rule (it also checks the username)
+		const problem = passwordProblem(newPassword);
+		if (problem) throw new Error(problem);
 
 		await api.auth.changePassword(currentPassword, newPassword);
 		return true;

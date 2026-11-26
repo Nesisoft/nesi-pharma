@@ -46,7 +46,7 @@ router.get('/', async (req, res, next) => {
     const barcode = queryText(req.query.barcode);
     if (barcode) {
       // The exact barcode lookup (a scan) needs the plan's Barcode Scanning
-      await assertPlanIncludes(db, req.organizationId, 'barcodeScanning');
+      await assertPlanIncludes(db, req.organizationId, 'barcodeScanning', req);
       // The product's own barcode, or one of its extra barcodes (product_barcodes)
       query.where(function byBarcode() {
         this.where('barcode', barcode).orWhereIn('id', db('product_barcodes').select('product_id').where('barcode', barcode));

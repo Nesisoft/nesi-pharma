@@ -18,6 +18,7 @@ import {
   ArchiveRestore
 } from 'lucide-react';
 import { initializeSystem, validateSetupData } from '@/services/setup';
+import { passwordProblem } from '@/utils/validation';
 import RestoreBackupDialog from '@/components/backup/RestoreBackupDialog';
 import toast from 'react-hot-toast';
 
@@ -113,8 +114,10 @@ export const Setup = ({ onSetupComplete }) => {
 
         if (!formData.admin.password) {
           stepErrors.adminPassword = 'Password is required';
-        } else if (formData.admin.password.length < 8) {
-          stepErrors.adminPassword = 'Password must be at least 8 characters';
+        } else {
+          // The server's password rule (backend/src/constants/passwordRules.js)
+          const problem = passwordProblem(formData.admin.password, { username: formData.admin.username });
+          if (problem) stepErrors.adminPassword = problem;
         }
 
         if (formData.admin.password !== formData.admin.confirmPassword) {

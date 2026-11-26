@@ -16,6 +16,7 @@ import {
 import { clearPermissionCache, loadPermissions, hasPermission } from '../middleware/permissions.js';
 import { isOrganizationBranch } from '../services/branchWrites.js';
 import { temporaryPassword } from '../services/temporaryPassword.js';
+import { passwordProblem } from '../constants/passwordRules.js';
 import { CLEAR_LOCKOUT } from '../services/signInLockout.js';
 import { assertWithinLimit } from '../services/planLimits.js';
 import { COUNTED_SALE_STATUSES } from '../services/salesMetrics.js';
@@ -152,6 +153,10 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
 
     if (!username || !password) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Username and password are required'));
+    }
+    const weakPassword = passwordProblem(password, { username });
+    if (weakPassword) {
+      return res.status(400).json(errorResponse('WEAK_PASSWORD', weakPassword));
     }
 
     if (!VALID_ROLES.includes(role)) {
@@ -309,8 +314,9 @@ router.put('/:id', requireRole('admin'), async (req, res, next) => {
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
 
     if (password) {
-      if (typeof password !== 'string' || password.length < 6) {
-        return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Password must be at least 6 characters'));
+      const weakPassword = passwordProblem(password, { username: existing.username });
+      if (weakPassword) {
+        return res.status(400).json(errorResponse('WEAK_PASSWORD', weakPassword));
       }
       updates.password_hash = await bcrypt.hash(password, 10);
       updates.password_reset_required = true;

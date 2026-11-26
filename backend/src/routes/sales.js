@@ -252,7 +252,7 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 		const barcode = queryText(req.query.barcode);
 		// The exact barcode lookup (a scan) needs the plan's Barcode Scanning
 		if (barcode) {
-			await assertPlanIncludes(db, req.organizationId, "barcodeScanning");
+			await assertPlanIncludes(db, req.organizationId, "barcodeScanning", req);
 		}
 		const idsParam = queryText(req.query.ids);
 		const limit = Math.min(Math.max(parseInt(queryText(req.query.limit), 10) || 30, 1), POS_MAX_RESULTS);
@@ -622,11 +622,11 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 		}
 		// Plan features (middleware/features.js), checked before the transaction
 		if (hasDiscount) {
-			await assertPlanIncludes(db, req.organizationId, "discounts");
+			await assertPlanIncludes(db, req.organizationId, "discounts", req);
 		}
 		// More than one tender is a split payment
 		if (Array.isArray(payments) && payments.length > 1) {
-			await assertPlanIncludes(db, req.organizationId, "multiPayment");
+			await assertPlanIncludes(db, req.organizationId, "multiPayment", req);
 		}
 
 		const clientTotalCedis =

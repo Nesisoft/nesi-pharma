@@ -130,7 +130,7 @@ export function useElectron() {
     return { canceled: true };
   }, [api]);
 
-  // Open path in file explorer
+  // Open a folder in File Explorer (folders only: the main process refuses files)
   const openPath = useCallback(async (path) => {
     if (api) {
       return api.openPath(path);
@@ -224,14 +224,6 @@ export function useElectron() {
     }
   }, [api]);
 
-  // Write file directly to path (Electron only)
-  const writeFile = useCallback(async (options = {}) => {
-    if (api) {
-      return api.writeFile(options);
-    }
-    return { success: false, error: 'Not running in Electron' };
-  }, [api]);
-
   return {
     isElectron: !!api,
     platform: api?.platform || 'web',
@@ -249,7 +241,6 @@ export function useElectron() {
     getPrinters,
     printSilent,
     saveFile,
-    writeFile,
   };
 }
 

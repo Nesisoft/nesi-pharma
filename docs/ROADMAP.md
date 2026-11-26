@@ -55,8 +55,8 @@ These produce wrong numbers or lost data today. Do them before new features.
 ## 2. Counter (POS) UX
 
 Now: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
-Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone with
-allergy banner (allergies are currently discarded on save); prescription-only flag
+Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone (the
+payment dialog's customer picker shows allergies since 1.5.0); prescription-only flag
 enforced with pharmacist override; MoMo network + transaction ID and card approval code;
 safer refunds (default qty 0, confirm, permission); cart persisted across navigation and
 idle logout; dedicated 1024x768 / 1366x768 POS layout; accessible Dialog (Esc, focus
@@ -90,8 +90,6 @@ supplier returns with credit notes, reorder-to-PO.
 - Enforce `users.*` keys (with "only admins grant admin"), `prescriptions.dispense`
   (endpoint missing), refund/export buttons by permission (`pos.apply_discount` is
   enforced by `POST /sales`).
-- A per-install JWT secret instead of the default (low risk: a token is accepted only if
-  it is also in the `sessions` table, so the secret alone can't sign anyone in).
 - Make roles data-driven (roles + role_permissions tables) so owners can clone roles;
   add Branch Manager when multi-branch ships.
 
@@ -111,9 +109,9 @@ supplier returns with credit notes, reorder-to-PO.
 - electron-builder: its moderate alerts (minimatch, used while building) have no fix in 26.x;
   never take npm audit's suggested downgrade to 24.x (the NSIS installer crash, see
   CLAUDE.md). Update when a fixed 26.x or 27 is out.
-- Remove or restrict `file:write` and `shell:openPath` IPC, add a CSP, disable the reload
-  accelerators in production builds (DevTools are off since 1.3.0), tray icon actually
-  packaged, AppUserModelID.
+- Disable the reload accelerators in production builds (DevTools are off since 1.3.0;
+  `file:write` is gone, `shell:openPath` opens folders only and the built page has a CSP
+  since 1.5.0), tray icon actually packaged, AppUserModelID.
 - Clamp the window to the display work area (1366x768 laptops), F-key map in menus that
   respects role/licence gating.
 

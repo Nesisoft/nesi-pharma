@@ -23,6 +23,19 @@ function spentColumn(req) {
   return sales.as('spent');
 }
 
+// A customer's allergies or medical conditions (migration 037): free text,
+// at most this long; empty means none recorded
+const MAX_HEALTH_TEXT_LENGTH = 1000;
+function readHealthText(value, label) {
+  if (value === undefined || value === null) return { value: null };
+  if (typeof value !== 'string') return { error: `${label} must be text` };
+  const text = value.trim();
+  if (text.length > MAX_HEALTH_TEXT_LENGTH) return { error: `${label} can be at most ${MAX_HEALTH_TEXT_LENGTH} characters` };
+  return { value: text || null };
+}
+const readAllergies = (value) => readHealthText(value, 'Allergies');
+const readConditions = (value) => readHealthText(value, 'Medical conditions');
+
 // A customer row (with spentColumn and creditBalanceColumn) as the API
 // sends it (cedis): store_credit is their store credit balance
 function customerToApi({ spent, store_credit, ...row }) {
@@ -163,6 +176,10 @@ router.post('/', requirePermission('customers.create'), async (req, res, next) =
     if (!full_name) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Customer name is required'));
     }
+    const allergies = readAllergies(req.body.allergies);
+    if (allergies.error) return res.status(400).json(errorResponse('VALIDATION_ERROR', allergies.error));
+    const conditions = readConditions(req.body.medical_conditions);
+    if (conditions.error) return res.status(400).json(errorResponse('VALIDATION_ERROR', conditions.error));
 
     const customer = {
       id: generateId(),
@@ -174,6 +191,8 @@ router.post('/', requirePermission('customers.create'), async (req, res, next) =
       date_of_birth: date_of_birth || null,
       gender: gender || null,
       notes: notes || null,
+      allergies: allergies.value,
+      medical_conditions: conditions.value,
       loyalty_points: 0,
       total_purchases: toDb(0),
       is_active: 1,
@@ -228,8 +247,37 @@ router.put('/:id', requirePermission('customers.edit'), async (req, res, next) =
     if (gender !== undefined) updates.gender = gender;
     if (notes !== undefined) updates.notes = notes;
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
+    if (req.body.allergies !== undefined) {
+      const allergies = readAllergies(req.body.allergies);
+      if (allergies.error) return res.status(400).json(errorResponse('VALIDATION_ERROR', allergies.error));
+      updates.allergies = allergies.value;
+    }
+    if (req.body.medical_conditions !== undefined) {
+      const conditions = readConditions(req.body.medical_conditions);
+      if (conditions.error) return res.status(400).json(errorResponse('VALIDATION_ERROR', conditions.error));
+      updates.medical_conditions = conditions.value;
+    }
 
     await db('customers').where('id', id).update(updates);
+
+    // Who changed a customer's allergies or conditions, and when (not what:
+    // medical details stay out of the audit trail)
+    const changed = ['allergies', 'medical_conditions'].filter(
+      (column) => column in updates && (updates[column] || null) !== (existing[column] || null)
+    );
+    if (changed.length > 0) {
+      await createAuditLog(db, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: req.branchId,
+        entityType: 'customer',
+        entityId: id,
+        action: 'health_details_update',
+        description: `${changed.map((column) => (column === 'allergies' ? 'Allergies' : 'Medical conditions')).join(' and ')} changed for ${existing.full_name}`,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+    }
 
     const customer = await findCustomer(req, id);
 

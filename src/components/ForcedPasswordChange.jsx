@@ -3,10 +3,12 @@ import { Modal, Input, Button } from '@/components/common';
 import { Lock, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { completePasswordReset } from '@/services/auth';
 import { useAuth } from '@/hooks/useAuth';
+import { passwordProblem } from '@/utils/validation';
+import { MIN_PASSWORD_LENGTH } from '../../backend/src/constants/passwordRules.js';
 import toast from 'react-hot-toast';
 
 export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -15,23 +17,15 @@ export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
   const validatePassword = () => {
     setError('');
 
-    if (newPassword.length < 6) {
-      setError('Password must be at least 6 characters long');
+    // The server's password rule (backend/src/constants/passwordRules.js)
+    const problem = passwordProblem(newPassword, { username: user?.username });
+    if (problem) {
+      setError(problem);
       return false;
     }
 
     if (newPassword !== confirmPassword) {
       setError('Passwords do not match');
-      return false;
-    }
-
-    // Password strength validation
-    const hasUpperCase = /[A-Z]/.test(newPassword);
-    const hasLowerCase = /[a-z]/.test(newPassword);
-    const hasNumber = /[0-9]/.test(newPassword);
-
-    if (!hasUpperCase || !hasLowerCase || !hasNumber) {
-      setError('Password must contain uppercase, lowercase, and numbers');
       return false;
     }
 
@@ -63,8 +57,8 @@ export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
     if (!newPassword) return { strength: 0, label: '', color: '' };
 
     let strength = 0;
-    if (newPassword.length >= 6) strength++;
-    if (newPassword.length >= 8) strength++;
+    if (newPassword.length >= MIN_PASSWORD_LENGTH) strength++;
+    if (newPassword.length >= 12) strength++;
     if (/[A-Z]/.test(newPassword)) strength++;
     if (/[a-z]/.test(newPassword)) strength++;
     if (/[0-9]/.test(newPassword)) strength++;
@@ -152,20 +146,12 @@ export const ForcedPasswordChangeModal = ({ isOpen, userId, onComplete }) => {
           </p>
           <div className="space-y-1">
             <PasswordRequirement
-              met={newPassword.length >= 6}
-              text="At least 6 characters"
+              met={newPassword.length >= MIN_PASSWORD_LENGTH}
+              text={`At least ${MIN_PASSWORD_LENGTH} characters`}
             />
             <PasswordRequirement
-              met={/[A-Z]/.test(newPassword)}
-              text="Contains uppercase letter"
-            />
-            <PasswordRequirement
-              met={/[a-z]/.test(newPassword)}
-              text="Contains lowercase letter"
-            />
-            <PasswordRequirement
-              met={/[0-9]/.test(newPassword)}
-              text="Contains number"
+              met={newPassword.length >= MIN_PASSWORD_LENGTH && !passwordProblem(newPassword, { username: user?.username })}
+              text="Not a common password, and not your username"
             />
             <PasswordRequirement
               met={newPassword === confirmPassword && newPassword.length > 0}

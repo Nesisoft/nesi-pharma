@@ -198,10 +198,11 @@ describe('Auth Service', () => {
       expect(result.success).toBe(true);
     });
 
-    it('should reject passwords less than 6 characters', async () => {
-      await expect(completePasswordReset(1, '12345')).rejects.toThrow(
-        'Password must be at least 6 characters long'
+    it('should reject a password the server would refuse (fewer than 8 characters)', async () => {
+      await expect(completePasswordReset(1, 'Short-1')).rejects.toThrow(
+        'The password must be at least 8 characters'
       );
+      expect(api.auth.changePassword).not.toHaveBeenCalled();
     });
   });
 });

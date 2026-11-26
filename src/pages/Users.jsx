@@ -675,7 +675,7 @@ export const Users = () => {
               {...addUserValidation.getFieldProps('password')}
               required
               icon={Key}
-              helperText="Must contain uppercase, lowercase, and numbers"
+              helperText="At least 8 characters; not a common password or the username"
             />
             <Input
               label="Confirm Password"

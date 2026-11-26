@@ -1,6 +1,7 @@
 import db from '../config/database.js';
 import { getEffectivePermissions, ROLE_DEFAULT_PERMISSIONS } from '../constants/permissions.js';
 import { createLogger } from '../utils/logger.js';
+import { logRefusal } from '../utils/refusals.js';
 
 const log = createLogger('permissions');
 
@@ -90,13 +91,13 @@ export const requirePermission = (...requiredPermissions) => {
       const hasPermission = requiredPermissions.some(p => userPermissions.includes(p));
 
       if (!hasPermission) {
+        logRefusal(req, 'permission', { required: requiredPermissions });
         return res.status(403).json({
           success: false,
           error: {
             code: 'FORBIDDEN',
             message: `Insufficient permissions. Required: ${requiredPermissions.join(' or ')}`,
-            required: requiredPermissions,
-            userPermissions: userPermissions
+            required: requiredPermissions
           }
         });
       }
@@ -149,6 +150,7 @@ export const requireAllPermissions = (...requiredPermissions) => {
 
       if (!hasAllPermissions) {
         const missing = requiredPermissions.filter(p => !userPermissions.includes(p));
+        logRefusal(req, 'permission', { missing });
         return res.status(403).json({
           success: false,
           error: {

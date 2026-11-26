@@ -33,6 +33,7 @@ import { loadWindowState, trackWindowState } from './windowState.js';
 import { licenceServerUrl } from './licenceServer.js';
 import { relayLicenceRequest } from './licenceRelay.js';
 import { createCloseFlow, closingWindowText } from './closeFlow.js';
+import { openFolderOnly } from './openFolder.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1158,10 +1159,11 @@ function setupIpcHandlers() {
     };
   });
 
-  // Open folder in file explorer
-  ipcMain.handle('shell:openPath', async (event, filePath) => {
-    return shell.openPath(filePath);
-  });
+  // Open a folder in File Explorer: folders only (electron/openFolder.js),
+  // since opening a file would run its program
+  ipcMain.handle('shell:openPath', async (event, folderPath) =>
+    openFolderOnly(folderPath, { stat: (target) => fs.promises.stat(target), openPath: (target) => shell.openPath(target) })
+  );
 
   // Show save dialog
   ipcMain.handle('dialog:save', async (event, options) => {
@@ -1209,14 +1211,19 @@ function setupIpcHandlers() {
     try {
       const { printerName, html, pageSize } = options;
 
-      // Create a hidden window for printing
+      // Create a hidden window for printing: the receipt is plain HTML, so
+      // it runs no scripts and can't navigate or open windows
       const printWindow = new BrowserWindow({
         show: false,
         webPreferences: withDevTools({
           nodeIntegration: false,
           contextIsolation: true,
+          sandbox: true,
+          javascript: false,
         }, { isPackaged: app.isPackaged }),
       });
+      printWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      printWindow.webContents.on('will-navigate', (navigation) => navigation.preventDefault());
 
       // Load the HTML content
       await printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
@@ -1296,29 +1303,9 @@ function setupIpcHandlers() {
     }
   });
 
-  // Save file directly without dialog (for auto-save/temp files)
-  ipcMain.handle('file:write', async (event, options = {}) => {
-    try {
-      const { filePath, data } = options;
-
-      let fileData = data;
-      if (typeof data === 'string' && data.startsWith('data:')) {
-        const base64Data = data.split(',')[1];
-        fileData = Buffer.from(base64Data, 'base64');
-      } else if (typeof data === 'string') {
-        fileData = Buffer.from(data, 'utf-8');
-      } else if (Array.isArray(data)) {
-        fileData = Buffer.from(data);
-      }
-
-      fs.writeFileSync(filePath, fileData);
-
-      return { success: true, filePath };
-    } catch (error) {
-      console.error('File write failed:', error);
-      return { success: false, error: error.message };
-    }
-  });
+  // (No file:write: the page used to be able to write any file anywhere
+  // without a dialog, and nothing used it. Files are saved through file:save,
+  // where the user picks the place.)
 
   // Check for updates
   ipcMain.handle('updater:check', async () => {

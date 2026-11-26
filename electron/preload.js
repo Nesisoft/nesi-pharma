@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getVersion: () => ipcRenderer.invoke('app:version'),
   getPaths: () => ipcRenderer.invoke('app:paths'),
 
-  // Shell operations
+  // Open a folder in File Explorer (folders only: a file could be a program)
   openPath: (path) => ipcRenderer.invoke('shell:openPath', path),
 
   // File dialogs
@@ -42,9 +42,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPrinters: () => ipcRenderer.invoke('print:getPrinters'),
   printSilent: (options) => ipcRenderer.invoke('print:silent', options),
 
-  // File operations
+  // Save a file where the user chooses in the Save dialog (the page never
+  // picks the path itself)
   saveFile: (options) => ipcRenderer.invoke('file:save', options),
-  writeFile: (options) => ipcRenderer.invoke('file:write', options),
 
   // Auto-updater
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
