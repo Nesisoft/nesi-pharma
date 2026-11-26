@@ -16,6 +16,8 @@ import { holdCart, getHeldCartsCount, cleanupExpiredCarts } from '@/services/hel
 import { getCurrentSession } from '@/services/cashReconciliation';
 import { getRuntimeSettings, clearRuntimeSettingsCache } from '@/services/runtimeSettings';
 import { createSale, STORE_CREDIT } from '@/services/sales';
+import { SupervisorApproval } from '@/components/common/SupervisorApproval';
+import { needsApproval } from '@/services/approvals';
 import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals } from '@/utils/cart';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
@@ -64,6 +66,8 @@ export const POS = () => {
     const [isDownloading, setIsDownloading] = useState(false);
     // Complete Sale in flight: the ref blocks a second call before the re-render disables the button
     const [isSubmitting, setIsSubmitting] = useState(false);
+    // A supervisor's approval asked for (discount above Settings' limit)
+    const [approvalRequest, setApprovalRequest] = useState(null);
     const submittingRef = useRef(false);
     // One key per checkout, so retrying Complete Sale can't record the sale twice
     const checkoutKeyRef = useRef(null);
@@ -477,7 +481,10 @@ export const POS = () => {
             : 0;
     const creditShort = creditAsked > 0 && compareMoney(creditAsked, customerCredit) > 0;
 
-    const processPayment = async () => {
+    // approvalId: a supervisor's approval of the discount (SupervisorApproval),
+    // when the server asked for one
+    const processPayment = async (approvalId) => {
+        const approval = typeof approvalId === 'string' ? approvalId : null;
         // A second click (or Enter) while the sale is being saved must not create another sale
         if (submittingRef.current) return;
 
@@ -532,6 +539,7 @@ export const POS = () => {
                 items: cartItems,
                 paymentSplits: paymentSplits.map(s => ({ ...s, amount: roundMoney(s.amount) })),
                 idempotencyKey: checkoutKeyRef.current,
+                approvalId: approval,
             });
 
             // Generate receipt data
@@ -554,6 +562,11 @@ export const POS = () => {
             loadProducts();
         } catch (error) {
             console.error('Error processing payment:', error);
+            // A discount above Settings' limit: a supervisor approves it here
+            if (needsApproval(error)) {
+                setApprovalRequest({ action: 'discount', amount: discountAmount, message: error.message });
+                return;
+            }
             // The backend explains refusals in plain words (expired batch, not
             // enough stock, price changed, payments don't add up...)
             toast.error(
@@ -1244,6 +1257,15 @@ export const POS = () => {
             />
 
             {/* Cash Session Modal */}
+            <SupervisorApproval
+                request={approvalRequest}
+                onClose={() => setApprovalRequest(null)}
+                onApproved={(approval) => {
+                    setApprovalRequest(null);
+                    processPayment(approval.approval_id);
+                }}
+            />
+
             <OpenCashSessionModal
                 isOpen={showSessionModal}
                 onClose={handleSessionModalClose}

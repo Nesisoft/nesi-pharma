@@ -695,6 +695,7 @@ describe('Cash-up', () => {
         sessionsWithVariance: 2,
         averageVariance: 3.33,
         accuracyRate: 33.3,
+        pendingReviews: 0,
         scope: 'all',
       });
 

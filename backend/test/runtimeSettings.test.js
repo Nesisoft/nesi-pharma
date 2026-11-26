@@ -108,7 +108,9 @@ describe('GET /settings/runtime', () => {
       for (const role of ['cashier', 'admin']) {
         const data = await runtime(role);
         const text = JSON.stringify(data);
-        assert.deepEqual(Object.keys(data).sort(), ['receipt', 'requireCashSession', 'stock']);
+        assert.deepEqual(Object.keys(data).sort(), ['approvals', 'cashUp', 'receipt', 'requireCashSession', 'stock']);
+        assert.deepEqual(Object.keys(data.cashUp).sort(), ['blindCount', 'varianceTolerance']);
+        assert.deepEqual(Object.keys(data.approvals).sort(), ['discountPercent', 'refundAmount']);
         assert.deepEqual(Object.keys(data.stock).sort(), ['defaultReorderLevel', 'expiryAlertDays']);
         assert.ok(!text.includes('SECRET-LICENCE-KEY'), text);
         assert.ok(!/license|licence|feature_config|cashReconciliation|salesRefund/i.test(text), text);

@@ -21,9 +21,13 @@
  *   yet, so a receipt in another currency would disagree with every screen.
  * - stock: { defaultReorderLevel, expiryAlertDays } from Settings > System
  *   (services/stockSettings.js), for the Products form and the stock pages.
+ * - cashUp ({ blindCount, varianceTolerance }) and approvals ({ discountPercent,
+ *   refundAmount }) from Settings > System (services/controlSettings.js), so the
+ *   till asks for a supervisor before the server refuses.
  */
 import { FEATURE_MODULES } from '../constants/features.js';
 import { stockSettingsFrom } from './stockSettings.js';
+import { controlSettingsFrom, controlSettingsToApi, CONTROL_KEYS } from './controlSettings.js';
 
 export const DEFAULT_RECEIPT_FOOTER = 'Thank you for your patronage!';
 
@@ -35,6 +39,7 @@ const RUNTIME_KEYS = [
   'feature_config',
   'low_stock_threshold',
   'expiry_alert_days',
+  ...CONTROL_KEYS,
 ];
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -131,5 +136,6 @@ export async function readRuntimeSettings(knex, { organizationId, branchId }) {
     requireCashSession: cashSessionRule(settings),
     receipt: buildReceipt({ organization, branch, branchCount: Number(branchCount?.count) || 0, settings }),
     stock: stockSettingsFrom(settings),
+    ...controlSettingsToApi(controlSettingsFrom(settings)),
   };
 }

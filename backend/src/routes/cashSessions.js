@@ -5,8 +5,8 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { toPesewas, formatPlain, parseMoney } from '../constants/money.js';
-import { toDb, toApi, rowToApi, rowsToApi, moneyToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
+import { toPesewas, formatPlain, formatMoney, parseMoney } from '../constants/money.js';
+import { toDb, toApi, fromDb, rowToApi, moneyToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import {
   CASH_MONEY,
   SUMMARY_MONEY,
@@ -20,6 +20,8 @@ import {
 } from '../services/cashSessions.js';
 import { tillBranch, assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
 import { cashSessionRequired } from '../services/runtimeSettings.js';
+import { controlSettings, varianceNeedsReview } from '../services/controlSettings.js';
+import { readDenominations, denominationTotal } from '../constants/denominations.js';
 
 const router = express.Router();
 
@@ -31,8 +33,44 @@ router.use(tenantIsolation);
 
 const canViewAll = (req) => hasPermission(req, 'cash_sessions.view_all');
 
+// The notes and coins counted at closing (a JSON column), or null
+function parseDenominations(value) {
+  if (!value) return null;
+  try {
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 // A session row as the API sends it (cedis)
-const sessionToApi = (session) => rowToApi(session, MONEY_COLUMNS.cash_sessions);
+const sessionToApi = (session) => {
+  const row = rowToApi(session, MONEY_COLUMNS.cash_sessions);
+  if (Object.prototype.hasOwnProperty.call(row, 'closing_denominations')) {
+    row.closing_denominations = parseDenominations(row.closing_denominations);
+  }
+  if (Object.prototype.hasOwnProperty.call(row, 'blind_count')) row.blind_count = Number(row.blind_count) === 1;
+  return row;
+};
+
+// Blind cash count (Settings > System, services/controlSettings.js): the
+// expected cash of an open till is kept from users without view_all
+async function countsBlind(knex, req) {
+  return !canViewAll(req) && (await controlSettings(knex, req.organizationId)).blindCashCount;
+}
+
+// What an open till's expected cash looks like to a user counting blind:
+// only what they know already
+const blindCash = (session) => ({
+  sessionId: session.id,
+  sessionNumber: session.session_number,
+  status: session.status,
+  openedAt: session.opened_at,
+  closedAt: null,
+  blind: true,
+  openingBalance: toApi(fromDb(session.opening_balance)),
+});
 
 // Cash sessions of the user's organization, with the till user's name
 function organizationSessions(knex, req) {
@@ -101,7 +139,7 @@ async function requestedBranch(req) {
 router.get('/', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
     const { page, limit, offset } = parsePagination(req.query);
-    const { user_id, status } = req.query;
+    const { user_id, status, review } = req.query;
     const branchId = await requestedBranch(req);
 
     let query = organizationSessions(db, req);
@@ -114,6 +152,8 @@ router.get('/', requirePermission('cash_sessions.view_all', 'pos.access'), async
       query = query.where('cs.user_id', user_id);
     }
     if (status) query = query.where('cs.status', status);
+    // Tills closed further off than the tolerance, not looked into yet
+    if (review === 'pending') query = query.where('cs.review_status', 'pending');
 
     const total = await query.clone().count('* as count').first();
     const sessions = await query
@@ -122,7 +162,7 @@ router.get('/', requirePermission('cash_sessions.view_all', 'pos.access'), async
       .limit(limit)
       .offset(offset);
 
-    res.json(paginatedResponse(rowsToApi(sessions, MONEY_COLUMNS.cash_sessions), total.count, page, limit));
+    res.json(paginatedResponse(sessions.map(sessionToApi), total.count, page, limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -167,6 +207,9 @@ router.get('/calculate-expected', requirePermission('pos.access'), async (req, r
       return res.json(successResponse(null));
     }
 
+    if (await countsBlind(db, req)) {
+      return res.json(successResponse(blindCash(session)));
+    }
     const cash = await sessionCash(db, session);
     res.json(successResponse({
       ...cashToApi(cash),
@@ -215,7 +258,17 @@ router.get('/stats', requirePermission('cash_sessions.view_all', 'pos.access'), 
 
     const sessions = await query.select('cs.variance', 'cs.cash_sales');
 
-    res.json(successResponse({ ...moneyToApi(summarizeClosedSessions(sessions), SUMMARY_MONEY), scope: ownOnly ? 'own' : 'all' }));
+    // Waiting for review, whenever they were closed
+    let pending = organizationSessions(db, req).where('cs.review_status', 'pending');
+    if (branchId) pending = pending.where('cs.branch_id', branchId);
+    if (ownOnly) pending = pending.where('cs.user_id', req.user.id);
+    const { count: pendingReviews } = await pending.count('* as count').first();
+
+    res.json(successResponse({
+      ...moneyToApi(summarizeClosedSessions(sessions), SUMMARY_MONEY),
+      pendingReviews: Number(pendingReviews) || 0,
+      scope: ownOnly ? 'own' : 'all',
+    }));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -315,7 +368,10 @@ router.get('/till', requirePermission('pos.access', 'sales.process_refund'), asy
 router.get('/:id/expected', requirePermission('cash_sessions.view_all', 'pos.access'), async (req, res, next) => {
   try {
     const session = await findVisibleSession(req, req.params.id);
-    res.json(successResponse(cashToApi(await sessionCash(db, session))));
+    if (session.status === 'open' && (await countsBlind(db, req))) {
+      return res.json(successResponse(blindCash(session)));
+    }
+    res.json(successResponse({ ...cashToApi(await sessionCash(db, session)), blind: false }));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -515,12 +571,30 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
     const { id } = req.params;
     const { closing_notes } = req.body;
 
-    const counted = parseNumber(req.body.closing_balance);
-    if (counted === null || counted < 0) {
+    // The count: notes and coins (constants/denominations.js), or a total
+    let denominations = null;
+    let closingBalance = null;
+    if (req.body.denominations !== undefined && req.body.denominations !== null) {
+      const read = readDenominations(req.body.denominations);
+      if (read.error) return res.status(400).json(errorResponse('VALIDATION_ERROR', read.error));
+      denominations = read.counts;
+      closingBalance = denominationTotal(denominations);
+    }
+    if (req.body.closing_balance !== undefined && req.body.closing_balance !== null && req.body.closing_balance !== '') {
+      const counted = parseNumber(req.body.closing_balance);
+      if (counted === null || counted < 0) {
+        return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Enter the cash counted in the drawer as an amount of 0 or more'));
+      }
+      // In pesewas
+      if (closingBalance !== null && toPesewas(counted) !== closingBalance) {
+        return res.status(400).json(errorResponse('VALIDATION_ERROR', 'The total does not match the notes and coins counted'));
+      }
+      closingBalance = toPesewas(counted);
+    }
+    if (closingBalance === null) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Enter the cash counted in the drawer as an amount of 0 or more'));
     }
-    // In pesewas
-    const closingBalance = toPesewas(counted);
+    const reasonText = typeof req.body.variance_reason === 'string' ? req.body.variance_reason.trim().slice(0, 500) : '';
 
     const closed = await db.transaction(async (trx) => {
       const session = await findOrganizationSession(trx, req, id);
@@ -540,6 +614,15 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
       const variance = closingBalance - cash.expectedBalance;
       const closedAt = now();
 
+      // Off by more than the tolerance: a reason from whoever could see the
+      // expected cash, and a review (services/controlSettings.js)
+      const rules = await controlSettings(trx, req.organizationId);
+      const blind = rules.blindCashCount && !canViewAll(req);
+      const needsReview = varianceNeedsReview(rules, variance);
+      if (needsReview && !blind && !reasonText) {
+        throw new ApiError(400, 'VARIANCE_REASON_REQUIRED', `The count is ${variance < 0 ? 'short' : 'over'} by ${formatMoney(Math.abs(variance))}. Say why before closing, or count again.`);
+      }
+
       const updated = await trx('cash_sessions')
         .where({ id, status: 'open' })
         .update({
@@ -555,6 +638,10 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
           status: 'closed',
           closed_at: closedAt,
           closing_notes: closing_notes || null,
+          closing_denominations: denominations ? JSON.stringify(denominations) : null,
+          blind_count: blind ? 1 : 0,
+          variance_reason: reasonText || null,
+          review_status: needsReview ? 'pending' : null,
           updated_at: closedAt
         });
       if (updated === 0) {
@@ -588,7 +675,10 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
           transaction_count: cash.transactionCount,
           refund_count: cash.refundCount,
           status: 'closed',
-          closed_by: req.user.id
+          closed_by: req.user.id,
+          blind_count: blind,
+          variance_reason: reasonText || null,
+          review: needsReview ? 'pending' : null
         },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
@@ -598,6 +688,51 @@ router.post('/:id/close', requirePermission('pos.access', 'cash_sessions.close_o
     });
 
     res.json(successResponse(sessionToApi(closed)));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/cash-sessions/:id/review - look into a till closed further
+// off than the tolerance (cash_sessions.review_variances). Body: { notes }
+// (what was found or done). A user can't review their own till, except an admin.
+router.post('/:id/review', requirePermission('cash_sessions.review_variances'), async (req, res, next) => {
+  try {
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 1000) : '';
+    if (!notes) throw new ApiError(400, 'VALIDATION_ERROR', 'Write what was found or done about the difference');
+
+    const reviewed = await db.transaction(async (trx) => {
+      const session = await findOrganizationSession(trx, req, req.params.id);
+      if (!session || (session.user_id !== req.user.id && !canViewAll(req))) {
+        throw new ApiError(404, 'NOT_FOUND', 'Cash session not found');
+      }
+      if (session.review_status !== 'pending') {
+        throw new ApiError(409, 'NOTHING_TO_REVIEW', 'This till has no difference waiting for review');
+      }
+      if (session.user_id === req.user.id && req.user.role !== 'admin') {
+        throw new ApiError(403, 'OWN_TILL', 'Someone else has to review a difference at your own till');
+      }
+      const stamp = now();
+      const changed = await trx('cash_sessions')
+        .where({ id: session.id, review_status: 'pending' })
+        .update({ review_status: 'reviewed', reviewed_by: req.user.id, reviewed_at: stamp, review_notes: notes, updated_at: stamp });
+      if (changed === 0) throw new ApiError(409, 'NOTHING_TO_REVIEW', 'This till has no difference waiting for review');
+      const variance = fromDb(session.variance) || 0;
+      await createAuditLog(trx, {
+        organizationId: req.organizationId,
+        userId: req.user.id,
+        branchId: session.branch_id,
+        entityType: 'cash_session',
+        entityId: session.id,
+        action: 'variance_reviewed',
+        description: `Difference at till ${session.session_number} of ${session.user_name || 'a user'} reviewed (${variance < 0 ? 'short' : 'over'} by ${formatPlain(Math.abs(variance))})`,
+        newValues: { review_status: 'reviewed', review_notes: notes },
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent']
+      });
+      return findOrganizationSession(trx, req, session.id);
+    });
+    res.json(successResponse(sessionToApi(reviewed)));
   } catch (error) {
     handleRouteError(error, res, next);
   }

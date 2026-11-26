@@ -122,7 +122,7 @@ describe('Stock takes', () => {
     const counted = await count(take, line, { counted_quantity: 11 });
     assert.equal(counted.status, 200);
     assert.equal(counted.body.data.counted_quantity, 11);
-    assert.equal(JSON.stringify(counted.body).includes('12'), false);
+    assert.deepEqual(Object.keys(counted.body.data).sort(), ['counted_at', 'counted_quantity', 'id', 'reason'], 'no expected quantity in the answer');
 
     const submitted = await act(take, 'submit');
     assert.equal(submitted.body.data.expected_hidden, false);

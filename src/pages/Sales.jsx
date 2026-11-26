@@ -10,6 +10,8 @@ import { useFeatures } from '@/hooks/useFeatures';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
 import { getSaleForRefund, processRefund, previewRefund, refundCashPaidOut, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
+import { SupervisorApproval } from '@/components/common/SupervisorApproval';
+import { needsApproval } from '@/services/approvals';
 import { getRefundTill } from '@/services/cashReconciliation';
 import { isStoreCredit } from '@/services/sales';
 import { SearchSelect } from '@/components/common/SearchSelect';
@@ -158,7 +160,7 @@ export const Sales = () => {
             try {
                 const preview = await previewRefund({ saleId: refundSaleId, items });
                 if (refundPreviewRequest.current !== request) return;
-                setRefundPreview({ status: 'ready', total: preview.totalRefundAmount, lines: preview.lineAmounts, error: null });
+                setRefundPreview({ status: 'ready', total: preview.totalRefundAmount, lines: preview.lineAmounts, needsApproval: preview.needsApproval, error: null });
             } catch (error) {
                 if (refundPreviewRequest.current !== request) return;
                 console.error('Error working out the refund:', error);
@@ -389,8 +391,12 @@ export const Sales = () => {
         );
     };
 
-    // Process the refund
-    const handleProcessRefund = async () => {
+    // A supervisor's approval asked for (refund above Settings' limit)
+    const [approvalRequest, setApprovalRequest] = useState(null);
+
+    // Process the refund (approvalId: a supervisor's approval, when needed)
+    const handleProcessRefund = async (approvalId) => {
+        const approval = typeof approvalId === 'string' ? approvalId : null;
         if (!refundReason) {
             toast.error('Please select a refund reason');
             return;
@@ -405,6 +411,11 @@ export const Sales = () => {
         if (!refundReady) return;
         if (refundNeedsCustomer && !refundCustomer) {
             toast.error('Choose the customer who gets the store credit');
+            return;
+        }
+        // Above the limit: the supervisor approves it before it is sent
+        if (refundPreview.needsApproval && !approval) {
+            setApprovalRequest({ action: 'refund', amount: refundPreview.total });
             return;
         }
 
@@ -423,6 +434,7 @@ export const Sales = () => {
                 notes: refundNotes,
                 refundMethod,
                 customerId: refundNeedsCustomer ? refundCustomer?.id : null,
+                approvalId: approval,
             });
 
             setLastRefundAmount(result.totalRefundAmount);
@@ -459,6 +471,10 @@ export const Sales = () => {
             );
         } catch (error) {
             console.error('Error processing refund:', error);
+            if (needsApproval(error)) {
+                setApprovalRequest({ action: 'refund', amount: refundPreview.total, message: error.message });
+                return;
+            }
             toast.error(error.message || 'Failed to process refund');
             // Refused for want of a till: show whether one is open now
             if (error.code === 'CASH_SESSION_REQUIRED') {
@@ -1016,6 +1032,15 @@ export const Sales = () => {
                     </Button>
                 </div>
             </Modal>
+
+            <SupervisorApproval
+                request={approvalRequest}
+                onClose={() => setApprovalRequest(null)}
+                onApproved={(approval) => {
+                    setApprovalRequest(null);
+                    handleProcessRefund(approval.approval_id);
+                }}
+            />
         </div>
     );
 };

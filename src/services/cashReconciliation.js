@@ -161,15 +161,18 @@ export const getRefundTill = async (saleId) => {
  */
 export const closeCashSession = async (sessionId, closingData) => {
 	try {
-		const { closingBalance, notes } = closingData;
+		// denominations: { id: pieces } (backend/src/constants/denominations.js);
+		// varianceReason: why the count is off (1.5.0)
+		const { closingBalance, denominations, notes, varianceReason } = closingData;
 
-		if (closingBalance === undefined || closingBalance < 0) {
+		if (!denominations && (closingBalance === undefined || closingBalance < 0)) {
 			throw new Error("Valid closing balance is required");
 		}
 
 		const response = await api.post(`/cash-sessions/${sessionId}/close`, {
-			closing_balance: parseFloat(closingBalance),
+			...(denominations ? { denominations } : { closing_balance: parseFloat(closingBalance) }),
 			closing_notes: notes?.trim() || null,
+			variance_reason: varianceReason?.trim() || undefined,
 		});
 
 		const result = response.data;
@@ -183,6 +186,9 @@ export const closeCashSession = async (sessionId, closingData) => {
 			cashSales: result.cash_sales,
 			cashRefunds: result.cash_refunds,
 			varianceStatus: getVarianceStatus(Math.abs(result.variance || 0)),
+			// 'pending': off by more than Settings' tolerance, for review
+			reviewStatus: result.review_status ?? null,
+			blindCount: Boolean(result.blind_count),
 		};
 	} catch (error) {
 		log.error("Error closing cash session:", error);
@@ -224,12 +230,14 @@ export const getSessionHistory = async (branchId, options = {}) => {
 			return [];
 		}
 
-		const { userId, status, startDate, endDate, limit = 50 } = options;
+		// review: 'pending' for tills waiting for review
+		const { userId, status, review, startDate, endDate, limit = 50 } = options;
 
 		const response = await api.cashSessions.list({
 			branch_id: branchId,
 			user_id: userId,
 			status,
+			review,
 			start_date: startDate,
 			end_date: endDate,
 			limit,
@@ -254,6 +262,7 @@ export const EMPTY_STATS = Object.freeze({
 	sessionsWithVariance: 0,
 	averageVariance: 0,
 	accuracyRate: null,
+	pendingReviews: 0,
 });
 
 /**
@@ -278,6 +287,15 @@ export const getReconciliationStats = async (branchId, period = "month") => {
 		log.error("Error getting reconciliation stats:", error);
 		throw error;
 	}
+};
+
+/**
+ * Review a till closed further off than Settings' tolerance
+ * (cash_sessions.review_variances): what was found or done
+ */
+export const reviewCashSession = async (sessionId, notes) => {
+	const response = await api.post(`/cash-sessions/${sessionId}/review`, { notes: notes?.trim() || "" });
+	return response.data;
 };
 
 export default {

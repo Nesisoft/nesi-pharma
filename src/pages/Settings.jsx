@@ -46,6 +46,12 @@ const SYSTEM_TAB_DEFAULTS = {
   receipt_header: '',
   receipt_footer: '',
   require_cash_session: false,
+  // Cash-up and approvals (1.5.0, backend services/controlSettings.js). Blank
+  // approval limits: no approval needed
+  blind_cash_count: true,
+  cash_variance_tolerance: '5.00',
+  discount_approval_percent: '10',
+  refund_approval_amount: '100.00',
 };
 
 // The licence server's last answer about this PC's licence (licenceCheck.js)
@@ -283,6 +289,21 @@ export const Settings = () => {
     const expiringDays = String(systemSettings.expiry_alert_days ?? '').trim();
     if (!/^\d+$/.test(expiringDays) || Number(expiringDays) < 1 || Number(expiringDays) > 365) {
       toast.error('Expiring Soon must be a whole number of days from 1 to 365');
+      return;
+    }
+    const amountPattern = /^\d+(\.\d{1,2})?$/;
+    if (!amountPattern.test(String(systemSettings.cash_variance_tolerance ?? '').trim())) {
+      toast.error('The till difference allowed must be an amount, 0 or more');
+      return;
+    }
+    const discountLimit = String(systemSettings.discount_approval_percent ?? '').trim();
+    if (discountLimit !== '' && (!amountPattern.test(discountLimit) || Number(discountLimit) > 100)) {
+      toast.error('The discount needing approval must be a percentage from 0 to 100, or blank');
+      return;
+    }
+    const refundLimit = String(systemSettings.refund_approval_amount ?? '').trim();
+    if (refundLimit !== '' && !amountPattern.test(refundLimit)) {
+      toast.error('The refund needing approval must be an amount, or blank');
       return;
     }
     setLoading(true);
@@ -807,6 +828,48 @@ export const Settings = () => {
                     </div>
                   </div>
                 )}
+
+                {/* Cash-up and approvals (1.5.0) */}
+                <div className="border-t border-slate-200 dark:border-slate-700 pt-4 space-y-4" data-testid="cash-up-settings">
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      name="blind_cash_count"
+                      checked={systemSettings.blind_cash_count === true || systemSettings.blind_cash_count === 'true'}
+                      onChange={(e) => setSystemSettings({ ...systemSettings, blind_cash_count: e.target.checked })}
+                    />
+                    <span>
+                      <span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Blind cash count at closing</span>
+                      <span className="block text-sm text-slate-500 mt-1">
+                        Cashiers count their drawer without seeing what it should hold. Users who see every till still see it.
+                      </span>
+                    </span>
+                  </label>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <Input
+                      label="Till Difference Allowed (GHS)"
+                      name="cash_variance_tolerance"
+                      value={systemSettings.cash_variance_tolerance}
+                      onChange={handleSystemChange}
+                      helperText="A till closed further off than this needs a reason and goes for review."
+                    />
+                    <Input
+                      label="Discount Needing Approval (%)"
+                      name="discount_approval_percent"
+                      value={systemSettings.discount_approval_percent}
+                      onChange={handleSystemChange}
+                      helperText="A bigger discount needs a supervisor's password at the till. Blank: never."
+                    />
+                    <Input
+                      label="Refund Needing Approval (GHS)"
+                      name="refund_approval_amount"
+                      value={systemSettings.refund_approval_amount}
+                      onChange={handleSystemChange}
+                      helperText="A bigger refund needs a supervisor's password. Blank: never."
+                    />
+                  </div>
+                </div>
 
                 <Input
                   label="Receipt Header"
