@@ -97,6 +97,7 @@ export async function startTestServer({
     prescriptions: '../src/routes/prescriptions.js',
     'cash-sessions': '../src/routes/cashSessions.js',
     inventory: '../src/routes/inventory.js',
+    'stock-takes': '../src/routes/stockTakes.js',
     products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',

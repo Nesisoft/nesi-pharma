@@ -14,6 +14,8 @@ import { Suppliers } from './pages/Suppliers';
 import { Users } from './pages/Users';
 import { CashReconciliation } from './pages/CashReconciliation';
 import { ExpiryAlerts } from './pages/ExpiryAlerts';
+import { StockHistory } from './pages/StockHistory';
+import { StockTake } from './pages/StockTake';
 import { LowStockAlerts } from './pages/LowStockAlerts';
 import { AuditTrail } from './pages/AuditTrail';
 import { Settings } from './pages/Settings';
@@ -189,6 +191,22 @@ export const router = createHashRouter([
     element: (
       <ProtectedRoute>
         <CashReconciliation />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/stock-history',
+    element: (
+      <ProtectedRoute>
+        <StockHistory />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/stock-take',
+    element: (
+      <ProtectedRoute>
+        <StockTake />
       </ProtectedRoute>
     ),
   },
