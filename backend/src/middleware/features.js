@@ -23,6 +23,7 @@ import { fileURLToPath } from 'url';
 import db from '../config/database.js';
 import { entitlement } from '../services/entitlement.js';
 import { ApiError, errorResponse } from '../utils/helpers.js';
+import { logRefusal } from '../utils/refusals.js';
 
 const SNAPSHOT_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'constants', 'plansSnapshot.json');
 
@@ -62,10 +63,12 @@ function refusalMessage(feature) {
  * Inside a route, for a feature that is part of a request rather than a
  * whole route (a discount on a sale, a split payment, a barcode lookup):
  * throws ApiError 403 FEATURE_NOT_IN_PLAN when the plan lacks it. Call it
- * with db before any transaction (the pool has one connection).
+ * with db before any transaction (the pool has one connection); req is for
+ * the refusal's log line.
  */
-export async function assertPlanIncludes(conn, organizationId, feature) {
+export async function assertPlanIncludes(conn, organizationId, feature, req = null) {
   if (!(await planIncludes(conn, organizationId, [feature]))) {
+    logRefusal(req, 'plan', { feature });
     throw new ApiError(403, 'FEATURE_NOT_IN_PLAN', refusalMessage(feature));
   }
 }
@@ -78,6 +81,7 @@ export function requireFeature(feature, { readAlso = [], readsOpen = false } = {
       if (await planIncludes(db, req.organizationId, reading ? [feature, ...readAlso] : [feature])) {
         return next();
       }
+      logRefusal(req, 'plan', { feature });
       return res.status(403).json(errorResponse('FEATURE_NOT_IN_PLAN', refusalMessage(feature)));
     } catch (error) {
       return next(error);

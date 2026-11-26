@@ -183,24 +183,19 @@ describe('ValidationRules', () => {
     });
   });
 
+  // The server's rule (backend/src/constants/passwordRules.js)
   describe('passwordStrength', () => {
-    it('returns error for weak passwords', () => {
-      expect(ValidationRules.passwordStrength('abc')).toBe(
-        'Password must be at least 6 characters'
-      );
-      expect(ValidationRules.passwordStrength('abcdef')).toBe(
-        'Password must contain an uppercase letter'
-      );
-      expect(ValidationRules.passwordStrength('ABCDEF')).toBe(
-        'Password must contain a lowercase letter'
-      );
-      expect(ValidationRules.passwordStrength('Abcdef')).toBe(
-        'Password must contain a number'
+    it('returns the server\'s reason for a weak password', () => {
+      expect(ValidationRules.passwordStrength('Abc12')).toBe('The password must be at least 8 characters');
+      expect(ValidationRules.passwordStrength('password123')).toMatch(/first anyone would try/);
+      expect(ValidationRules.passwordStrength('kofi.asante7', { username: 'kofi.asante' })).toBe(
+        'The password cannot contain the username'
       );
     });
 
-    it('returns null for strong passwords', () => {
-      expect(ValidationRules.passwordStrength('Abcdef1')).toBeNull();
+    it('returns null for a good password', () => {
+      expect(ValidationRules.passwordStrength('long enough words')).toBeNull();
+      expect(ValidationRules.passwordStrength('Counter-Till-7', { username: 'yaw' })).toBeNull();
     });
   });
 

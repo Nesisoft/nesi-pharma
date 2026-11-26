@@ -2,6 +2,9 @@
  * Validation Utilities
  * Reusable validation functions for form inputs
  */
+import { passwordProblem } from '../../backend/src/constants/passwordRules.js';
+
+export { passwordProblem };
 
 /**
  * Validation Rules
@@ -87,14 +90,10 @@ export const ValidationRules = {
       : 'Username must be 3-20 characters (letters, numbers, _ or .)';
   },
 
-  // Password strength
-  passwordStrength: (value) => {
+  // The password rule, shared with the server (backend/src/constants/passwordRules.js)
+  passwordStrength: (value, formData) => {
     if (!value) return null;
-    if (value.length < 6) return 'Password must be at least 6 characters';
-    if (!/[A-Z]/.test(value)) return 'Password must contain an uppercase letter';
-    if (!/[a-z]/.test(value)) return 'Password must contain a lowercase letter';
-    if (!/[0-9]/.test(value)) return 'Password must contain a number';
-    return null;
+    return passwordProblem(value, { username: formData?.username });
   },
 
   // Match another field

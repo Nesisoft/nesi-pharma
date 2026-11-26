@@ -56,6 +56,10 @@ changes to backups/restore (they rely on Windows file locking).
   an installed app ignores `NODE_ENV` and `BACKEND_URL`. Never decide it by an environment
   variable.
 - `HOST=0.0.0.0` on the backend is the hook for a future LAN server mode.
+- Sign-in tokens are signed with this PC's own random secret (1.5.0,
+  `backend/src/services/sessionSecret.js`, `session-secret.json` in the data folder, outside
+  pharmacy.db) and must also match a `sessions` row. Never read the secret from an
+  environment variable or put it back in the code.
 
 ## Permissions (single source of truth)
 
@@ -84,6 +88,17 @@ changes to backups/restore (they rely on Windows file locking).
     (`services/signInLockout.js`, on the user row so a restart doesn't reset it); a good
     sign-in or a reset clears it.
   - Never write a password hash into an audit entry.
+  - The password rule (1.5.0) is ONE module shared with the app,
+    `backend/src/constants/passwordRules.js` (`passwordProblem`, no imports): at least 8
+    characters, not a common password, not one character repeated, not containing the
+    username. Every route that sets a password uses it (400 `WEAK_PASSWORD`); the app's
+    forms show the same messages. Existing passwords keep working until changed.
+  - Refused requests (a missing permission, role or plan feature) are logged with
+    `logRefusal` (`backend/src/utils/refusals.js`: user id, role, method and path, never the
+    query or body). A 403 never lists the user's permissions.
+  - Customers' allergies and medical conditions (migration 037) are free text; changing
+    them writes an audit entry that names who and when, never the details. The till's
+    payment dialog shows the chosen customer's allergies.
 
 ## Conventions
 
@@ -167,6 +182,14 @@ changes to backups/restore (they rely on Windows file locking).
   Installed apps have no developer tools: every window gets `withDevTools()` (`electron/devTools.js`,
   `devTools: false` when `app.isPackaged`) and the View menu has no Toggle Developer Tools item.
   Give a new BrowserWindow the same, and never decide it by an environment variable.
+  The page's bridge is kept narrow (1.5.0): `shell:openPath` opens existing folders only
+  (`electron/openFolder.js`: a file would run its program), there is no `file:write` (files
+  are saved through `file:save`, where the user picks the place in the Save dialog), and the
+  silent receipt-print window is sandboxed with JavaScript off. The built page has a Content
+  Security Policy (`src/config/contentSecurityPolicy.js`, added to dist/index.html by
+  vite.config.js, not in `npm run dev`): the app's own scripts only (never add inline
+  scripts or 'unsafe-eval'), connections to 127.0.0.1 (any port) and the licence server only;
+  a new outside host the page must call goes into `connect-src` there.
   Sandboxed preloads (all three: `preload.js`, `splashPreload.js`, `closingPreload.js`) may
   `require('electron')` only, and have no `Buffer` or `setImmediate` (Electron 45).
 - electron-builder never copies the top-level `node_modules` of an `extraResources`

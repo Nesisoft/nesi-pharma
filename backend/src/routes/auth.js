@@ -6,6 +6,7 @@ import { getUserPermissions } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, createAuditLog } from '../utils/helpers.js';
 import { organizationForViewer } from '../utils/licenceKey.js';
 import { minutesLocked, lockedMessage, recordFailedSignIn, CLEAR_LOCKOUT } from '../services/signInLockout.js';
+import { passwordProblem } from '../constants/passwordRules.js';
 
 const router = express.Router();
 
@@ -192,11 +193,13 @@ router.post('/change-password', authenticate, async (req, res, next) => {
   try {
     const { current_password, new_password } = req.body;
 
-    if (typeof new_password !== 'string' || new_password.length < 6) {
-      return res.status(400).json(errorResponse('VALIDATION_ERROR', 'New password must be at least 6 characters'));
-    }
-
     const user = await db('users').where('id', req.user.id).first();
+
+    // The password rule (constants/passwordRules.js)
+    const weakPassword = passwordProblem(new_password, { username: user?.username });
+    if (weakPassword) {
+      return res.status(400).json(errorResponse('WEAK_PASSWORD', weakPassword));
+    }
 
     // A user who must change the password the administrator gave them has
     // just signed in with it, so they aren't asked for it again. Anyone else

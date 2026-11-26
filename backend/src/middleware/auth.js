@@ -1,10 +1,13 @@
 import jwt from 'jsonwebtoken';
 import db from '../config/database.js';
 import { createLogger } from '../utils/logger.js';
+import { getSessionSecret } from '../services/sessionSecret.js';
+import { logRefusal } from '../utils/refusals.js';
 
 const log = createLogger('auth');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'adurofie-pms-secret-key-change-in-production';
+// Sign-in tokens are signed with this PC's own secret (services/sessionSecret.js)
+// and must also match a row of the sessions table
 
 /**
  * Middleware to verify JWT token and attach user to request
@@ -26,7 +29,7 @@ export const authenticate = async (req, res, next) => {
     const token = authHeader.split(' ')[1];
 
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, getSessionSecret());
 
       // Get user from database
       const user = await db('users')
@@ -109,6 +112,7 @@ export const requireRole = (...roles) => {
     }
 
     if (!roles.includes(req.user.role)) {
+      logRefusal(req, 'role', { required: roles });
       return res.status(403).json({
         success: false,
         error: {
@@ -128,7 +132,7 @@ export const requireRole = (...roles) => {
 export const generateToken = (userId) => {
   return jwt.sign(
     { userId },
-    JWT_SECRET,
+    getSessionSecret(),
     { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
   );
 };

@@ -429,6 +429,18 @@ describe('POS: the customer and store credit', () => {
     expect(createSale.mock.calls[0][0].customerId).toBeNull();
   });
 
+  it('shows the chosen customer\'s allergies before the sale is completed', async () => {
+    CUSTOMERS = [...CUSTOMERS, { id: 'c4', full_name: 'Esi Allergic', phone: '0551234567', store_credit: 0, allergies: 'Penicillin - rash' }];
+    await renderPOS();
+    await scan('60022');
+    openPayment('2');
+
+    await chooseCustomer('Kofi Boateng');
+    expect(screen.queryByTestId('customer-allergies')).not.toBeInTheDocument();
+    await chooseCustomer('Esi Allergic');
+    expect(screen.getByTestId('customer-allergies')).toHaveTextContent('Allergies: Penicillin - rash. Check the items before completing the sale.');
+  });
+
   it('offers Store Credit only for a customer who has some, and pays with it', async () => {
     await renderPOS();
     await scan('60022');

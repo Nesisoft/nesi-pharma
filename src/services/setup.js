@@ -7,6 +7,7 @@
 
 import { api } from '../api/client';
 import { createLogger } from '../utils/logger';
+import { passwordProblem } from '../../backend/src/constants/passwordRules.js';
 
 const log = createLogger('setup');
 
@@ -102,8 +103,10 @@ export const validateSetupData = (setupData) => {
 
   if (!setupData.admin?.password) {
     errors.adminPassword = 'Admin password is required';
-  } else if (setupData.admin.password.length < 8) {
-    errors.adminPassword = 'Password must be at least 8 characters';
+  } else {
+    // The server's password rule
+    const problem = passwordProblem(setupData.admin.password, { username: setupData.admin.username });
+    if (problem) errors.adminPassword = problem;
   }
 
   if (!setupData.admin?.full_name?.trim()) {

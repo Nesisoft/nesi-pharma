@@ -665,6 +665,24 @@ export const Customers = () => {
               <Badge variant="primary">{selectedCustomer.loyalty_points || 0} Points</Badge>
             </div>
 
+            {/* Health details: the till shows the allergies when this customer is chosen */}
+            {(selectedCustomer.allergies || selectedCustomer.medical_conditions) && (
+              <div className="space-y-2" data-testid="customer-health">
+                {selectedCustomer.allergies && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-800 dark:bg-red-900/20 dark:text-red-100">
+                    <span className="font-semibold">Allergies: </span>
+                    {selectedCustomer.allergies}
+                  </div>
+                )}
+                {selectedCustomer.medical_conditions && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100">
+                    <span className="font-semibold">Medical conditions: </span>
+                    {selectedCustomer.medical_conditions}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Stats */}
             {customerStats && (
               <div className="grid grid-cols-4 gap-4">

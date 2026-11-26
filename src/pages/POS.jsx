@@ -881,6 +881,12 @@ export const POS = () => {
                                 : 'No store credit'}
                         </p>
                     )}
+                    {saleCustomer?.allergies && (
+                        <div role="alert" data-testid="customer-allergies" className="mt-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-800 dark:bg-red-900/20 dark:text-red-100">
+                            <span className="font-semibold">Allergies: </span>
+                            {saleCustomer.allergies}. Check the items before completing the sale.
+                        </div>
+                    )}
                 </div>
                 )}
 

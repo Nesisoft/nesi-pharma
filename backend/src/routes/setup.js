@@ -12,6 +12,7 @@ import { generateId, now, successResponse, errorResponse, ApiError, handleRouteE
 import { isSystemInitialized, clearSetupCache } from '../middleware/setupGuard.js';
 import { inspectBackup, restoreBackup, withJobLock } from '../services/backups.js';
 import { createLogger } from '../utils/logger.js';
+import { passwordProblem } from '../constants/passwordRules.js';
 
 const log = createLogger('setup');
 
@@ -118,12 +119,10 @@ async function initializeSystem(req, res) {
       ));
     }
 
-    // Validate password strength
-    if (admin.password.length < 8) {
-      return res.status(400).json(errorResponse(
-        'VALIDATION_ERROR',
-        'Admin password must be at least 8 characters long'
-      ));
+    // The password rule (constants/passwordRules.js)
+    const weakPassword = passwordProblem(admin.password, { username: admin.username });
+    if (weakPassword) {
+      return res.status(400).json(errorResponse('WEAK_PASSWORD', weakPassword));
     }
 
     // Run setup in a transaction

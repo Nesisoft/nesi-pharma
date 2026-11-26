@@ -3,6 +3,7 @@ import { Modal, Button, Input } from './common';
 import { User, Mail, Phone, Lock } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { updateUser, updateUserPassword } from '@/services/users';
+import { passwordProblem } from '@/utils/validation';
 import toast from 'react-hot-toast';
 
 export const ProfileModal = ({ isOpen, onClose }) => {
@@ -72,8 +73,10 @@ export const ProfileModal = ({ isOpen, onClose }) => {
       return;
     }
 
-    if (passwordData.newPassword.length < 6) {
-      toast.error('Password must be at least 6 characters');
+    // The server's password rule (backend/src/constants/passwordRules.js)
+    const problem = passwordProblem(passwordData.newPassword, { username: user?.username });
+    if (problem) {
+      toast.error(problem);
       return;
     }
 
