@@ -71,6 +71,8 @@ describe('Plan features on the server', () => {
     }
     // The free plan has Stock Adjustments: the request gets past the plan check
     await allowed('POST', '/inventory/adjust', {});
+    // and so stock takes (the same feature)
+    assert.equal((await allowed('GET', '/stock-takes')).status, 200);
   });
 
   it('refuses discounts, split payments and barcode lookups the free plan does not include', async () => {

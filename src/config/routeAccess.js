@@ -13,6 +13,8 @@ export const ROUTE_PERMISSIONS = {
   '/sales': ['sales.view', 'sales.view_all'],
   '/products': ['products.view'],
   '/inventory': ['inventory.view'],
+  '/stock-history': ['inventory.view'],
+  '/stock-take': ['inventory.stock_take', 'inventory.approve_stock_take'],
   '/customers': ['customers.view'],
   '/prescriptions': ['prescriptions.view'],
   '/reports': ['reports.view_basic', 'reports.view_advanced', 'reports.view_financial'],

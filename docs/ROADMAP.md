@@ -81,7 +81,7 @@ into routed sub-pages with unsaved-changes guard; first-run wizard: "How will th
 used?" (standalone / connect to server / restore) + business identity (TIN, Pharmacy
 Council licence, GhanaPost GPS); audit-trail filters and export.
 
-Later: stock take with variance approval, inter-branch transfers, expenses and simple
+Later: inter-branch transfers, expenses and simple
 P&L, price history and margin guard, scheduled email/SMS/WhatsApp owner reports,
 supplier returns with credit notes, reorder-to-PO.
 

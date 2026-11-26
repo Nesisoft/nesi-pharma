@@ -5,7 +5,8 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { parseListQuery, applySort, parseStatusList, queryText, whereSearch } from '../utils/listQuery.js';
+import { parseListQuery, applySort, parseStatusList, queryText, whereSearch, parseDateWindow, whereInWindow } from '../utils/listQuery.js';
+import { MOVEMENT_KINDS, movementToApi, roundQuantity } from '../services/stockMovements.js';
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
@@ -228,6 +229,119 @@ router.get('/low-stock', requirePermission('inventory.view', 'reports.view_basic
       }));
 
     res.json(successResponse(items));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// GET /api/v1/inventory/movements - the stock history of the user's branch
+// (another branch of the organization for admins, ?branch_id=), newest first:
+// every sale, refund, delivery, adjustment, disposal, return to a supplier,
+// import and stock take (services/stockMovements.js). ?product_id=,
+// ?batch_number= (with product_id), ?kind= (MOVEMENT_KINDS), ?search=
+// (product, batch or document number), ?date_from= / ?date_to= or ?period=.
+router.get('/movements', requirePermission('inventory.view'), async (req, res, next) => {
+  try {
+    const list = parseListQuery(req.query);
+    const scope = await reportScope(db, req, 'stock');
+    const window = parseDateWindow(req.query);
+    const kinds = parseStatusList(req.query.kind, Object.keys(MOVEMENT_KINDS), 'kind');
+    const productId = queryText(req.query.product_id);
+    const batchNumber = queryText(req.query.batch_number);
+    if (batchNumber && !productId) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Choose the product of the batch (product_id)');
+    }
+
+    const filtered = () => {
+      const query = db('stock_movements as m')
+        .join('products as p', 'm.product_id', 'p.id')
+        .where('p.organization_id', scope.organizationId);
+      whereInScope(query, scope, 'm.branch_id');
+      if (productId) query.where('m.product_id', productId);
+      if (batchNumber) query.where('m.batch_number', batchNumber);
+      if (kinds) {
+        query.where((inner) => {
+          for (const kind of kinds) {
+            const { movementType, referenceType } = MOVEMENT_KINDS[kind];
+            inner.orWhere((pair) => pair.where('m.movement_type', movementType).where('m.reference_type', referenceType));
+          }
+        });
+      }
+      whereSearch(query, ['p.name', 'm.batch_number', 'm.reference_number'], list.search);
+      whereInWindow(query, 'm.created_at', window);
+      return query;
+    };
+
+    const { count } = await filtered().count('* as count').first();
+    const rows = await filtered()
+      .leftJoin('users as u', 'm.created_by', 'u.id')
+      .select('m.*', 'p.name as product_name', 'u.full_name as user_full_name', 'u.username as user_username')
+      .orderByRaw('m.created_at DESC, m.rowid DESC')
+      .limit(list.limit)
+      .offset(list.offset);
+
+    res.json(paginatedResponse(rows.map(movementToApi), Number(count) || 0, list.page, list.limit));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// GET /api/v1/inventory/reconciliation - does each batch's history add up?
+// Compares every active batch of the branch (?branch_id= for admins) with
+// the quantity its last stock movement left. Batches that differ, and
+// batches with stock but no history, are listed (at most 100 each, with the
+// counts of all).
+router.get('/reconciliation', requirePermission('inventory.adjust_stock', 'inventory.stock_take', 'inventory.approve_stock_take'), async (req, res, next) => {
+  try {
+    const scope = await reportScope(db, req, 'stock');
+    const query = db('inventory as i')
+      .join('products as p', 'i.product_id', 'p.id')
+      .where('p.organization_id', scope.organizationId)
+      .where('i.is_active', 1)
+      .select(
+        'i.id',
+        'i.product_id',
+        'i.batch_number',
+        'i.quantity_in_stock',
+        'p.name as product_name',
+        // The batch's last movement (index stock_movements_batch_history)
+        db.raw(`(SELECT m.new_quantity FROM stock_movements m
+          WHERE m.branch_id = i.branch_id AND m.product_id = i.product_id AND m.batch_number = i.batch_number
+          ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS history_quantity`)
+      )
+      .orderByRaw('p.name COLLATE NOCASE, i.batch_number, i.id');
+    whereInScope(query, scope, 'i.branch_id');
+    const rows = await query;
+
+    const differences = [];
+    const withoutHistory = [];
+    for (const row of rows) {
+      const stock = Number(row.quantity_in_stock) || 0;
+      const line = {
+        inventory_id: row.id,
+        product_id: row.product_id,
+        product_name: row.product_name,
+        batch_number: row.batch_number,
+        quantity_in_stock: stock,
+      };
+      if (row.history_quantity === null || row.history_quantity === undefined) {
+        if (stock !== 0) withoutHistory.push(line);
+        continue;
+      }
+      const history = Number(row.history_quantity) || 0;
+      const difference = roundQuantity(stock - history);
+      if (difference !== 0) differences.push({ ...line, history_quantity: history, difference });
+    }
+
+    res.json(successResponse({
+      checked_at: now(),
+      batches_checked: rows.length,
+      matching: rows.length - differences.length - withoutHistory.length,
+      differences_count: differences.length,
+      differences: differences.slice(0, 100),
+      without_history_count: withoutHistory.length,
+      without_history: withoutHistory.slice(0, 100),
+    }));
   } catch (error) {
     handleRouteError(error, res, next);
   }

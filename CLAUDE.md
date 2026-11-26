@@ -382,12 +382,12 @@ changes to backups/restore (they rely on Windows file locking).
   hangs the request. Throw `ApiError` to roll back and answer with an error (catch with
   `handleRouteError`). Change stock with guarded updates (`where quantity_in_stock >= n`)
   and statuses with conditional ones (`where status = 'draft'`), then check the row count.
-- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-YYYY-NNNN) come only from
+- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-, ST-YYYY-NNNN) come only from
   `nextDocumentNumber(trx, type, scopeId)` (`backend/src/utils/helpers.js`, types in
   `DOCUMENT_TYPES`), called inside the transaction that inserts the document. It bumps
   `document_counters` (migration 023: one row per type, branch or organization, and year),
-  skips numbers already used and throws outside a transaction. Sales, returns and cash
-  sessions are numbered per branch, the others per organization. Duplicates from before 023
+  skips numbers already used and throws outside a transaction. Sales, returns, cash
+  sessions and stock takes are numbered per branch, the others per organization. Duplicates from before 023
   were kept on purpose (printed receipts are never renumbered): the UNIQUE indexes on
   (scope, number) are partial (`WHERE created_at >= '<migration time>'`), so never add a
   plain UNIQUE on these columns and always set `created_at` with `now()`. A number taken
@@ -467,6 +467,26 @@ changes to backups/restore (they rely on Windows file locking).
   new one as a Windows notification (click opens its `link`) and in the bell. The levels
   (Settings > Notifications, `NotificationSettings`) are kept per PC in localStorage and
   sent with each check; the server clamps them.
+- Stock history and stock takes (1.5.0, migration 038):
+  - Every change to a batch's quantity writes one `stock_movements` row in the same
+    transaction (sales, customer refunds, goods receipts, Add Stock, adjustments, disposals,
+    returns to a supplier, the CSV import's opening stock, approved stock takes). A new way of
+    changing stock must write one too: the Stock History page (`GET /inventory/movements`,
+    kinds in `backend/src/services/stockMovements.js`, named by movement_type +
+    reference_type) and its check (`GET /inventory/reconciliation`: each active batch's
+    quantity against its last movement's `new_quantity`) rely on it. Inventory's History
+    button opens a batch's history.
+  - Stock takes (`backend/src/routes/stockTakes.js`, `/api/v1/stock-takes`, plan feature
+    stockAdjustments, numbered ST- per branch): starting one copies the branch's active
+    batches with stock (optionally one category or empty batches too) onto count lines with
+    the expected quantity; one open (counting or submitted) per branch. A blind stock take
+    hides the expected quantities and differences from everyone while counting. Counting and
+    submitting need `inventory.stock_take`; reviewing, reasons once submitted, approving,
+    sending back (reopen) and cancelling a submitted one need
+    `inventory.approve_stock_take` (self-approval is allowed: one-pharmacist pharmacies).
+    Approval needs a reason on every counted line that differs and changes each batch by
+    counted - expected (sales made while counting stay counted), never below 0
+    (`applied_quantity` keeps what changed), as `adjustment` / `stock_take` movements.
 - `POST /sales` prices lines from the selected batch (client prices are ignored), rejects
   expired batches, and checks the client's `total_amount` and `payments[]` (`method`,
   `amount`, `reference`; one `sale_payments` row each) against its own total. Discounts

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { FeatureLockedHint } from '@/components/common/FeatureLockedHint';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
-import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock } from 'lucide-react';
+import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock, History } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
@@ -37,6 +38,10 @@ export const Inventory = () => {
   // Adjusting stock needs the plan's Stock Adjustments (the server refuses it otherwise)
   const canAdjustStock = isFeatureEnabled('stockAdjustments');
   const canScanBarcodes = isFeatureEnabled('barcodeScanning');
+  const navigate = useNavigate();
+  // A batch's stock history (Stock History page, filtered to the batch)
+  const openHistory = (row) =>
+    navigate(`/stock-history?product_id=${encodeURIComponent(row.product_id)}&batch_number=${encodeURIComponent(row.batch_number)}&product=${encodeURIComponent(row.product_name || '')}`);
   const [showModal, setShowModal] = useState(false);
   const [filter, setFilter] = useState('all'); // all, low-stock, expiring
   const { expiryAlertDays } = useStockSettings();
@@ -340,24 +345,27 @@ export const Inventory = () => {
       header: 'Selling Price',
       render: (row) => formatCurrency(row.selling_price),
     },
-    ...(canAdjustStock
-      ? [
-          {
-            header: 'Actions',
-            render: (row) => (
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={Edit3}
-                onClick={() => openAdjustModal(row)}
-                title="Adjust Stock"
-              >
-                Adjust
-              </Button>
-            ),
-          },
-        ]
-      : []),
+    {
+      header: 'Actions',
+      render: (row) => (
+        <div className="flex gap-1">
+          <Button size="sm" variant="ghost" icon={History} onClick={() => openHistory(row)} title="Stock history of this batch">
+            History
+          </Button>
+          {canAdjustStock && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={Edit3}
+              onClick={() => openAdjustModal(row)}
+              title="Adjust Stock"
+            >
+              Adjust
+            </Button>
+          )}
+        </div>
+      ),
+    },
   ];
 
   // Products (not batches) at or below their reorder level, or out of stock

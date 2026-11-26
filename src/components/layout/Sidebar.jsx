@@ -20,6 +20,8 @@ import {
   ShoppingBag,
   PackageCheck,
   FileSpreadsheet,
+  History,
+  ClipboardCheck,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useFeature } from '@/hooks/useFeature';
@@ -44,6 +46,7 @@ export const Sidebar = ({ isOpen }) => {
   const { isEnabled: hasCashReconciliation, loading: cashFeatureLoading } = useFeature(FEATURES.MODULES.CASH_RECONCILIATION);
   const { isEnabled: hasExpiryAlerts } = useFeature(FEATURES.MODULES.EXPIRY_ALERTS);
   const { isEnabled: hasLowStockAlerts } = useFeature(FEATURES.MODULES.LOW_STOCK_ALERTS);
+  const { isEnabled: hasStockAdjustments } = useFeature(FEATURES.MODULES.STOCK_ADJUSTMENTS);
   const { isEnabled: hasPurchaseOrders } = useFeature(FEATURES.MODULES.PURCHASE_ORDERS);
   const { isEnabled: hasGoodsReceiving } = useFeature(FEATURES.MODULES.GOODS_RECEIVING);
   const { isEnabled: hasSupplierInvoicing } = useFeature(FEATURES.MODULES.SUPPLIER_INVOICING);
@@ -78,6 +81,8 @@ export const Sidebar = ({ isOpen }) => {
     { id: 'sales', label: 'Sales History', icon: Receipt, path: '/sales', alwaysShow: true },
     { id: 'products', label: 'Products', icon: Package, path: '/products', alwaysShow: true },
     { id: 'inventory', label: 'Inventory', icon: FileText, path: '/inventory', alwaysShow: true },
+    { id: 'stock-history', label: 'Stock History', icon: History, path: '/stock-history', alwaysShow: true },
+    { id: 'stock-take', label: 'Stock Take', icon: ClipboardCheck, path: '/stock-take', alwaysShow: false, feature: hasStockAdjustments },
     { id: 'customers', label: 'Customers', icon: Users, path: '/customers', alwaysShow: false, feature: hasCustomers },
     { id: 'prescriptions', label: 'Prescriptions', icon: Pill, path: '/prescriptions', alwaysShow: false, feature: hasPrescriptions },
     { id: 'reports', label: 'Reports', icon: BarChart3, path: '/reports', alwaysShow: true },
