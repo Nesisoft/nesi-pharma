@@ -212,7 +212,7 @@ describe('Returns Service', () => {
       const preview = await previewRefund({ saleId: 's1', items: [{ saleItemId: 'a', quantityToReturn: 2 }] });
 
       expect(api.returns.preview).toHaveBeenCalledWith({ sale_id: 's1', items: [{ sale_item_id: 'a', quantity_returned: 2 }] });
-      expect(preview).toEqual({ totalRefundAmount: 18.3, isFullRefund: false, lineAmounts: { a: 18.3 } });
+      expect(preview).toEqual({ totalRefundAmount: 18.3, isFullRefund: false, lineAmounts: { a: 18.3 }, needsApproval: false });
     });
 
     it('passes the server error on', async () => {

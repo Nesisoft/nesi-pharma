@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, Button, Modal, Table, Badge, FeatureUpgradePage } from '@/components/common';
-import { DollarSign, Clock, CheckCircle, AlertTriangle, TrendingUp, TrendingDown, Play, Square, History, Wallet, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
+import { DollarSign, Clock, CheckCircle, AlertTriangle, TrendingUp, TrendingDown, Play, Square, History, Wallet, ArrowDownCircle, ArrowUpCircle, ShieldCheck, EyeOff } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
 import { FEATURES } from '@/config/features';
@@ -15,9 +15,13 @@ import {
   getSessionHistory,
   getReconciliationStats,
   getVarianceStatus,
+  reviewCashSession,
 } from '@/services/cashReconciliation';
+import { getControlSettings, DEFAULT_CONTROL_SETTINGS } from '@/services/runtimeSettings';
+import { DenominationCount } from '@/components/features/DenominationCount';
+import { countToSend, countTotal, describeCount } from '@/utils/denominations';
 import toast from 'react-hot-toast';
-import { roundMoney, formatCurrency as formatMoneyAmount } from '@/utils/money';
+import { roundMoney, fromPesewas, formatCurrency as formatMoneyAmount } from '@/utils/money';
 
 const toAmount = (value) => {
   const number = Number(value);
@@ -95,6 +99,27 @@ export const CashReconciliation = () => {
   const [openingNotes, setOpeningNotes] = useState('');
   const [closingBalance, setClosingBalance] = useState('');
   const [closingNotes, setClosingNotes] = useState('');
+  // Count by notes and coins (1.5.0), or type the total
+  const [countByPieces, setCountByPieces] = useState(true);
+  const [pieceCounts, setPieceCounts] = useState({});
+  const [varianceReason, setVarianceReason] = useState('');
+  // Settings > System cash-up rules: { blindCount, varianceTolerance }
+  const [cashUpRules, setCashUpRules] = useState(DEFAULT_CONTROL_SETTINGS.cashUp);
+  // Tills closed further off than the tolerance, and the one being reviewed
+  const canReview = hasPermission('cash_sessions.review_variances');
+  const [showPendingOnly, setShowPendingOnly] = useState(false);
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [reviewNotes, setReviewNotes] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    getControlSettings().then((rules) => {
+      if (active) setCashUpRules(rules.cashUp);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -102,7 +127,7 @@ export const CashReconciliation = () => {
     // see) doesn't hide the others
     const [sessionResult, historyResult, statsResult, outsideResult, openTillsResult] = await Promise.allSettled([
       canUseTill ? getCurrentSession(branchId, user.id) : Promise.resolve(null),
-      getSessionHistory(branchId, { limit: 20 }),
+      getSessionHistory(branchId, showPendingOnly ? { review: 'pending', limit: 100 } : { limit: 20 }),
       getReconciliationStats(branchId, 'month'),
       getSalesWithoutSession(branchId),
       canViewAll ? getSessionHistory(branchId, { status: 'open', limit: 100 }) : Promise.resolve([]),
@@ -145,7 +170,7 @@ export const CashReconciliation = () => {
       toast.error(`Could not load ${failed.join(', ')}. Try again in a moment.`);
     }
     setLoading(false);
-  }, [branchId, user?.id, canUseTill, canViewAll]);
+  }, [branchId, user?.id, canUseTill, canViewAll, showPendingOnly]);
 
   useEffect(() => {
     if (branchId && user?.id) {
@@ -220,6 +245,9 @@ export const CashReconciliation = () => {
     setCloseTarget(session);
     setClosingBalance('');
     setClosingNotes('');
+    setPieceCounts({});
+    setVarianceReason('');
+    setCountByPieces(true);
     setCloseFigures(null);
     setCloseFiguresError(null);
     try {
@@ -249,16 +277,26 @@ export const CashReconciliation = () => {
   const handleCloseSession = async (e) => {
     e.preventDefault();
 
-    if (closingBalance === '' || !(parseFloat(closingBalance) >= 0)) {
+    if (countByPieces) {
+      if (Object.keys(countToSend(pieceCounts)).length === 0) {
+        toast.error('Count the notes and coins in the drawer (enter 0 if it is empty)');
+        return;
+      }
+    } else if (closingBalance === '' || !(parseFloat(closingBalance) >= 0)) {
       toast.error('Enter the cash counted in the drawer (0 or more)');
+      return;
+    }
+    if (needsReason && !varianceReason.trim()) {
+      toast.error('Say why the count is off, or count again');
       return;
     }
 
     setIsProcessing(true);
     try {
       const result = await closeCashSession(closeTarget.id, {
-        closingBalance: parseFloat(closingBalance),
+        ...(countByPieces ? { denominations: countToSend(pieceCounts) } : { closingBalance: parseFloat(closingBalance) }),
         notes: closingNotes,
+        varianceReason,
       });
 
       // The difference the server saved
@@ -266,8 +304,9 @@ export const CashReconciliation = () => {
       const outcome = variance === 0
         ? 'The drawer balanced'
         : `${variance > 0 ? 'Over' : 'Short'} by ${formatCurrency(variance)}`;
+      const review = result.reviewStatus === 'pending' ? ' It goes to a supervisor for review.' : '';
 
-      toast.success(`Session ${closeTarget.session_number} closed. ${outcome}`);
+      toast.success(`Session ${closeTarget.session_number} closed. ${outcome}.${review}`, { duration: review ? 10000 : 4000 });
       stopClosing();
       setClosingBalance('');
       setClosingNotes('');
@@ -281,6 +320,26 @@ export const CashReconciliation = () => {
         stopClosing();
         loadData();
       }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleReview = async (e) => {
+    e.preventDefault();
+    if (!reviewNotes.trim()) {
+      toast.error('Write what was found or done about the difference');
+      return;
+    }
+    setIsProcessing(true);
+    try {
+      await reviewCashSession(reviewTarget.id, reviewNotes);
+      toast.success(`Difference at ${reviewTarget.session_number} reviewed`);
+      setReviewTarget(null);
+      setReviewNotes('');
+      loadData();
+    } catch (error) {
+      toast.error(error.message || 'Could not save the review');
     } finally {
       setIsProcessing(false);
     }
@@ -339,6 +398,33 @@ export const CashReconciliation = () => {
         </Badge>
       ),
     },
+    {
+      header: 'Review',
+      accessor: 'review_status',
+      render: (row) => {
+        if (row.review_status === 'pending') {
+          const mayReview = canReview && (row.user_id !== user?.id || user?.role === 'admin');
+          return (
+            <div className="flex items-center gap-2">
+              <Badge variant="warning" size="sm">Waiting</Badge>
+              {mayReview && (
+                <Button size="sm" variant="ghost" icon={ShieldCheck} onClick={() => { setReviewTarget(row); setReviewNotes(''); }}>
+                  Review
+                </Button>
+              )}
+            </div>
+          );
+        }
+        if (row.review_status === 'reviewed') {
+          return (
+            <span title={row.review_notes || ''}>
+              <Badge variant="success" size="sm">Reviewed</Badge>
+            </span>
+          );
+        }
+        return '-';
+      },
+    },
   ];
 
   // Other users' tills that are still open (for users who see every till)
@@ -382,10 +468,16 @@ export const CashReconciliation = () => {
   }
 
   const closingOwnSession = closeTarget && closeTarget.user_id === user?.id;
-  const counted = closingBalance === '' ? null : parseFloat(closingBalance);
-  const difference = closeFigures && counted !== null && Number.isFinite(counted)
+  const blindClose = Boolean(closeFigures?.blind);
+  const piecesTyped = Object.keys(countToSend(pieceCounts)).length > 0;
+  const counted = countByPieces
+    ? (piecesTyped ? fromPesewas(countTotal(pieceCounts)) : null)
+    : (closingBalance === '' ? null : parseFloat(closingBalance));
+  const difference = closeFigures && !blindClose && counted !== null && Number.isFinite(counted)
     ? roundMoney(counted - toAmount(closeFigures.expectedBalance))
     : null;
+  // Off by more than Settings' tolerance where the expected cash is shown: a reason
+  const needsReason = difference !== null && Math.abs(difference) > toAmount(cashUpRules.varianceTolerance);
   const differenceView = difference === null ? null : describeDifference(difference);
 
   // Close Session Modal: the page's, and the close-only page's below
@@ -410,6 +502,14 @@ export const CashReconciliation = () => {
               </p>
             ) : !closeFigures ? (
               <p className="text-sm text-slate-500">Working out the expected cash...</p>
+            ) : blindClose ? (
+              <div className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200" data-testid="close-blind">
+                <EyeOff className="w-4 h-4 mt-0.5" />
+                <span>
+                  Blind count: count the drawer without the expected figure. You see the result once the session is closed.
+                  Opening balance {formatCurrency(closeFigures.openingBalance)}.
+                </span>
+              </div>
             ) : (
               <>
                 <div className="flex justify-between">
@@ -444,6 +544,17 @@ export const CashReconciliation = () => {
             )}
           </div>
 
+          <div className="flex gap-2">
+            <Button size="sm" variant={countByPieces ? 'primary' : 'outline'} onClick={() => setCountByPieces(true)}>
+              Notes and Coins
+            </Button>
+            <Button size="sm" variant={countByPieces ? 'outline' : 'primary'} onClick={() => setCountByPieces(false)}>
+              Total Only
+            </Button>
+          </div>
+          {countByPieces ? (
+            <DenominationCount counts={pieceCounts} onChange={setPieceCounts} disabled={isProcessing} />
+          ) : (
           <div>
             <label htmlFor="closing-balance" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
               Actual Cash in Drawer <span className="text-red-500">*</span>
@@ -463,6 +574,7 @@ export const CashReconciliation = () => {
               />
             </div>
           </div>
+          )}
 
           {/* Over/short against the server's expected cash */}
           {differenceView && (
@@ -479,6 +591,23 @@ export const CashReconciliation = () => {
             </div>
           )}
 
+          {(needsReason || blindClose) && (
+            <div>
+              <label htmlFor="variance-reason" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+                {needsReason ? <>Why is the count off? <span className="text-red-500">*</span></> : 'If you know of a difference, why? (Optional)'}
+              </label>
+              <textarea
+                id="variance-reason"
+                value={varianceReason}
+                onChange={(e) => setVarianceReason(e.target.value)}
+                placeholder="e.g. Change given twice, a pay-out not recorded..."
+                rows={2}
+                maxLength={500}
+                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              />
+            </div>
+          )}
+
           <div>
             <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
               Notes (Optional)
@@ -486,7 +615,7 @@ export const CashReconciliation = () => {
             <textarea
               value={closingNotes}
               onChange={(e) => setClosingNotes(e.target.value)}
-              placeholder="Explain any difference..."
+              placeholder="Anything else about this session..."
               rows={2}
               className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
@@ -745,6 +874,7 @@ export const CashReconciliation = () => {
                     <p className="text-sm text-slate-500 dark:text-slate-400">Opening Balance</p>
                     <p className="font-medium text-slate-900 dark:text-white">{formatCurrency(currentSession.opening_balance)}</p>
                   </div>
+                  {!cashFlowData?.blind && (<>
                   <div>
                     <p className="text-sm text-slate-500 dark:text-slate-400">Cash Sales</p>
                     <p className="font-medium text-green-600 dark:text-green-400">
@@ -769,9 +899,16 @@ export const CashReconciliation = () => {
                       -{formatCurrency(cashFlowData?.payOuts)}
                     </p>
                   </div>
+                  </>)}
                 </div>
 
                 <div className="mt-4 pt-4 border-t border-green-200 dark:border-green-800">
+                  {cashFlowData?.blind ? (
+                    <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300" data-testid="current-blind">
+                      <EyeOff className="w-4 h-4" />
+                      Blind count: the cash this till should hold is shown once you close it and count the drawer.
+                    </p>
+                  ) : (<>
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-slate-600 dark:text-slate-300">Expected Cash in Drawer:</span>
                     <span className="text-xl font-bold text-slate-900 dark:text-white" data-testid="current-expected">
@@ -781,6 +918,7 @@ export const CashReconciliation = () => {
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
                     Counts the cash part of every sale and refund at this till since it opened, including those by staff with no session of their own, and its pay-ins and pay-outs.
                   </p>
+                  </>)}
                 </div>
               </div>
 
@@ -837,6 +975,17 @@ export const CashReconciliation = () => {
         <div className="flex items-center gap-2 mb-4">
           <History className="w-5 h-5 text-slate-600" />
           <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Session History</h2>
+          {(showPendingOnly || (stats?.pendingReviews ?? 0) > 0) && (
+            <Button
+              size="sm"
+              variant={showPendingOnly ? 'primary' : 'outline'}
+              icon={ShieldCheck}
+              className="ml-auto"
+              onClick={() => setShowPendingOnly((value) => !value)}
+            >
+              {showPendingOnly ? 'Show All' : `Waiting for Review (${stats?.pendingReviews ?? 0})`}
+            </Button>
+          )}
         </div>
 
         {sessionHistory.length > 0 ? (
@@ -847,6 +996,54 @@ export const CashReconciliation = () => {
           </div>
         )}
       </Card>
+
+      {/* Review of a difference */}
+      <Modal isOpen={Boolean(reviewTarget)} onClose={() => setReviewTarget(null)} title={`Review ${reviewTarget?.session_number || ''}`} size="md">
+        {reviewTarget && (
+          <form onSubmit={handleReview} className="space-y-4" data-testid="review-dialog">
+            <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-4 space-y-2 text-sm">
+              <div className="flex justify-between"><span>Cashier</span><span className="font-medium">{reviewTarget.user_name || '-'}</span></div>
+              <div className="flex justify-between"><span>Closed</span><span>{formatDateTime(reviewTarget.closed_at)}</span></div>
+              <div className="flex justify-between"><span>Expected</span><span>{formatCurrency(reviewTarget.expected_balance)}</span></div>
+              <div className="flex justify-between"><span>Counted{reviewTarget.blind_count ? ' (blind)' : ''}</span><span>{formatCurrency(reviewTarget.closing_balance)}</span></div>
+              <div className="flex justify-between font-semibold">
+                <span>{toAmount(reviewTarget.variance) < 0 ? 'Short' : 'Over'}</span>
+                <span className={toAmount(reviewTarget.variance) < 0 ? 'text-red-600' : 'text-green-600'}>{formatSignedCurrency(reviewTarget.variance)}</span>
+              </div>
+              {reviewTarget.closing_denominations && (
+                <p className="text-xs text-slate-500 pt-2 border-t border-slate-200 dark:border-slate-700">
+                  {describeCount(reviewTarget.closing_denominations)}
+                </p>
+              )}
+            </div>
+            <div>
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">Reason given at closing</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">{reviewTarget.variance_reason || 'None given'}</p>
+              {reviewTarget.closing_notes && <p className="text-xs text-slate-500 mt-1">Notes: {reviewTarget.closing_notes}</p>}
+            </div>
+            <div>
+              <label htmlFor="review-notes" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+                What was found or done <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                id="review-notes"
+                value={reviewNotes}
+                onChange={(e) => setReviewNotes(e.target.value)}
+                rows={3}
+                maxLength={1000}
+                placeholder="e.g. Counted again with the cashier: GHS 10 was in the cheque slot"
+                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              />
+            </div>
+            <div className="flex justify-end gap-3">
+              <Button variant="ghost" onClick={() => setReviewTarget(null)} disabled={isProcessing}>Cancel</Button>
+              <Button type="submit" variant="primary" icon={ShieldCheck} disabled={isProcessing}>
+                {isProcessing ? 'Saving...' : 'Mark as Reviewed'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* Pay In / Pay Out Modal */}
       <Modal

@@ -16,7 +16,7 @@ import {
 	ApiError,
 	handleRouteError,
 } from "../utils/helpers.js";
-import { toPesewas, multiply, sum, allocate, formatPlain } from "../constants/money.js";
+import { toPesewas, multiply, sum, allocate, formatPlain, formatMoney } from "../constants/money.js";
 import {
 	fromDb,
 	fromDbOr0,
@@ -55,6 +55,8 @@ import {
 import { tillBranch } from "../services/branchWrites.js";
 import { cashSessionRequired } from "../services/runtimeSettings.js";
 import { assertPlanIncludes } from "../middleware/features.js";
+import { controlSettings, discountNeedsApproval } from "../services/controlSettings.js";
+import { useApproval } from "../services/approvals.js";
 
 const router = express.Router();
 
@@ -577,6 +579,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 			amount_tendered,
 			payments,
 			idempotency_key,
+			approval_id,
 		} = req.body;
 
 		if (!Array.isArray(items) || items.length === 0) {
@@ -769,6 +772,26 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				);
 			}
 
+			// A discount above Settings' limit needs a supervisor's approval
+			// (services/approvals.js), unless the seller may approve discounts
+			const saleId = generateId();
+			let discountApprovedBy = null;
+			if (
+				!hasPermission(req, "pos.approve_discounts") &&
+				discountNeedsApproval(await controlSettings(trx, req.organizationId), {
+					discount: discountTotal,
+					subtotal,
+				})
+			) {
+				discountApprovedBy = await useApproval(trx, req, {
+					id: approval_id,
+					action: "discount",
+					amount: discountTotal,
+					usedFor: saleId,
+					requiredMessage: `A discount of ${formatMoney(discountTotal)} on a ${formatMoney(subtotal)} sale needs a supervisor's approval.`,
+				});
+			}
+
 			const tenders = parseTenders(payments, payment_method, total);
 			const isMixedPayment = tenders.length > 1;
 
@@ -813,7 +836,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 			const cashSessionId = await findTillSession(trx, targetBranch, req.user.id);
 
 			const sale = {
-				id: generateId(),
+				id: saleId,
 				branch_id: targetBranch,
 				sale_number: saleNumber,
 				sale_date: now(),
@@ -821,6 +844,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				prescription_id: prescription_id || null,
 				subtotal: toDb(subtotal),
 				discount_amount: toDb(discountTotal),
+				discount_approved_by: discountApprovedBy,
 				tax_amount: toDb(0),
 				total_amount: toDb(total),
 				payment_method: isMixedPayment

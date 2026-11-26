@@ -73,6 +73,8 @@ export const previewRefund = async ({ saleId, items }) => {
 		totalRefundAmount: Number(data.total_refund_amount) || 0,
 		isFullRefund: Boolean(data.is_full_refund),
 		lineAmounts,
+		// Above Settings' limit for this user: a supervisor approves it first
+		needsApproval: Boolean(data.needs_approval),
 	};
 };
 
@@ -125,7 +127,7 @@ export const getSaleForRefund = async (saleId) => {
  */
 export const processRefund = async (refundData) => {
 	try {
-		const { saleId, items, reason, notes, refundMethod, customerId } = refundData;
+		const { saleId, items, reason, notes, refundMethod, customerId, approvalId } = refundData;
 
 		if (!saleId) throw new Error("Sale ID is required");
 		if (!items || items.length === 0)
@@ -139,6 +141,8 @@ export const processRefund = async (refundData) => {
 			notes: notes?.trim() || null,
 			// Store credit for a sale made without a customer: who gets it
 			...(customerId ? { customer_id: customerId } : {}),
+			// A supervisor's approval of a large refund (services/approvals.js)
+			...(approvalId ? { approval_id: approvalId } : {}),
 			items: items.map((item) => ({
 				sale_item_id: item.saleItemId,
 				quantity_returned: item.quantityToReturn,

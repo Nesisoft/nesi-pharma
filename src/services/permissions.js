@@ -53,6 +53,9 @@ export const PERMISSION_LABELS = {
 	"inventory.edit_prices": "Change Selling Prices",
 	"inventory.stock_take": "Count Stock (Stock Takes)",
 	"inventory.approve_stock_take": "Approve Stock Takes",
+	"pos.approve_discounts": "Approve Large Discounts",
+	"sales.approve_refunds": "Approve Large Refunds",
+	"cash_sessions.review_variances": "Review Till Differences",
 
 	// Suppliers
 	"suppliers.view": "View Suppliers",
@@ -125,12 +128,14 @@ export const PERMISSION_GROUPS = {
 		"pos.process_sale",
 		"pos.apply_discount",
 		"pos.hold_cart",
+		"pos.approve_discounts",
 	],
 	Sales: [
 		"sales.view",
 		"sales.view_all",
 		"sales.export",
 		"sales.process_refund",
+		"sales.approve_refunds",
 	],
 	Products: [
 		"products.view",
@@ -169,7 +174,7 @@ export const PERMISSION_GROUPS = {
 		"supplier_payments.view",
 		"supplier_payments.create",
 	],
-	"Cash Sessions": ["cash_sessions.view_all", "cash_sessions.close_others", "cash_sessions.pay_in_out"],
+	"Cash Sessions": ["cash_sessions.view_all", "cash_sessions.close_others", "cash_sessions.pay_in_out", "cash_sessions.review_variances"],
 	Customers: [
 		"customers.view",
 		"customers.create",

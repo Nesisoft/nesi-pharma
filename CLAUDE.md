@@ -411,6 +411,36 @@ changes to backups/restore (they rely on Windows file locking).
   (admins and pharmacists by default: a pay-out could hide missing cash), at the user's own
   till, or another's with `cash_sessions.close_others`; a pay-out can't be more than the
   drawer should hold. `GET /cash-sessions/:id/movements` lists them.
+- Cash-up controls and supervisor approvals (1.5.0, migration 039, rules in
+  `backend/src/services/controlSettings.js`, set in Settings > System, also in
+  `GET /settings/runtime` as `cashUp` and `approvals`):
+  - Blind cash count (`blind_cash_count`, on unless saved off): users without
+    `cash_sessions.view_all` get `{ blind: true, openingBalance }` instead of an open till's
+    figures from `/cash-sessions/:id/expected` and `/calculate-expected`; they see the result
+    once closed. Never send such a user an open till's expected cash another way.
+  - Closing takes `denominations` (`{ id: pieces }`, Ghana notes and coins in
+    `backend/src/constants/denominations.js`, shared with the app through
+    `src/utils/denominations.js`) or `closing_balance` (both: they must agree), and
+    `variance_reason`. Off by more than `cash_variance_tolerance` (GHS 5.00): a closer who
+    could see the expected cash must give a reason (400 `VARIANCE_REASON_REQUIRED`), and the
+    till gets `review_status = 'pending'`. `POST /cash-sessions/:id/review` (`notes`,
+    `cash_sessions.review_variances`: admins and accountants; never your own till unless
+    admin) marks it reviewed. `?review=pending` lists them; `/stats` counts `pendingReviews`.
+  - Supervisor approvals (`backend/src/services/approvals.js`, `routes/approvals.js`): a
+    sale whose discounts are more than `discount_approval_percent` (10%) of its subtotal, or
+    a refund of more than `refund_approval_amount` (GHS 100.00), needs `approval_id`
+    unless the user has `pos.approve_discounts` / `sales.approve_refunds` (admins and
+    pharmacists); blank limits: never. 403 `APPROVAL_REQUIRED`, then `POST /approvals`
+    (`action`, the supervisor's `username` and `password`, `amount`): checked like a sign-in
+    (wrong passwords count towards the supervisor's lockout), never the user asking, one
+    action up to the amount, once, by that user, within 10 minutes (`useApproval` inside the
+    sale's or refund's transaction). The sale keeps `discount_approved_by`, the return
+    `approved_by`; audit `approval_given`. `POST /returns/preview` says `needs_approval`.
+    The app shows `SupervisorApproval` (`src/components/common/SupervisorApproval.jsx`) and
+    retries with the approval; the password is never kept.
+  - Tests: `startTestServer()` switches these controls off (`controls: 'off'`, so other
+    tests see every figure); `test/cashUpControls.test.js` uses `controls: 'default'`.
+    `t.setSetting(key, value)` writes a Settings value.
 - Store credit (1.5.0, migration 035, `customer_credits`, `backend/src/services/storeCredit.js`):
   a ledger per customer (refunds add, sales spend; the balance is the sum), the customer's in
   the whole organization. A `store_credit` refund credits the sale's customer, or for a sale

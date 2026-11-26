@@ -76,7 +76,7 @@ wire or hide.
 Next: Accounts Payable page (balances, aging 30/60/90, statements, bulk payments);
 report layout with date-range picker, Export (CSV/real XLSX/PDF) and Print on every
 report, daily register, cashier performance, stock valuation; end-of-day per tender
-(cash by denomination, MoMo by network), blind count, supervisor approval; Settings split
+(MoMo by network); Settings split
 into routed sub-pages with unsaved-changes guard; first-run wizard: "How will this PC be
 used?" (standalone / connect to server / restore) + business identity (TIN, Pharmacy
 Council licence, GhanaPost GPS); audit-trail filters and export.

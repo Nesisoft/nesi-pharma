@@ -42,6 +42,10 @@ export async function startTestServer({
   migrate = true,
   roles = ['admin', 'cashier', 'pharmacist'],
   plan = 'full',
+  // 'off': Settings' cash-up and approval controls (services/controlSettings.js)
+  // switched off, so tests of other things see every figure and need no
+  // supervisor; 'default': the defaults a new pharmacy gets
+  controls = 'off',
 } = {}) {
   if (dbFile) process.env.TEST_DB_PATH = dbFile;
   if (dataDir) process.env.DATA_DIR = dataDir;
@@ -98,6 +102,7 @@ export async function startTestServer({
     'cash-sessions': '../src/routes/cashSessions.js',
     inventory: '../src/routes/inventory.js',
     'stock-takes': '../src/routes/stockTakes.js',
+    approvals: '../src/routes/approvals.js',
     products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',
@@ -338,6 +343,20 @@ export async function startTestServer({
     return Number(row.count);
   }
 
+  // A Settings > System value (system_settings) of the test organization
+  async function setSetting(key, value, organizationId = organization.id) {
+    await db('system_settings').where({ organization_id: organizationId, setting_key: key }).delete();
+    await db('system_settings').insert({
+      id: generateId(),
+      organization_id: organizationId,
+      setting_key: key,
+      setting_value: value,
+      setting_type: 'string',
+      created_at: now(),
+      updated_at: now(),
+    });
+  }
+
   async function close() {
     await new Promise((resolve) => server.close(resolve));
     await db.destroy();
@@ -348,6 +367,14 @@ export async function startTestServer({
     await useFullPlan();
   } else if (plan !== 'full' && plan !== 'free') {
     throw new Error(`Unknown test plan: ${plan}`);
+  }
+  if (seed && controls === 'off') {
+    await setSetting('blind_cash_count', 'false');
+    await setSetting('cash_variance_tolerance', '1000000');
+    await setSetting('discount_approval_percent', '');
+    await setSetting('refund_approval_amount', '');
+  } else if (controls !== 'off' && controls !== 'default') {
+    throw new Error(`Unknown test controls: ${controls}`);
   }
 
   return {
@@ -375,6 +402,7 @@ export async function startTestServer({
     createCustomer,
     storeCreditCustomer,
     setPermission,
+    setSetting,
     stockOf,
     count,
     close,

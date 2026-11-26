@@ -248,17 +248,53 @@ describe('Cash Reconciliation page', () => {
       expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 120.00');
       expect(getSessionExpected).toHaveBeenCalledTimes(2);
 
+      fireEvent.click(screen.getByRole('button', { name: 'Total Only' }));
       fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '115' } });
       expect(screen.getByTestId('close-difference-label')).toHaveTextContent('Short');
 
       const dialog = screen.getByText('End Cash Session').closest('.relative');
       fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
 
-      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 115, notes: '' }));
+      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 115, notes: '', varianceReason: '' }));
       // The difference the server saved, not one worked out here
       await waitFor(() =>
-        expect(toast.success).toHaveBeenCalledWith('Session CS-2026-0007 closed. Short by GHS 5.00')
+        expect(toast.success).toHaveBeenCalledWith('Session CS-2026-0007 closed. Short by GHS 5.00.', { duration: 4000 })
       );
+    });
+
+    it('counts the drawer by notes and coins and asks for a reason when it is off by more than the tolerance', async () => {
+      await renderPage();
+      await screen.findByText('Session Active');
+      getSessionExpected.mockResolvedValue(figures({ cashSales: 30, expectedBalance: 120, transactionCount: 2 }));
+      fireEvent.click(screen.getByRole('button', { name: 'End Session' }));
+      await screen.findByTestId('close-expected');
+
+      // Two GHS 50 notes: GHS 20 short, more than the GHS 5 allowed
+      fireEvent.change(screen.getByLabelText('GHS 50 notes'), { target: { value: '2' } });
+      expect(screen.getByTestId('denomination-total')).toHaveTextContent('GHS 100.00');
+      const dialog = screen.getByText('End Cash Session').closest('.relative');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
+      expect(toast.error).toHaveBeenCalledWith('Say why the count is off, or count again');
+      expect(closeCashSession).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByLabelText(/Why is the count off/), { target: { value: 'Paid the delivery man' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
+      await waitFor(() =>
+        expect(closeCashSession).toHaveBeenCalledWith('0007', { denominations: { n50: 2 }, notes: '', varianceReason: 'Paid the delivery man' })
+      );
+    });
+
+    it('hides the expected cash while counting blind', async () => {
+      getSessionExpected.mockResolvedValue({ sessionId: '0007', sessionNumber: 'CS-2026-0007', status: 'open', blind: true, openingBalance: 100 });
+      await renderPage();
+      expect(await screen.findByTestId('current-blind')).toBeInTheDocument();
+      expect(screen.queryByTestId('current-expected')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'End Session' }));
+      expect(await screen.findByTestId('close-blind')).toBeInTheDocument();
+      expect(screen.queryByTestId('close-expected')).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('GHS 20 notes'), { target: { value: '5' } });
+      expect(screen.queryByTestId('close-difference-label')).not.toBeInTheDocument();
     });
 
     it('says so and reloads when someone else closed the session before End Session was clicked', async () => {
@@ -294,6 +330,7 @@ describe('Cash Reconciliation page', () => {
       );
       getCurrentSession.mockResolvedValue(null);
       history();
+      fireEvent.click(screen.getByRole('button', { name: 'Total Only' }));
       fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
       const dialog = screen.getByText('End Cash Session').closest('.relative');
       fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
@@ -312,6 +349,7 @@ describe('Cash Reconciliation page', () => {
       await screen.findByTestId('close-expected');
 
       closeCashSession.mockRejectedValue(Object.assign(new Error('Network error'), { code: 'NETWORK_ERROR' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Total Only' }));
       fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
       const dialog = screen.getByText('End Cash Session').closest('.relative');
       fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
@@ -383,13 +421,14 @@ describe('Cash Reconciliation page', () => {
       expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 110.00');
       expect(getSessionExpected).toHaveBeenCalledWith('0007');
 
+      fireEvent.click(screen.getByRole('button', { name: 'Total Only' }));
       fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
       expect(screen.getByTestId('close-difference-label')).toHaveTextContent('Balanced');
       closeCashSession.mockResolvedValue({ variance: 0 });
       fireEvent.click(screen.getByRole('button', { name: 'Close Session' }));
 
-      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 110, notes: '' }));
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Session CS-2026-0007 closed. The drawer balanced'));
+      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 110, notes: '', varianceReason: '' }));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Session CS-2026-0007 closed. The drawer balanced.', { duration: 4000 }));
     });
 
     it('shows no Close button without permission to close other users\' tills', async () => {
@@ -476,13 +515,14 @@ describe('Cash Reconciliation page', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Close' }));
       expect(await screen.findByTestId('close-expected')).toHaveTextContent('GHS 110.00');
+      fireEvent.click(screen.getByRole('button', { name: 'Total Only' }));
       fireEvent.change(screen.getByLabelText(/Actual Cash in Drawer/), { target: { value: '110' } });
       getCurrentSession.mockResolvedValue(null);
       history();
       const dialog = screen.getByText('End Cash Session').closest('.relative');
       fireEvent.click(within(dialog).getByRole('button', { name: 'End Session' }));
 
-      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 110, notes: '' }));
+      await waitFor(() => expect(closeCashSession).toHaveBeenCalledWith('0007', { closingBalance: 110, notes: '', varianceReason: '' }));
       // Nothing left open: the page a switched-off feature shows
       expect(await screen.findByText('Upgrade page: Cash Reconciliation')).toBeInTheDocument();
     });

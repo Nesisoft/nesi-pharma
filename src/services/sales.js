@@ -86,6 +86,8 @@ export const createSale = async (saleData) => {
 		items,
 		paymentSplits = [],
 		idempotencyKey,
+		// A supervisor's approval of a large discount (services/approvals.js)
+		approvalId,
 	} = saleData;
 
 	const payments = isMixedPayment
@@ -113,6 +115,7 @@ export const createSale = async (saleData) => {
 			discount_amount: item.discount_amount || 0,
 		})),
 		payments,
+		...(approvalId ? { approval_id: approvalId } : {}),
 	};
 
 	const fingerprint = JSON.stringify([idempotencyKey ?? null, body]);

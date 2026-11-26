@@ -143,7 +143,7 @@ describe('Settings', () => {
 
     const written = api.post.mock.calls.map(([, body]) => body.setting_key);
     expect(written.sort()).toEqual(
-      ['currency', 'expiry_alert_days', 'low_stock_threshold', 'receipt_footer', 'receipt_header', 'require_cash_session', 'tax_rate']
+      ['blind_cash_count', 'cash_variance_tolerance', 'currency', 'discount_approval_percent', 'expiry_alert_days', 'low_stock_threshold', 'receipt_footer', 'receipt_header', 'refund_approval_amount', 'require_cash_session', 'tax_rate']
     );
     expect(savedFeatures().lowStockAlerts).toBe(true);
     expect(settings.feature_config.type).toBe('json');

@@ -64,6 +64,26 @@ export const DEFAULT_STOCK_SETTINGS = Object.freeze({ defaultReorderLevel: 10, e
  * { defaultReorderLevel, expiryAlertDays } from Settings > System; the
  * defaults if the server can't be asked (never throws)
  */
+// Settings > System cash-up and approvals (backend services/controlSettings.js
+// defaults) when the server can't be asked
+export const DEFAULT_CONTROL_SETTINGS = Object.freeze({
+	cashUp: Object.freeze({ blindCount: true, varianceTolerance: 5 }),
+	approvals: Object.freeze({ discountPercent: 10, refundAmount: 100 }),
+});
+
+/** { cashUp: { blindCount, varianceTolerance }, approvals: { discountPercent, refundAmount } } */
+export async function getControlSettings() {
+	try {
+		const { cashUp, approvals } = await getRuntimeSettings();
+		return {
+			cashUp: { ...DEFAULT_CONTROL_SETTINGS.cashUp, ...(cashUp || {}) },
+			approvals: { ...DEFAULT_CONTROL_SETTINGS.approvals, ...(approvals || {}) },
+		};
+	} catch {
+		return DEFAULT_CONTROL_SETTINGS;
+	}
+}
+
 export async function getStockSettings() {
 	try {
 		const { stock } = await getRuntimeSettings();

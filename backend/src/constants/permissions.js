@@ -17,6 +17,9 @@ export const PERMISSIONS = {
     PROCESS_SALE: 'pos.process_sale',
     APPLY_DISCOUNT: 'pos.apply_discount',
     HOLD_CART: 'pos.hold_cart',
+    // Approve a discount above Settings' limit at someone's till, and give one
+    // without approval (1.5.0, services/approvals.js)
+    APPROVE_DISCOUNTS: 'pos.approve_discounts',
   },
 
   // Sales
@@ -25,6 +28,8 @@ export const PERMISSIONS = {
     VIEW_ALL: 'sales.view_all',
     EXPORT: 'sales.export',
     PROCESS_REFUND: 'sales.process_refund',
+    // Approve a refund above Settings' limit, and make one without approval
+    APPROVE_REFUNDS: 'sales.approve_refunds',
   },
 
   // Products
@@ -95,6 +100,8 @@ export const PERMISSIONS = {
     VIEW_ALL: 'cash_sessions.view_all',
     CLOSE_OTHERS: 'cash_sessions.close_others',
     PAY_IN_OUT: 'cash_sessions.pay_in_out',
+    // Look into tills closed further off than Settings' tolerance (1.5.0)
+    REVIEW_VARIANCES: 'cash_sessions.review_variances',
   },
 
   // Customers
@@ -166,6 +173,7 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'pos.process_sale',
     'pos.apply_discount',
     'pos.hold_cart',
+    'pos.approve_discounts',
     // Cash sessions: pay-ins and pay-outs at their till
     'cash_sessions.pay_in_out',
     // Sales
@@ -173,6 +181,7 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'sales.view_all',
     'sales.export',
     'sales.process_refund',
+    'sales.approve_refunds',
     // Products
     'products.view',
     'products.create',
@@ -267,6 +276,7 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     // Cash reconciliation for every till, and closing tills left open
     'cash_sessions.view_all',
     'cash_sessions.close_others',
+    'cash_sessions.review_variances',
     // Reports
     'reports.view_basic',
     'reports.view_advanced',

@@ -3,15 +3,17 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
-import { requirePermission } from '../middleware/permissions.js';
+import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { allocate, share, sum, formatPlain } from '../constants/money.js';
+import { allocate, share, sum, formatPlain, formatMoney } from '../constants/money.js';
 import { fromDb, fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { findTillSession, normalizeRefundMethod, saleCashForRefund, refundCashPaidOut } from '../services/cashSessions.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
 import { cashSessionRequired } from '../services/runtimeSettings.js';
+import { controlSettings, refundNeedsApproval } from '../services/controlSettings.js';
+import { useApproval } from '../services/approvals.js';
 import { storeCreditPaidOnSale, creditOfRefund, refundCreditCustomer, addRefundCredit } from '../services/storeCredit.js';
 
 const router = express.Router();
@@ -196,6 +198,8 @@ router.post('/preview', requireFeature('salesRefund'), requirePermission('sales.
   try {
     const lines = readReturnLines(req.body);
     const priced = await db.transaction(trx => priceReturn(trx, req, req.body.sale_id, lines));
+    // Would it need a supervisor's approval (services/approvals.js)?
+    const needsApproval = !hasPermission(req, 'sales.approve_refunds') && refundNeedsApproval(await controlSettings(db, req.organizationId), priced.totalRefund);
     res.json(successResponse({
       sale_id: priced.sale.id,
       items: priced.returnLines.map(line => ({
@@ -205,6 +209,7 @@ router.post('/preview', requireFeature('salesRefund'), requirePermission('sales.
       })),
       total_refund_amount: toApi(priced.totalRefund),
       is_full_refund: priced.fullyReturned,
+      needs_approval: needsApproval,
     }));
   } catch (error) {
     handleRouteError(error, res, next);
@@ -216,7 +221,7 @@ router.post('/preview', requireFeature('salesRefund'), requirePermission('sales.
 // written in one transaction.
 router.post('/', requireFeature('salesRefund'), requirePermission('sales.process_refund'), async (req, res, next) => {
   try {
-    const { sale_id, refund_method, notes, customer_id } = req.body;
+    const { sale_id, refund_method, notes, customer_id, approval_id } = req.body;
     // The frontend service sends return_reason
     const refundReason = req.body.refund_reason || req.body.return_reason || 'Customer request';
 
@@ -255,10 +260,25 @@ router.post('/', requireFeature('salesRefund'), requirePermission('sales.process
         }
       }
 
+      // A refund above Settings' limit needs a supervisor's approval
+      // (services/approvals.js), unless the user may approve refunds
+      const returnId = generateId();
+      let approvedBy = null;
+      if (!hasPermission(req, 'sales.approve_refunds') && refundNeedsApproval(await controlSettings(trx, req.organizationId), totalRefund)) {
+        approvedBy = await useApproval(trx, req, {
+          id: approval_id,
+          action: 'refund',
+          amount: totalRefund,
+          usedFor: returnId,
+          requiredMessage: `A refund of ${formatMoney(totalRefund)} needs a supervisor's approval.`,
+        });
+      }
+
       const returnNumber = await nextDocumentNumber(trx, 'return', sale.branch_id);
 
       const returnRecord = {
-        id: generateId(),
+        id: returnId,
+        approved_by: approvedBy,
         branch_id: sale.branch_id,
         sale_id: sale.id,
         sale_number: sale.sale_number,
