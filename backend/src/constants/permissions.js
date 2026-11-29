@@ -90,6 +90,19 @@ export const PERMISSIONS = {
     CREATE: 'supplier_payments.create',
   },
 
+  // Returns to suppliers (1.5.0): manage takes the stock out and gives the
+  // supplier credit, and applies that credit to the supplier's invoices
+  SUPPLIER_RETURNS: {
+    VIEW: 'supplier_returns.view',
+    MANAGE: 'supplier_returns.manage',
+  },
+
+  // Expenses (1.5.0; owner's decision: admins and accountants by default)
+  EXPENSES: {
+    VIEW: 'expenses.view',
+    MANAGE: 'expenses.manage',
+  },
+
   // Cash sessions (tills). Anyone with pos.access manages their own session;
   // close_others closes a till someone else left open. Other users' tills are
   // shown only with view_all, so close_others is used together with it.
@@ -205,6 +218,8 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'supplier_invoices.view',
     'supplier_invoices.manage',
     'supplier_payments.view',
+    'supplier_returns.view',
+    'supplier_returns.manage',
     // Customers
     'customers.view',
     'customers.create',
@@ -270,6 +285,10 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'supplier_invoices.manage',
     'supplier_payments.view',
     'supplier_payments.create',
+    'supplier_returns.view',
+    // Expenses
+    'expenses.view',
+    'expenses.manage',
     // Customers (credit / purchase history)
     'customers.view',
     'customers.view_purchase_history',
@@ -315,6 +334,8 @@ export const ROLE_DEFAULT_PERMISSIONS = {
     'goods_receipts.view',
     'goods_receipts.manage',
     'supplier_invoices.view',
+    'supplier_returns.view',
+    'supplier_returns.manage',
     // Reports
     'reports.view_basic',
     'reports.view_advanced',

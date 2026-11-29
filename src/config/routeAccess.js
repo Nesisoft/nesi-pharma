@@ -25,6 +25,8 @@ export const ROUTE_PERMISSIONS = {
   '/purchase-orders': ['purchasing.view'],
   '/goods-receiving': ['goods_receipts.view'],
   '/supplier-invoices': ['supplier_invoices.view', 'supplier_payments.view'],
+  '/accounts-payable': ['supplier_invoices.view', 'supplier_returns.view', 'supplier_returns.manage'],
+  '/expenses': ['expenses.view', 'expenses.manage'],
   '/users': ['users.view'],
   '/audit-trail': ['audit.view_logs'],
   '/settings': ['settings.view'],

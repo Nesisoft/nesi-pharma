@@ -56,6 +56,7 @@ export const FEATURE_LABELS = {
 	purchaseOrders: "Purchase Orders",
 	goodsReceiving: "Goods Receiving",
 	supplierInvoicing: "Supplier Invoicing",
+	expenses: "Expenses",
 	dashboardAnalytics: "Dashboard Analytics",
 	salesRefund: "Sales Refunds",
 	fefoRecommendations: "FEFO Recommendations",

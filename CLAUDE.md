@@ -228,7 +228,11 @@ changes to backups/restore (they rely on Windows file locking).
   are a recorded answer (`backend/src/constants/plansSnapshot.json`, also the backend's free
   plan until it first reaches the server): before each release run
   `npm run plans:check`, and `npm run plans:snapshot` if the live plans changed (never in
-  CI, never by hand). The table
+  CI, never by hand). A plan feature new in this app (Expenses, 1.5.0) is missing from the
+  recorded plans until the admin platform's feature catalogue and Tier Configs have it:
+  `NOT_YET_RECORDED` in `src/config/__tests__/builtinPlans.test.js` lists it, and
+  `plans:check` reports it; once the admin platform has it, run `plans:snapshot` and empty
+  the list. The table
   lists only features this app implements (`APP_FEATURE_KEYS` in `src/config/features.js`).
   - Never type a plan name into a page ("Standard or higher"): a locked feature's message
     comes from `useUpgradeHint` / `FeatureLockedHint` / `FeatureUpgradePage`
@@ -382,7 +386,7 @@ changes to backups/restore (they rely on Windows file locking).
   hangs the request. Throw `ApiError` to roll back and answer with an error (catch with
   `handleRouteError`). Change stock with guarded updates (`where quantity_in_stock >= n`)
   and statuses with conditional ones (`where status = 'draft'`), then check the row count.
-- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-, ST-YYYY-NNNN) come only from
+- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-, ST-, SR-, EXP-YYYY-NNNN) come only from
   `nextDocumentNumber(trx, type, scopeId)` (`backend/src/utils/helpers.js`, types in
   `DOCUMENT_TYPES`), called inside the transaction that inserts the document. It bumps
   `document_counters` (migration 023: one row per type, branch or organization, and year),
@@ -441,6 +445,27 @@ changes to backups/restore (they rely on Windows file locking).
   - Tests: `startTestServer()` switches these controls off (`controls: 'off'`, so other
     tests see every figure); `test/cashUpControls.test.js` uses `controls: 'default'`.
     `t.setSetting(key, value)` writes a Settings value.
+- Accounts payable (1.5.0, migration 040, `backend/src/services/payables.js`):
+  - Payables aging (`GET /supplier-invoices/aging?as_of=`, Accounts Payable page): posted and
+    part-paid invoices with something left to pay, by days past due on that local day (no due
+    date: the invoice date): not yet due, 1-30, 31-60, 61-90, over 90; per supplier with their
+    unused credit.
+  - Returns to suppliers (`routes/supplierReturns.js`, SR- per organization, plan feature
+    supplierInvoicing, `supplier_returns.view` / `.manage`): batches of that supplier (or
+    with none recorded) leave stock (movements out / return referencing the return) at an
+    agreed unit cost (default the batch's cost); the total is credit. Owner's decision: the
+    credit waits until someone applies it to one of the supplier's open invoices
+    (`apply_to_invoice_id` when recording, or `POST /supplier-returns/:id/apply`, also with
+    `supplier_payments.create`): a `supplier_payments` row with payment_method
+    `credit_note` and `credit_return_id`, guarded on the invoice's and the return's
+    balances. Returns can't be undone.
+  - Expenses (`routes/expenses.js`, EXP- per organization, categories in
+    `backend/src/constants/expenses.js`): a plan feature of its own, `expenses` (owner's
+    decision; plans get it in the admin platform), `expenses.view` / `.manage` (admins and
+    accountants). One paid in cash from the till (`paid_from_till`) also records a pay-out at
+    the user's own open till, with what a pay-out needs (`cash_sessions.pay_in_out`, Cash
+    Reconciliation, no more than the drawer holds). Voiding keeps it, marked voided, out of
+    the totals; its pay-out stays. Tests: `backend/test/payables.test.js`.
 - Store credit (1.5.0, migration 035, `customer_credits`, `backend/src/services/storeCredit.js`):
   a ledger per customer (refunds add, sales spend; the balance is the sum), the customer's in
   the whole organization. A `store_credit` refund credits the sale's customer, or for a sale

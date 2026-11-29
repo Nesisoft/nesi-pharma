@@ -74,7 +74,8 @@ Now: searchable product combobox for PO/GRN/invoices; GRN row validation (no sil
 skipping); settings that do nothing (receipt header, TIN, tax rate, alert thresholds) -
 wire or hide.
 
-Next: Accounts Payable page (balances, aging 30/60/90, statements, bulk payments);
+Next: Accounts Payable follow-ups (supplier statements, bulk payments, applying supplier
+credit from the invoice's payment dialog);
 report layout with date-range picker, Export (CSV/real XLSX/PDF) and Print on every
 report, daily register, cashier performance, stock valuation; end-of-day per tender
 (MoMo by network); Settings split
@@ -82,9 +83,8 @@ into routed sub-pages with unsaved-changes guard; first-run wizard: "How will th
 used?" (standalone / connect to server / restore) + business identity (TIN, Pharmacy
 Council licence, GhanaPost GPS); audit-trail filters and export.
 
-Later: inter-branch transfers, expenses and simple
-P&L, price history and margin guard, scheduled email/SMS/WhatsApp owner reports,
-supplier returns with credit notes, reorder-to-PO.
+Later: inter-branch transfers, a simple P&L (sales, cost of goods and expenses), price
+history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to-PO.
 
 ## 4. Roles and access (remaining)
 
