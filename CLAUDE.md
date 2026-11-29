@@ -389,7 +389,7 @@ changes to backups/restore (they rely on Windows file locking).
   hangs the request. Throw `ApiError` to roll back and answer with an error (catch with
   `handleRouteError`). Change stock with guarded updates (`where quantity_in_stock >= n`)
   and statuses with conditional ones (`where status = 'draft'`), then check the row count.
-- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-, ST-, SR-, EXP-YYYY-NNNN) come only from
+- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-, ST-, SR-, EXP-, RC-YYYY-NNNN) come only from
   `nextDocumentNumber(trx, type, scopeId)` (`backend/src/utils/helpers.js`, types in
   `DOCUMENT_TYPES`), called inside the transaction that inserts the document. It bumps
   `document_counters` (migration 023: one row per type, branch or organization, and year),
@@ -482,8 +482,21 @@ changes to backups/restore (they rely on Windows file locking).
   pharmacist's approval at the till (`POST /approvals` action `pharmacist`, sent as
   `pharmacist_approval_id`, separate from a discount's `approval_id`). Every plan, since it
   is the law; `prescription_id` needs the Prescriptions feature. The till shows POM / P / CD
-  badges (`MedicineClassBadge`). Next pieces, in this order: quarantine and recall, prescription
-  dispensing, pack/strip/tablet units.
+  badges (`MedicineClassBadge`). Next pieces, in this order: prescription dispensing,
+  pack/strip/tablet units.
+- Batches on hold and recalls (1.5.0, migration 042, `backend/src/services/batchHolds.js`,
+  `routes/recalls.js`): `inventory.hold_status = 'quarantined'` (with reason, who, when and the
+  holding `recall_id`) takes a batch out of sellable stock everywhere: `SELLABLE_BATCH`
+  (`services/stockLevels.js`: low stock, stock value), `SELLABLE_X` (`routes/inventory.js`),
+  the till's product list (`sellableBatch` in `routes/sales.js`), the FEFO list, and
+  `POST /sales` refuses it (400 `BATCH_ON_HOLD`). A new sellable rule must leave held batches
+  out too. It stays in stock (stock takes count it; dispose and return work); the stock value
+  report gives it apart (`held*`). `POST /inventory/:id/hold` (reason) and `/release`
+  (`inventory.manage_batches`, the user's branch, any for an admin). A recall (RC- per
+  organization, every plan, owner's decision) holds the batch number in every branch at once
+  and lists its sales with customers (`GET /recalls/:id/buyers`); batches it holds are released
+  only once it is closed (`POST /recalls/:id/close`, `release: true` releases them all).
+  Tests: `backend/test/recalls.test.js`.
 - Store credit (1.5.0, migration 035, `customer_credits`, `backend/src/services/storeCredit.js`):
   a ledger per customer (refunds add, sales spend; the balance is the sum), the customer's in
   the whole organization. A `store_credit` refund credits the sale's customer, or for a sale

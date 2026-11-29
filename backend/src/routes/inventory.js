@@ -7,6 +7,7 @@ import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseStatusList, queryText, whereSearch, parseDateWindow, whereInWindow } from '../utils/listQuery.js';
 import { MOVEMENT_KINDS, movementToApi, roundQuantity } from '../services/stockMovements.js';
+import { holdBatch, releaseBatch } from '../services/batchHolds.js';
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
@@ -44,7 +45,8 @@ const batchToApi = (row) => rowToApi(row, MONEY_COLUMNS.inventory);
 
 // Batches of a product in a branch that can be sold (alias x): active and
 // not expired (the till's rule)
-const SELLABLE_X = "x.is_active = 1 AND (x.expiry_date IS NULL OR x.expiry_date = '' OR substr(x.expiry_date, 1, 10) >= ?)";
+// (a batch on hold isn't sellable: services/batchHolds.js)
+const SELLABLE_X = "x.is_active = 1 AND x.hold_status IS NULL AND (x.expiry_date IS NULL OR x.expiry_date = '' OR substr(x.expiry_date, 1, 10) >= ?)";
 
 // Sorts of the stock list. Product name is case-insensitive and pages
 // products first (index products(organization_id, name COLLATE NOCASE, id)),
@@ -61,7 +63,7 @@ const INVENTORY_SORTS = {
 // expiring: batches with stock expiring within expiring_within_days
 // (default: Settings > System "Expiring Soon (days)", services/stockSettings.js)
 // from today; expired: batches with stock past their expiry
-const INVENTORY_STATUSES = ['low', 'out', 'expiring', 'expired'];
+const INVENTORY_STATUSES = ['low', 'out', 'expiring', 'expired', 'held'];
 
 // Cost prices only for users who may see stock at cost (rows already in
 // cedis: batchToApi first)
@@ -117,6 +119,9 @@ function filteredBatches(req, scope, { status, search, productsFirst = false, wi
       .where('i.quantity_in_stock', '>', 0)
       .whereRaw("i.expiry_date IS NOT NULL AND i.expiry_date != ''")
       .whereRaw('substr(i.expiry_date, 1, 10) < ?', [onDate]);
+  } else if (status === 'held') {
+    // On hold: quarantined by hand or by a recall
+    query.whereNotNull('i.hold_status');
   }
 
   // Older parameter: expiry date up to 30 days from today, expired included
@@ -342,6 +347,52 @@ router.get('/reconciliation', requirePermission('inventory.adjust_stock', 'inven
       without_history_count: withoutHistory.length,
       without_history: withoutHistory.slice(0, 100),
     }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/inventory/:id/hold - { reason }: put a batch on hold
+// (quarantine): the till can't sell it until it is released
+// (services/batchHolds.js). The user's branch, any branch for an admin.
+router.post('/:id/hold', requirePermission('inventory.manage_batches'), async (req, res, next) => {
+  try {
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+    if (!reason) throw new ApiError(400, 'VALIDATION_ERROR', 'Say why the batch is put on hold');
+    const batch = await db.transaction(async (trx) => {
+      const row = await trx('inventory as i')
+        .join('products as p', 'i.product_id', 'p.id')
+        .where('i.id', req.params.id)
+        .where('p.organization_id', req.organizationId)
+        .first('i.*', 'p.name as product_name');
+      if (!row) throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
+      await assertBranchWritable(trx, req, row.branch_id, BATCH_OF_ANOTHER_BRANCH);
+      if (!(await holdBatch(trx, req, row, { reason }))) throw new ApiError(409, 'ALREADY_ON_HOLD', 'This batch is already on hold');
+      return trx('inventory').where('id', row.id).first();
+    });
+    res.json(successResponse(canSeeStockCost(req) ? batchToApi(batch) : withoutCost(batchToApi(batch))));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/inventory/:id/release - { notes }: take a batch off hold
+// (refused while an open recall holds it)
+router.post('/:id/release', requirePermission('inventory.manage_batches'), async (req, res, next) => {
+  try {
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 500) || null : null;
+    const batch = await db.transaction(async (trx) => {
+      const row = await trx('inventory as i')
+        .join('products as p', 'i.product_id', 'p.id')
+        .where('i.id', req.params.id)
+        .where('p.organization_id', req.organizationId)
+        .first('i.*', 'p.name as product_name');
+      if (!row) throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
+      await assertBranchWritable(trx, req, row.branch_id, BATCH_OF_ANOTHER_BRANCH);
+      await releaseBatch(trx, req, row, { notes });
+      return trx('inventory').where('id', row.id).first();
+    });
+    res.json(successResponse(canSeeStockCost(req) ? batchToApi(batch) : withoutCost(batchToApi(batch))));
   } catch (error) {
     handleRouteError(error, res, next);
   }

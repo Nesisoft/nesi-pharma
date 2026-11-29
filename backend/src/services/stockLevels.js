@@ -18,7 +18,8 @@ import {
 import { whereInScope } from './reportAccess.js';
 import { roundQuantity } from './salesMetrics.js';
 
-export const SELLABLE_BATCH = "i.is_active = 1 AND (i.expiry_date IS NULL OR i.expiry_date = '' OR substr(i.expiry_date, 1, 10) >= ?)";
+// A batch on hold (quarantine or recall, services/batchHolds.js) is not sellable
+export const SELLABLE_BATCH = "i.is_active = 1 AND i.hold_status IS NULL AND (i.expiry_date IS NULL OR i.expiry_date = '' OR substr(i.expiry_date, 1, 10) >= ?)";
 export const EXPIRED_BATCH = "i.is_active = 1 AND i.expiry_date IS NOT NULL AND i.expiry_date != '' AND substr(i.expiry_date, 1, 10) < ?";
 
 /**

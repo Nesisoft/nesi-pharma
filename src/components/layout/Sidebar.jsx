@@ -24,6 +24,7 @@ import {
   ClipboardCheck,
   Landmark,
   Banknote,
+  ShieldAlert,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useFeature } from '@/hooks/useFeature';
@@ -86,6 +87,7 @@ export const Sidebar = ({ isOpen }) => {
     { id: 'inventory', label: 'Inventory', icon: FileText, path: '/inventory', alwaysShow: true },
     { id: 'stock-history', label: 'Stock History', icon: History, path: '/stock-history', alwaysShow: true },
     { id: 'stock-take', label: 'Stock Take', icon: ClipboardCheck, path: '/stock-take', alwaysShow: false, feature: hasStockAdjustments },
+    { id: 'recalls', label: 'Recalls', icon: ShieldAlert, path: '/recalls', alwaysShow: true },
     { id: 'customers', label: 'Customers', icon: Users, path: '/customers', alwaysShow: false, feature: hasCustomers },
     { id: 'prescriptions', label: 'Prescriptions', icon: Pill, path: '/prescriptions', alwaysShow: false, feature: hasPrescriptions },
     { id: 'reports', label: 'Reports', icon: BarChart3, path: '/reports', alwaysShow: true },
