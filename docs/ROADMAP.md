@@ -23,11 +23,12 @@ These produce wrong numbers or lost data today. Do them before new features.
 
 1. **Backups (follow-ups)**: verified `.db` backups, rotation, a copy to another folder,
    safety copies before migrations and restores, restore in Settings and in the
-   first-run wizard, and restore from the error when the app can't start (1.5.0)
-   shipped (`backend/src/services/backups.js`, `electron/startupRestore.js`). Still to do:
+   first-run wizard, restore from the error when the app can't start, and encrypted
+   copies in the extra folder (1.5.0) shipped (`backend/src/services/backups.js`, `electron/startupRestore.js`). Still to do:
    - A backup after a quiet spell (no sale for a while), for PCs that are switched off
      without closing Adurofie: today the next start backs them up.
-   - Encrypt backups: they hold password hashes and customer/prescription data.
+   - Backups on this PC stay unencrypted, like the live database: encrypting pharmacy.db
+     itself (SQLCipher or Windows DPAPI for the key) would protect a stolen PC.
    - Drop the unused `backup_history` / `backup_schedules` tables.
 2. **Reports, cash-up and alerts (follow-ups)**: report totals, low stock per product and
    the till-based cash-up shipped in 1.2.0; the stock levels in Settings > System, stock

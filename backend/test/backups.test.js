@@ -11,7 +11,6 @@ import {
   setBackupLicence,
   queryFile,
   editFile,
-  sha256,
   migrationFiles,
 } from './backupFixtures.js';
 
@@ -148,18 +147,10 @@ describe('Backups', () => {
   });
 
   describe('the extra copy folder', () => {
-    it('copies each backup there and checks the copy', async () => {
-      const mirror = path.join(root, 'usb-drive');
-      fs.mkdirSync(mirror);
-      const saved = await t.request('PUT', '/backups/settings', { body: { mirrorFolder: mirror } });
-      assert.equal(saved.status, 200, JSON.stringify(saved.body));
-
-      const { status, body } = await backupNow();
-
-      assert.equal(status, 201, JSON.stringify(body));
-      assert.equal(body.data.mirror.ok, true);
-      const copy = path.join(mirror, body.data.backup.name);
-      assert.equal(sha256(copy), sha256(body.data.backup.path));
+    // Copies there are encrypted: a backup password first (encryptedBackups.test.js tests it)
+    before(async () => {
+      const set = await t.request('POST', '/backups/password', { body: { password: 'Backup-pass-2026' } });
+      assert.equal(set.status, 201, JSON.stringify(set.body));
     });
 
     it('still backs up when the folder is gone (USB drive unplugged)', async () => {

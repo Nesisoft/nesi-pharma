@@ -8,6 +8,7 @@ import {
   inspectBackup,
   inspectSetupBackup,
   restoreBackup,
+  needsBackupPassword,
   restoreSetupBackup,
   describeBackupError,
   formatBytes,
@@ -38,7 +39,9 @@ function adminNames(preview) {
  * Takes everything by props: the setup screen has no auth or router context.
  */
 export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'settings', initialPath = null, defaultFolder }) {
-  const [step, setStep] = useState('choose'); // choose | checking | preview | restoring | done
+  const [step, setStep] = useState('choose'); // choose | checking | unlock | preview | restoring | done
+  // An encrypted copy from another PC: its backup password or recovery key (1.5.0)
+  const [backupPassword, setBackupPassword] = useState('');
   const [path, setPath] = useState('');
   const [preview, setPreview] = useState(null);
   const [password, setPassword] = useState('');
@@ -62,6 +65,7 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
     setPreview(null);
     setPassword('');
     setUsername('');
+    setBackupPassword('');
     setError('');
     if (initialPath) {
       setPath(initialPath);
@@ -74,14 +78,20 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialPath]);
 
-  async function check(filePath) {
+  async function check(filePath, secret = '') {
     setError('');
     setStep('checking');
     try {
-      const result = isSetup ? await inspectSetupBackup(filePath) : await inspectBackup(filePath);
+      const result = isSetup ? await inspectSetupBackup(filePath, secret || null) : await inspectBackup(filePath, secret || null);
       setPreview(result);
       setStep('preview');
     } catch (err) {
+      // An encrypted copy this PC didn't make: ask for its backup password
+      if (needsBackupPassword(err)) {
+        setError(err.code === 'BACKUP_PASSWORD_WRONG' ? describeBackupError(err) : '');
+        setStep('unlock');
+        return;
+      }
       setError(describeBackupError(err));
       setStep('choose');
     }
@@ -100,9 +110,9 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
     setStep('restoring');
     try {
       if (isSetup) {
-        await restoreSetupBackup(preview.file.path, username.trim(), password);
+        await restoreSetupBackup(preview.file.path, username.trim(), password, backupPassword || null);
       } else {
-        await restoreBackup(preview.file.path, password);
+        await restoreBackup(preview.file.path, password, backupPassword || null);
         // Everyone was signed out by the restore
         localStorage.removeItem('auth_token');
         if (!mounted.current) {
@@ -139,7 +149,7 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
         {step === 'choose' && (
           <div className="space-y-4">
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Choose a backup file (its name ends in <strong>.db</strong>), for example from a USB drive or a OneDrive folder.
+              Choose a backup file (its name ends in <strong>.db</strong>, or <strong>.db.enc</strong> for an encrypted copy), for example from a USB drive or a OneDrive folder.
             </p>
             {pickers ? (
               <Button variant="primary" icon={FileUp} onClick={pickFile}>
@@ -164,6 +174,33 @@ export function RestoreBackupDialog({ isOpen, onClose, onRestored, mode = 'setti
               <Button variant="secondary" onClick={onClose}>Cancel</Button>
             </div>
           </div>
+        )}
+
+        {step === 'unlock' && (
+          <form
+            className="space-y-4"
+            data-testid="unlock-backup"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (backupPassword) check(path, backupPassword);
+            }}
+          >
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              This backup is encrypted. Enter the backup password, or the recovery key, of the pharmacy that made it.
+            </p>
+            <Input
+              label="Backup password or recovery key"
+              type="password"
+              name="backup-unlock"
+              value={backupPassword}
+              onChange={(e) => setBackupPassword(e.target.value)}
+              autoComplete="off"
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={onClose}>Cancel</Button>
+              <Button type="submit" variant="primary" disabled={!backupPassword}>Open Backup</Button>
+            </div>
+          </form>
         )}
 
         {step === 'checking' && (

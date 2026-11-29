@@ -21,6 +21,7 @@ import {
 import toast from 'react-hot-toast';
 import { Card, Button, Badge, Alert, Select, Input } from '@/components/common';
 import RestoreBackupDialog from './RestoreBackupDialog';
+import BackupPasswordCard from './BackupPasswordCard';
 import {
   getBackupStatus,
   runBackupNow,
@@ -404,9 +405,18 @@ export function BackupSettings({ onShowPlans }) {
         </div>
       </Card>
 
+      {/* Backup password: copies on another drive are encrypted with it */}
+      <BackupPasswordCard encryption={status.encryption} onChanged={load} />
+
       {/* Extra copy */}
       <Card title="Copy to another drive" subtitle="Protects your data if this PC is stolen or its disk fails">
         <div className="space-y-4">
+          {!status.encryption?.passwordSet && (
+            <div className="flex gap-3 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-4 text-sm text-amber-900 dark:text-amber-100" data-testid="mirror-needs-password">
+              <Lock className="w-5 h-5 flex-shrink-0" />
+              <p>Set a backup password above first: copies on another drive are encrypted with it, and none is made until then.</p>
+            </div>
+          )}
           {settings.mirrorFolder ? (
             <div className="flex items-start gap-3 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
               <Usb className="w-5 h-5 text-slate-500 mt-0.5 flex-shrink-0" />
@@ -446,7 +456,7 @@ export function BackupSettings({ onShowPlans }) {
 
           {pickers ? (
             <div className="flex flex-wrap gap-3">
-              <Button variant="secondary" icon={HardDrive} onClick={pickMirrorFolder} disabled={saving}>
+              <Button variant="secondary" icon={HardDrive} onClick={pickMirrorFolder} disabled={saving || !status.encryption?.passwordSet}>
                 {settings.mirrorFolder ? 'Change folder…' : 'Choose folder…'}
               </Button>
               {settings.mirrorFolder && (
@@ -460,7 +470,7 @@ export function BackupSettings({ onShowPlans }) {
               <div className="flex-1">
                 <Input label="Folder (full path)" value={typedFolder} onChange={(e) => setTypedFolder(e.target.value)} />
               </div>
-              <Button variant="secondary" onClick={() => save({ mirrorFolder: typedFolder.trim() || null }, 'Saved')} disabled={saving}>
+              <Button variant="secondary" onClick={() => save({ mirrorFolder: typedFolder.trim() || null }, 'Saved')} disabled={saving || !status.encryption?.passwordSet}>
                 Save
               </Button>
             </div>

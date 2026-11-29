@@ -63,7 +63,7 @@ describe('RestoreBackupDialog', () => {
     fireEvent.change(passwordInput(container), { target: { value: 'secret' } });
     fireEvent.click(restore);
 
-    await waitFor(() => expect(restoreSetupBackup).toHaveBeenCalledWith(FILE, 'ama', 'secret'));
+    await waitFor(() => expect(restoreSetupBackup).toHaveBeenCalledWith(FILE, 'ama', 'secret', null));
     expect(await screen.findByText(/data is back on this PC/i)).toBeInTheDocument();
     expect(onRestored).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /continue to sign in/i }));
@@ -92,7 +92,32 @@ describe('RestoreBackupDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /replace all data/i }));
 
     expect(await screen.findByText("That password isn't correct.")).toBeInTheDocument();
-    expect(restoreBackup).toHaveBeenCalledWith(FILE, 'wrong');
+    expect(restoreBackup).toHaveBeenCalledWith(FILE, 'wrong', null);
+  });
+
+  it('asks for the backup password of an encrypted copy from another PC, and restores with it', async () => {
+    const encrypted = { ...preview, file: { ...preview.file, name: preview.file.name + '.enc', encrypted: true }, sameOrganization: true, you: null, current: { organizationName: 'Kumasi Central Pharmacy', salesAfterBackup: 0, openCashSessions: 0 } };
+    inspectBackup
+      .mockRejectedValueOnce(Object.assign(new Error('This backup is encrypted.'), { code: 'BACKUP_PASSWORD_NEEDED' }))
+      .mockRejectedValueOnce(Object.assign(new Error("That isn't the backup password or the recovery key for this backup."), { code: 'BACKUP_PASSWORD_WRONG' }))
+      .mockResolvedValueOnce(encrypted);
+    restoreBackup.mockResolvedValue({ restored: encrypted });
+
+    const { container } = render(<RestoreBackupDialog isOpen mode="settings" initialPath={FILE} onClose={vi.fn()} onRestored={vi.fn()} />);
+
+    expect(await screen.findByTestId('unlock-backup')).toBeInTheDocument();
+    fireEvent.change(passwordInput(container), { target: { value: 'wrong one' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Backup' }));
+    expect(await screen.findByText("That isn't the backup password or the recovery key for this backup.")).toBeInTheDocument();
+    expect(inspectBackup).toHaveBeenLastCalledWith(FILE, 'wrong one');
+
+    fireEvent.change(passwordInput(container), { target: { value: 'Backup-pass-2026' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Backup' }));
+    expect(await screen.findByText('Kumasi Central Pharmacy')).toBeInTheDocument();
+
+    fireEvent.change(passwordInput(container), { target: { value: 'my sign-in password' } });
+    fireEvent.click(screen.getByRole('button', { name: /replace all data/i }));
+    await waitFor(() => expect(restoreBackup).toHaveBeenCalledWith(FILE, 'my sign-in password', 'Backup-pass-2026'));
   });
 
   it('shows why a file was refused, and lets the user choose another', async () => {

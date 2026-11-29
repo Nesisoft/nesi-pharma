@@ -23,6 +23,9 @@ import {
   isBackupLicensed,
   isSafetyCopyPath,
   publicSettings,
+  setBackupPassword,
+  changeBackupPassword,
+  newRecoveryKey,
 } from '../services/backups.js';
 
 const router = express.Router();
@@ -121,7 +124,8 @@ router.post('/inspect', async (req, res, next) => {
   try {
     const filePath = req.body?.path;
     await assertLicensed(filePath);
-    const preview = await inspectBackup(filePath, { user: await signedInUser(req) });
+    // backup_password: the backup password or recovery key of an encrypted copy
+    const preview = await inspectBackup(filePath, { user: await signedInUser(req), backupPassword: req.body?.backup_password || null });
 
     const current = await db('organizations').where('id', req.organizationId).first('id', 'name');
     const since = preview.dataAsOf || preview.file.createdAt;
@@ -152,7 +156,7 @@ router.post('/inspect', async (req, res, next) => {
  */
 router.post('/restore', async (req, res, next) => {
   try {
-    const { path: filePath, password } = req.body || {};
+    const { path: filePath, password, backup_password: backupPassword } = req.body || {};
     await assertLicensed(filePath);
     if (typeof password !== 'string' || !password) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'Enter your password to confirm the restore.');
@@ -168,8 +172,52 @@ router.post('/restore', async (req, res, next) => {
       actor: { id: req.user.id, username: req.user.username },
       user,
       ownRequests: 1,
+      backupPassword: backupPassword || null,
     });
     res.json(successResponse(result));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+/**
+ * Encrypted copies in the extra folder (services/backupEncryption.js). The
+ * passwords and the recovery key are never logged or audited.
+ *
+ * POST /api/v1/backups/password { password }: set the backup password the
+ * first time; answers { recovery_key }, shown once
+ * PUT /api/v1/backups/password { current, password }: change it (current:
+ * the backup password or the recovery key)
+ * POST /api/v1/backups/recovery-key { password }: a new recovery key
+ */
+router.post('/password', async (req, res, next) => {
+  try {
+    await assertLicensed();
+    const { recoveryKey } = await setBackupPassword(req.body?.password);
+    await createAuditLog(db, { ...auditContext(req), entityType: 'backup', action: 'backup_password_set', description: 'Backup password set: copies in the extra folder are encrypted' });
+    res.status(201).json(successResponse({ recovery_key: recoveryKey }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.put('/password', async (req, res, next) => {
+  try {
+    await assertLicensed();
+    await changeBackupPassword({ current: req.body?.current, password: req.body?.password });
+    await createAuditLog(db, { ...auditContext(req), entityType: 'backup', action: 'backup_password_changed', description: 'Backup password changed' });
+    res.json(successResponse({ changed: true }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.post('/recovery-key', async (req, res, next) => {
+  try {
+    await assertLicensed();
+    const { recoveryKey } = await newRecoveryKey({ password: req.body?.password });
+    await createAuditLog(db, { ...auditContext(req), entityType: 'backup', action: 'backup_recovery_key_renewed', description: 'New backup recovery key made' });
+    res.status(201).json(successResponse({ recovery_key: recoveryKey }));
   } catch (error) {
     handleRouteError(error, res, next);
   }

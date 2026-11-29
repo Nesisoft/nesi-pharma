@@ -12,6 +12,14 @@
  *   <data>/backup-settings.json   schedule, retention, extra copy folder
  *   <data>/backup-status.json     last results, for the status page
  *   <data>/restore-pending.json   only while a restore runs (crash recovery)
+ *   <data>/backup-key.json        the key of encrypted copies (backupEncryption.js)
+ *
+ * Copies in the extra folder are encrypted (1.5.0, owner's decision): none
+ * is made there until a backup password is set (BACKUP_PASSWORD_REQUIRED),
+ * and an encrypted copy (name ending .db.enc) is restored by decrypting it
+ * into restore-staging first, with this PC's key or the backup password /
+ * recovery key of the PC that made it (backup_password). Backups on this PC
+ * and safety copies stay plain .db files.
  *
  * Restore copies a backup INTO the live database with the same backup API.
  * SQLite does that in one write transaction with a rollback journal, so a
@@ -36,6 +44,19 @@ import { runInMaintenance, isInMaintenance, getInFlightCount } from '../middlewa
 import { ApiError, createAuditLog } from '../utils/helpers.js';
 import { createLogger } from '../utils/logger.js';
 import { effectiveFeatures } from './entitlement.js';
+import {
+  ENCRYPTED_SUFFIX,
+  isEncryptedHeader,
+  loadBackupKey,
+  setUpBackupKey,
+  changeBackupPassword as changeKeyPassword,
+  renewRecoveryKey,
+  encryptBackupFile,
+  readEncryptedHeader,
+  keyForBackup,
+  decryptBackupFile,
+  decryptedSha256,
+} from './backupEncryption.js';
 
 const log = createLogger('backups');
 
@@ -80,8 +101,9 @@ const PAGES_PER_STEP = Number.parseInt(process.env.ADUROFIE_TEST_BACKUP_PAGES_PE
 // The journal mode the app runs the live database in (ROADMAP 1.4 may change it)
 const APP_JOURNAL_MODE = 'delete';
 
-// adurofie-20261105-143012-auto-1a2b3c.db (a clash gets -2, -3, ...)
-const FILE_PATTERN = /^adurofie-(\d{8})-(\d{6})-(auto|manual|pre-update|pre-restore)-([0-9a-f]{6})(?:-(\d+))?\.db$/;
+// adurofie-20261105-143012-auto-1a2b3c.db (a clash gets -2, -3, ...); an
+// encrypted copy in the extra folder adds .enc
+const FILE_PATTERN = /^adurofie-(\d{8})-(\d{6})-(auto|manual|pre-update|pre-restore)-([0-9a-f]{6})(?:-(\d+))?\.db(\.enc)?$/;
 const PARTIAL_SUFFIXES = ['.partial', '.partial-journal'];
 const SQLITE_HEADER = 'SQLite format 3\u0000';
 const REQUIRED_TABLES = ['organizations', 'users', 'products', 'sales', 'knex_migrations'];
@@ -117,6 +139,7 @@ function getFolders() {
     settingsFile: path.join(dataDir, 'backup-settings.json'),
     statusFile: path.join(dataDir, 'backup-status.json'),
     pendingRestoreFile: path.join(dataDir, 'restore-pending.json'),
+    keyFile: path.join(dataDir, 'backup-key.json'),
   };
 }
 
@@ -260,7 +283,7 @@ export function parseBackupName(name) {
   if (!match) {
     return null;
   }
-  const [, day, time, kind, installId] = match;
+  const [, day, time, kind, installId, , encrypted] = match;
   const createdAt = new Date(
     Number(day.slice(0, 4)),
     Number(day.slice(4, 6)) - 1,
@@ -272,7 +295,7 @@ export function parseBackupName(name) {
   if (Number.isNaN(createdAt.getTime())) {
     return null;
   }
-  return { kind, installId, createdAt };
+  return { kind, installId, createdAt, encrypted: Boolean(encrypted) };
 }
 
 // What Windows reports for a network folder or drive that doesn't answer
@@ -471,6 +494,9 @@ export async function saveSettings(patch = {}) {
       } catch (error) {
         throw new ApiError(400, 'FOLDER_NOT_WRITABLE', describeFsError(error, folder));
       }
+      if (!(await loadBackupKey(getFolders().keyFile))) {
+        throw new ApiError(409, 'BACKUP_PASSWORD_REQUIRED', 'Set a backup password first: copies in the extra folder are encrypted with it.');
+      }
       next.mirrorFolder = folder;
     }
   }
@@ -559,6 +585,7 @@ async function listBackupFiles(folder) {
         installId: parsed.installId,
         createdAt: parsed.createdAt.toISOString(),
         sizeBytes: stat.size,
+        encrypted: parsed.encrypted,
       });
     } catch {
       // Deleted while listing
@@ -995,8 +1022,13 @@ async function describeFile(file) {
  */
 async function copyToMirror(file, settings, { folderTimeoutMs = FOLDER_RESPONSE_TIMEOUT_MS } = {}) {
   const folder = settings.mirrorFolder;
-  const target = path.join(folder, path.basename(file));
+  const target = path.join(folder, path.basename(file) + ENCRYPTED_SUFFIX);
   const partial = target + '.partial';
+  // Encrypted with this PC's key: none until a backup password is set
+  const key = await loadBackupKey(getFolders().keyFile);
+  if (!key) {
+    return { ok: false, folder, file: null, code: 'BACKUP_PASSWORD_REQUIRED', error: 'Set a backup password in Settings > Backup: copies in the extra folder are encrypted with it.' };
+  }
   try {
     await checkFolderWritable(folder, { timeoutMs: folderTimeoutMs });
     const size = (await fsp.stat(file)).size;
@@ -1009,9 +1041,10 @@ async function copyToMirror(file, settings, { folderTimeoutMs = FOLDER_RESPONSE_
       folderTimeoutMs,
       folderTimedOut()
     );
-    await fsp.copyFile(file, partial);
+    await encryptBackupFile(file, partial, key, { name: path.basename(file) });
     await syncFile(partial);
-    const [original, copy] = await Promise.all([sha256(file), sha256(partial)]);
+    // The copy decrypts to the backup, byte for byte
+    const [original, copy] = await Promise.all([sha256(file), decryptedSha256(partial, key.dataKey)]);
     if (original !== copy) {
       throw new Error('The copy doesn\'t match the original');
     }
@@ -1477,9 +1510,21 @@ function errorForReadFailure(error) {
  * they won't be able to sign in afterwards.
  * Throws ApiError with a code the UI shows as a message.
  */
-export async function inspectBackup(filePath, { user = null } = {}) {
+export async function inspectBackup(filePath, { user = null, backupPassword = null } = {}) {
   const chosen = await precheckBackupFile(filePath);
-  return describeBackupFile(chosen.path, chosen, { user });
+  if (!chosen.encrypted) {
+    return describeBackupFile(chosen.path, chosen, { user });
+  }
+  // Encrypted: read a decrypted copy in restore-staging, then remove it
+  const { staging } = getFolders();
+  await fsp.mkdir(staging, { recursive: true });
+  const temp = path.join(staging, `inspect-${crypto.randomBytes(6).toString('hex')}.db`);
+  try {
+    await decryptChosenBackup(chosen, temp, backupPassword);
+    return await describeBackupFile(temp, chosen, { user });
+  } finally {
+    await fsp.rm(temp, { force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -1521,6 +1566,19 @@ async function precheckBackupFile(filePath) {
   } catch (error) {
     throw errorForReadFailure(error);
   }
+  if (isEncryptedHeader(header)) {
+    const { header: encryption } = await readEncryptedHeader(file);
+    const parsedName = parseBackupName(path.basename(file));
+    return {
+      name: path.basename(file),
+      path: file,
+      sizeBytes: size,
+      modifiedAt: new Date(Number(stat.mtimeMs)).toISOString(),
+      createdAt: parsedName ? parsedName.createdAt.toISOString() : encryption.createdAt || null,
+      kind: parsedName?.kind || null,
+      encrypted: true,
+    };
+  }
   if (header.subarray(0, 16).toString('latin1') !== SQLITE_HEADER) {
     throw errorForReadFailure({ code: 'SQLITE_NOTADB' });
   }
@@ -1535,7 +1593,21 @@ async function precheckBackupFile(filePath) {
     modifiedAt: new Date(Number(stat.mtimeMs)).toISOString(),
     createdAt: parsed ? parsed.createdAt.toISOString() : null,
     kind: parsed?.kind || null,
+    encrypted: false,
   };
+}
+
+/**
+ * Decrypt an encrypted backup into `target` (a plain .db file): with this
+ * PC's key if it made it, else with backupPassword (the backup password or
+ * the recovery key of the PC that did)
+ */
+async function decryptChosenBackup(chosen, target, backupPassword) {
+  const folders = getFolders();
+  const { header, prefixBytes, size } = await readEncryptedHeader(chosen.path);
+  const dataKey = await keyForBackup(header, { localKey: await loadBackupKey(folders.keyFile), secret: backupPassword });
+  await requireFreeSpace(path.dirname(target), size, 'opening an encrypted backup');
+  await decryptBackupFile(chosen.path, target, { dataKey, header, prefixBytes, size });
 }
 
 /**
@@ -1763,7 +1835,7 @@ async function auditRestore({ preview, safetyCopy, actor, finishedAtStart = fals
  *   to make sure the PC is still not set up)
  * - ownRequests: in-flight requests belonging to the caller (1 from a route)
  */
-export async function restoreBackup(filePath, { actor = null, user = null, setupLogin = null, beforeRestore = null, ownRequests = 0 } = {}) {
+export async function restoreBackup(filePath, { actor = null, user = null, setupLogin = null, beforeRestore = null, ownRequests = 0, backupPassword = null } = {}) {
   return withJobLock('restore', async () => {
     if (beforeRestore) {
       await beforeRestore();
@@ -1786,10 +1858,14 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
       await requireFreeSpace(folders.dataDir, chosen.sizeBytes + 2 * liveSize + Math.max(0, chosen.sizeBytes - liveSize), 'a restore');
       await fsp.mkdir(folders.staging, { recursive: true });
       staged = path.join(folders.staging, `${crypto.randomBytes(6).toString('hex')}.db`);
-      try {
-        await fsp.copyFile(chosen.path, staged);
-      } catch (error) {
-        throw errorForReadFailure(error);
+      if (chosen.encrypted) {
+        await decryptChosenBackup(chosen, staged, backupPassword);
+      } else {
+        try {
+          await fsp.copyFile(chosen.path, staged);
+        } catch (error) {
+          throw errorForReadFailure(error);
+        }
       }
       const preview = await describeBackupFile(staged, chosen, { user });
 
@@ -2228,7 +2304,7 @@ function isOnSameDrive(folder, dataDir) {
  * One answer for "are backups working?", shared by the Settings tab and the
  * banner: state is ok | warning | failed | damaged | off | unlicensed
  */
-export function computeHealth({ licensed, settings, status, backups, mirrorEntriesNewest, freeBytesOnDrive, databaseSize, uptimeSeconds, now = new Date() }) {
+export function computeHealth({ licensed, settings, status, backups, mirrorEntriesNewest, freeBytesOnDrive, databaseSize, uptimeSeconds, passwordSet = true, now = new Date() }) {
   const reasons = [];
   const isRegular = (e) => e.kind === 'auto' || e.kind === 'manual';
   const newest = newestNotInFuture(backups, isRegular, now);
@@ -2268,7 +2344,13 @@ export function computeHealth({ licensed, settings, status, backups, mirrorEntri
       message: `A backup is dated ${new Date(futureDated.createdAt).toDateString()}, in the future, so this PC's date or time is (or was) wrong. Check the clock in Windows Settings > Time & language.`,
     });
   }
-  if (settings.mirrorFolder) {
+  if (settings.mirrorFolder && !passwordSet) {
+    if (state === 'ok') state = 'warning';
+    reasons.push({
+      code: 'BACKUP_PASSWORD_REQUIRED',
+      message: `Set a backup password: nothing is copied to ${settings.mirrorFolder} until then, because those copies are encrypted with it.`,
+    });
+  } else if (settings.mirrorFolder) {
     const lastOk = status.lastMirrorSuccessAt ? new Date(status.lastMirrorSuccessAt).getTime() : null;
     const mirrorNewest = mirrorEntriesNewest ? new Date(mirrorEntriesNewest).getTime() : lastOk;
     if ((status.lastMirror && !status.lastMirror.ok && (!lastOk || nowMs - lastOk > 24 * 3600 * 1000)) || (mirrorNewest && nowMs - mirrorNewest > 3 * 24 * 3600 * 1000)) {
@@ -2286,6 +2368,31 @@ export function computeHealth({ licensed, settings, status, backups, mirrorEntri
   return { state, reasons, newestBackupAt: newest?.createdAt || null };
 }
 
+// ---------------------------------------------------------------------------
+// The backup password (backupEncryption.js)
+
+/** Set the backup password the first time: answers the recovery key, shown once */
+export async function setBackupPassword(password) {
+  const { dataDir, keyFile } = getFolders();
+  await fsp.mkdir(dataDir, { recursive: true });
+  const { recoveryKey } = await setUpBackupKey(keyFile, password);
+  log.info('Backup password set');
+  return { recoveryKey };
+}
+
+/** A new backup password, given the current one or the recovery key */
+export async function changeBackupPassword({ current, password }) {
+  await changeKeyPassword(getFolders().keyFile, { current, password });
+  log.info('Backup password changed');
+}
+
+/** A new recovery key, given the backup password: answers it, shown once */
+export async function newRecoveryKey({ password }) {
+  const { recoveryKey } = await renewRecoveryKey(getFolders().keyFile, { password });
+  log.info('New backup recovery key made');
+  return { recoveryKey };
+}
+
 function nextDueAt(newestAutoAt, intervalHours) {
   if (!newestAutoAt) {
     return new Date().toISOString();
@@ -2296,12 +2403,13 @@ function nextDueAt(newestAutoAt, intervalHours) {
 export async function getBackupOverview() {
   const folders = getFolders();
   const settings = await loadSettings();
-  const [status, backups, safetyCopies, licensed, free] = await Promise.all([
+  const [status, backups, safetyCopies, licensed, free, key] = await Promise.all([
     readStatus(),
     listBackupFiles(folders.backups),
     listBackupFiles(folders.safetyCopies),
     isBackupLicensed(),
     freeBytes(folders.dataDir),
+    loadBackupKey(folders.keyFile),
   ]);
   const databaseSize = (await fsp.stat(folders.databaseFile)).size;
   let mirrorNewest = null;
@@ -2323,10 +2431,14 @@ export async function getBackupOverview() {
     freeBytesOnDrive: free,
     databaseSize,
     uptimeSeconds: process.uptime(),
+    passwordSet: Boolean(key),
   });
   return {
     licensed,
     health,
+    encryption: key
+      ? { passwordSet: true, passwordSetAt: key.passwordSetAt || null, recoveryKeyAt: key.recoveryKeyAt || null }
+      : { passwordSet: false, passwordSetAt: null, recoveryKeyAt: null },
     settings: publicSettings(settings),
     choices: { intervalHours: INTERVAL_CHOICES, keepDays: KEEP_DAYS_RANGE },
     folders: { backups: folders.backups, safetyCopies: folders.safetyCopies },
