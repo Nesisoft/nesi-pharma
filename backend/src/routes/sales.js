@@ -57,6 +57,7 @@ import { cashSessionRequired } from "../services/runtimeSettings.js";
 import { assertPlanIncludes } from "../middleware/features.js";
 import { controlSettings, discountNeedsApproval } from "../services/controlSettings.js";
 import { useApproval } from "../services/approvals.js";
+import { prescribedProducts, linesNeedingPharmacist } from "../services/medicineRules.js";
 
 const router = express.Router();
 
@@ -326,6 +327,8 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 				"p.strength",
 				"p.unit_of_measure",
 				"p.requires_prescription",
+				"p.medicine_class",
+				"p.controlled_drug",
 				"p.category_id",
 				"pc.name as category_name",
 				"i.id as inventory_id",
@@ -365,6 +368,8 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 					strength: record.strength,
 					unit_of_measure: record.unit_of_measure,
 					requires_prescription: record.requires_prescription,
+					medicine_class: record.medicine_class,
+					controlled_drug: Number(record.controlled_drug) === 1,
 					category_id: record.category_id,
 					category_name: record.category_name,
 					// Aggregated values
@@ -580,6 +585,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 			payments,
 			idempotency_key,
 			approval_id,
+			pharmacist_approval_id,
 		} = req.body;
 
 		if (!Array.isArray(items) || items.length === 0) {
@@ -630,6 +636,10 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 		// More than one tender is a split payment
 		if (Array.isArray(payments) && payments.length > 1) {
 			await assertPlanIncludes(db, req.organizationId, "multiPayment", req);
+		}
+		// A sale against a prescription needs the plan's Prescriptions
+		if (prescription_id) {
+			await assertPlanIncludes(db, req.organizationId, "prescriptions", req);
 		}
 
 		const clientTotalCedis =
@@ -716,7 +726,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					.where("p.organization_id", req.organizationId)
 					.where("p.is_active", 1)
 					.whereNull("p.deleted_at")
-					.select("i.*", "p.name as product_name")
+					.select("i.*", "p.name as product_name", "p.medicine_class", "p.controlled_drug")
 					.first();
 
 				if (!batch) {
@@ -792,6 +802,26 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				});
 			}
 
+			// Prescription-only, controlled and pharmacy medicines (owner's
+			// decision, services/medicineRules.js): a prescription that lists
+			// them, or a pharmacist. A seller who is one counts as the pharmacist.
+			let pharmacistApprovedBy = null;
+			const covered = prescription_id ? await prescribedProducts(trx, req, prescription_id) : new Set();
+			const needPharmacist = linesNeedingPharmacist(pricedLines, covered);
+			if (needPharmacist.length > 0) {
+				pharmacistApprovedBy = hasPermission(req, "prescriptions.dispense")
+					? req.user.id
+					: await useApproval(trx, req, {
+							id: pharmacist_approval_id,
+							action: "pharmacist",
+							amount: subtotal,
+							usedFor: saleId,
+							requiredCode: "PHARMACIST_REQUIRED",
+							invalidCode: "PHARMACIST_APPROVAL_INVALID",
+							requiredMessage: `${needPharmacist.join(", ")} ${needPharmacist.length === 1 ? "needs" : "need"} a pharmacist (or a prescription that lists ${needPharmacist.length === 1 ? "it" : "them"}).`,
+						});
+			}
+
 			const tenders = parseTenders(payments, payment_method, total);
 			const isMixedPayment = tenders.length > 1;
 
@@ -845,6 +875,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				subtotal: toDb(subtotal),
 				discount_amount: toDb(discountTotal),
 				discount_approved_by: discountApprovedBy,
+				pharmacist_approved_by: pharmacistApprovedBy,
 				tax_amount: toDb(0),
 				total_amount: toDb(total),
 				payment_method: isMixedPayment

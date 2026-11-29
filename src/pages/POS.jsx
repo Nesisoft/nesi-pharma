@@ -17,7 +17,8 @@ import { getCurrentSession } from '@/services/cashReconciliation';
 import { getRuntimeSettings, clearRuntimeSettingsCache } from '@/services/runtimeSettings';
 import { createSale, STORE_CREDIT } from '@/services/sales';
 import { SupervisorApproval } from '@/components/common/SupervisorApproval';
-import { needsApproval } from '@/services/approvals';
+import { needsApproval, needsPharmacist } from '@/services/approvals';
+import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
 import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals } from '@/utils/cart';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
@@ -66,8 +67,11 @@ export const POS = () => {
     const [isDownloading, setIsDownloading] = useState(false);
     // Complete Sale in flight: the ref blocks a second call before the re-render disables the button
     const [isSubmitting, setIsSubmitting] = useState(false);
-    // A supervisor's approval asked for (discount above Settings' limit)
+    // An approval asked for: a supervisor's (discount above Settings' limit) or
+    // a pharmacist's (POM, controlled or P items); those given, per action,
+    // go with the retried sale
     const [approvalRequest, setApprovalRequest] = useState(null);
+    const approvalIdsRef = useRef({});
     const submittingRef = useRef(false);
     // One key per checkout, so retrying Complete Sale can't record the sale twice
     const checkoutKeyRef = useRef(null);
@@ -481,10 +485,8 @@ export const POS = () => {
             : 0;
     const creditShort = creditAsked > 0 && compareMoney(creditAsked, customerCredit) > 0;
 
-    // approvalId: a supervisor's approval of the discount (SupervisorApproval),
-    // when the server asked for one
-    const processPayment = async (approvalId) => {
-        const approval = typeof approvalId === 'string' ? approvalId : null;
+    // The approvals given so far (approvalIdsRef) go with the sale
+    const processPayment = async () => {
         // A second click (or Enter) while the sale is being saved must not create another sale
         if (submittingRef.current) return;
 
@@ -539,8 +541,10 @@ export const POS = () => {
                 items: cartItems,
                 paymentSplits: paymentSplits.map(s => ({ ...s, amount: roundMoney(s.amount) })),
                 idempotencyKey: checkoutKeyRef.current,
-                approvalId: approval,
+                approvalId: approvalIdsRef.current.discount,
+                pharmacistApprovalId: approvalIdsRef.current.pharmacist,
             });
+            approvalIdsRef.current = {};
 
             // Generate receipt data
             try {
@@ -562,6 +566,11 @@ export const POS = () => {
             loadProducts();
         } catch (error) {
             console.error('Error processing payment:', error);
+            // POM, controlled or P items without a pharmacist: one approves it here
+            if (needsPharmacist(error)) {
+                setApprovalRequest({ action: 'pharmacist', amount: subtotal, message: error.message });
+                return;
+            }
             // A discount above Settings' limit: a supervisor approves it here
             if (needsApproval(error)) {
                 setApprovalRequest({ action: 'discount', amount: discountAmount, message: error.message });
@@ -782,7 +791,7 @@ export const POS = () => {
                         >
                             <div className="flex justify-between items-start mb-2">
                             <div className="flex-1">
-                                <h4 className="font-semibold text-slate-900 dark:text-white">{product.name}</h4>
+                                <h4 className="font-semibold text-slate-900 dark:text-white">{product.name} <MedicineClassBadge product={product} /></h4>
                                 {product.generic_name && (
                                 <p className="text-sm text-slate-500">{product.generic_name}</p>
                                 )}
@@ -1261,8 +1270,9 @@ export const POS = () => {
                 request={approvalRequest}
                 onClose={() => setApprovalRequest(null)}
                 onApproved={(approval) => {
+                    approvalIdsRef.current = { ...approvalIdsRef.current, [approvalRequest.action]: approval.approval_id };
                     setApprovalRequest(null);
-                    processPayment(approval.approval_id);
+                    processPayment();
                 }}
             />
 

@@ -11,7 +11,18 @@ import { api } from "../api/client";
 export const APPROVAL_LABELS = {
 	discount: "discount",
 	refund: "refund",
+	pharmacist: "sale of medicines needing a pharmacist",
 };
+
+// Who gives each approval
+export const APPROVER_TITLES = {
+	discount: "supervisor",
+	refund: "supervisor",
+	pharmacist: "pharmacist",
+};
+
+/** A sale of POM, controlled or P items refused for want of a pharmacist (1.5.0) */
+export const needsPharmacist = (error) => error?.code === "PHARMACIST_REQUIRED" || error?.code === "PHARMACIST_APPROVAL_INVALID";
 
 /** Is this error a refusal that a supervisor's approval can lift? */
 export const needsApproval = (error) => error?.code === "APPROVAL_REQUIRED" || error?.code === "APPROVAL_INVALID";
