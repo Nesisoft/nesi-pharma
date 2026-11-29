@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FeatureLockedHint } from '@/components/common/FeatureLockedHint';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert, ExportButton } from '@/components/common';
-import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock, History } from 'lucide-react';
+import { Plus, Search, Package, AlertTriangle, Calendar, Edit3, TrendingUp, TrendingDown, Scan, Clock, ChevronDown, ChevronUp, Lock, History, PauseCircle, PlayCircle } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
@@ -27,6 +27,8 @@ import { useStockSettings } from '@/hooks/useStockSettings';
 function inventoryFilter(filter, expiringWithinDays) {
   if (filter === 'low-stock') return { status: 'low' };
   if (filter === 'expiring') return { status: 'expiring', expiring_within_days: expiringWithinDays };
+  // On hold: quarantined by hand or by a recall (1.5.0)
+  if (filter === 'held') return { status: 'held' };
   return {};
 }
 
@@ -39,6 +41,30 @@ export const Inventory = () => {
   const canAdjustStock = isFeatureEnabled('stockAdjustments');
   const canScanBarcodes = isFeatureEnabled('barcodeScanning');
   const navigate = useNavigate();
+  // Holds (1.5.0): put a batch on hold so the till can't sell it, or release it
+  const canManageBatches = hasPermission('inventory.manage_batches');
+  const [holdTarget, setHoldTarget] = useState(null);
+  const [holdText, setHoldText] = useState('');
+  const [holding, setHolding] = useState(false);
+  const submitHold = async () => {
+    const releasing = Boolean(holdTarget.hold_status);
+    if (!releasing && !holdText.trim()) {
+      toast.error('Say why the batch is put on hold');
+      return;
+    }
+    setHolding(true);
+    try {
+      await api.post(`/inventory/${holdTarget.id}/${releasing ? 'release' : 'hold'}`, releasing ? { notes: holdText || undefined } : { reason: holdText });
+      toast.success(releasing ? `Batch ${holdTarget.batch_number} released: it can be sold again` : `Batch ${holdTarget.batch_number} is on hold: the till can't sell it`);
+      setHoldTarget(null);
+      setHoldText('');
+      inventoryList.reload();
+    } catch (error) {
+      toast.error(error.message || 'Could not change the hold');
+    } finally {
+      setHolding(false);
+    }
+  };
   // A batch's stock history (Stock History page, filtered to the batch)
   const openHistory = (row) =>
     navigate(`/stock-history?product_id=${encodeURIComponent(row.product_id)}&batch_number=${encodeURIComponent(row.batch_number)}&product=${encodeURIComponent(row.product_name || '')}`);
@@ -297,7 +323,19 @@ export const Inventory = () => {
 
   const columns = [
     { header: 'Product', accessor: 'product_name' },
-    { header: 'Batch Number', accessor: 'batch_number' },
+    {
+      header: 'Batch Number',
+      render: (row) => (
+        <div>
+          <span>{row.batch_number}</span>
+          {row.hold_status && (
+            <span className="ml-2" title={row.hold_reason || ''}>
+              <Badge variant="danger" size="sm">On hold</Badge>
+            </span>
+          )}
+        </div>
+      ),
+    },
     {
       header: 'Stock',
       render: (row) => {
@@ -361,6 +399,20 @@ export const Inventory = () => {
               title="Adjust Stock"
             >
               Adjust
+            </Button>
+          )}
+          {canManageBatches && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={row.hold_status ? PlayCircle : PauseCircle}
+              onClick={() => {
+                setHoldTarget(row);
+                setHoldText('');
+              }}
+              title={row.hold_status ? 'Release from hold' : 'Put on hold (quarantine)'}
+            >
+              {row.hold_status ? 'Release' : 'Hold'}
             </Button>
           )}
         </div>
@@ -593,6 +645,7 @@ export const Inventory = () => {
                 { value: 'all', label: 'All Items' },
                 { value: 'low-stock', label: `Low or Out of Stock (${lowStockCount})` },
                 { value: 'expiring', label: `Expiring Soon (${expiringCount})` },
+                { value: 'held', label: 'On Hold' },
               ]}
             />
           </div>
@@ -768,6 +821,38 @@ export const Inventory = () => {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Hold / release a batch */}
+      <Modal
+        isOpen={Boolean(holdTarget)}
+        onClose={() => setHoldTarget(null)}
+        title={holdTarget?.hold_status ? 'Release from Hold' : 'Put on Hold'}
+        size="sm"
+      >
+        {holdTarget && (
+          <div className="space-y-4" data-testid="hold-dialog">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {holdTarget.product_name}, batch {holdTarget.batch_number} ({Number(holdTarget.quantity_in_stock)} in stock).{' '}
+              {holdTarget.hold_status
+                ? `On hold: ${holdTarget.hold_reason || 'quarantine'}. Released, it can be sold again.`
+                : "On hold, the till can't sell it until it is released. It stays in stock: it can still be disposed of or returned."}
+            </p>
+            <Input
+              label={holdTarget.hold_status ? 'Notes (optional)' : 'Why is it put on hold?'}
+              name="hold-text"
+              value={holdText}
+              onChange={(e) => setHoldText(e.target.value)}
+              placeholder={holdTarget.hold_status ? 'e.g. Checked with the supplier' : 'e.g. Damaged seal, suspected counterfeit'}
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setHoldTarget(null)}>Cancel</Button>
+              <Button variant={holdTarget.hold_status ? 'primary' : 'danger'} onClick={submitHold} disabled={holding}>
+                {holding ? 'Saving...' : holdTarget.hold_status ? 'Release' : 'Put on Hold'}
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Stock Adjustment Modal */}

@@ -105,6 +105,7 @@ export async function startTestServer({
     approvals: '../src/routes/approvals.js',
     'supplier-returns': '../src/routes/supplierReturns.js',
     expenses: '../src/routes/expenses.js',
+    recalls: '../src/routes/recalls.js',
     products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',

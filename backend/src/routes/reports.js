@@ -331,6 +331,8 @@ router.get(
     const sellable = `${SELLABLE_BATCH} AND ${ACTIVE_PRODUCT}`;
     const expired = `${EXPIRED_BATCH} AND ${ACTIVE_PRODUCT}`;
     const switchedOff = `NOT (${ACTIVE_PRODUCT})`;
+    // On hold (quarantine or recall), not expired: not sellable, reported apart
+    const held = `i.hold_status IS NOT NULL AND NOT (${EXPIRED_BATCH}) AND ${ACTIVE_PRODUCT}`;
 
     const summary = await base().first(
       db.raw(`COALESCE(SUM(CASE WHEN ${sellable} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS cost_value`, [today]),
@@ -342,7 +344,10 @@ router.get(
       db.raw(`COALESCE(SUM(CASE WHEN ${expired} THEN i.quantity_in_stock ELSE 0 END), 0) AS expired_units`, [today]),
       db.raw(`COALESCE(SUM(CASE WHEN ${switchedOff} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS inactive_cost`),
       db.raw(`COALESCE(SUM(CASE WHEN ${switchedOff} THEN i.quantity_in_stock * i.selling_price ELSE 0 END), 0) AS inactive_retail`),
-      db.raw(`COALESCE(SUM(CASE WHEN ${switchedOff} THEN i.quantity_in_stock ELSE 0 END), 0) AS inactive_units`)
+      db.raw(`COALESCE(SUM(CASE WHEN ${switchedOff} THEN i.quantity_in_stock ELSE 0 END), 0) AS inactive_units`),
+      db.raw(`COALESCE(SUM(CASE WHEN ${held} THEN i.quantity_in_stock * i.cost_price ELSE 0 END), 0) AS held_cost`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${held} THEN i.quantity_in_stock * i.selling_price ELSE 0 END), 0) AS held_retail`, [today]),
+      db.raw(`COALESCE(SUM(CASE WHEN ${held} THEN i.quantity_in_stock ELSE 0 END), 0) AS held_units`, [today])
     );
 
     const categories = await base()
@@ -379,6 +384,9 @@ router.get(
       inactiveCostValue: toApi(fromDbSum(summary.inactive_cost)),
       inactiveRetailValue: toApi(fromDbSum(summary.inactive_retail)),
       inactiveUnits: Number(summary.inactive_units) || 0,
+      heldCostValue: toApi(fromDbSum(summary.held_cost)),
+      heldRetailValue: toApi(fromDbSum(summary.held_retail)),
+      heldUnits: Number(summary.held_units) || 0,
       categoryBreakdown,
     };
   })
@@ -623,6 +631,8 @@ router.get(
         .where('p.organization_id', req.organizationId)
         .where('i.is_active', 1)
         .where('i.quantity_in_stock', '>', 0)
+        // A batch on hold isn't to be sold first (services/batchHolds.js)
+        .whereNull('i.hold_status')
         .whereNotNull('i.expiry_date'),
       scope,
       'i.branch_id'

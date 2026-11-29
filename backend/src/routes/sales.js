@@ -239,6 +239,8 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 			query
 				.where(`${alias}.branch_id`, targetBranch)
 				.where(`${alias}.is_active`, 1)
+				// Not on hold (quarantine or recall, services/batchHolds.js)
+				.whereNull(`${alias}.hold_status`)
 				.where(`${alias}.quantity_in_stock`, ">", 0)
 				.where((q) => q.whereNull(`${alias}.expiry_date`).orWhere(`${alias}.expiry_date`, "").orWhere(`${alias}.expiry_date`, ">=", onDate));
 		// Products of the organization with sellable stock in this branch
@@ -734,6 +736,13 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 						400,
 						"INVENTORY_ERROR",
 						`Inventory not found for batch ${line.batch_number}`
+					);
+				}
+				if (batch.hold_status) {
+					throw new ApiError(
+						400,
+						"BATCH_ON_HOLD",
+						`${batch.product_name} batch ${batch.batch_number} is on hold (${batch.hold_reason || "quarantine"}) and cannot be sold`
 					);
 				}
 				if (isExpired(batch.expiry_date, saleDay)) {

@@ -142,6 +142,7 @@ export const DOCUMENT_TYPES = Object.freeze({
   stock_take: { table: 'stock_takes', column: 'stock_take_number', prefix: 'ST', scope: 'branch_id', label: 'stock take' },
   supplier_return: { table: 'supplier_returns', column: 'return_number', prefix: 'SR', scope: 'organization_id', label: 'supplier return' },
   expense: { table: 'expenses', column: 'expense_number', prefix: 'EXP', scope: 'organization_id', label: 'expense' },
+  recall: { table: 'recalls', column: 'recall_number', prefix: 'RC', scope: 'organization_id', label: 'recall' },
 });
 
 // How many numbers already in use nextDocumentNumber() steps over before it

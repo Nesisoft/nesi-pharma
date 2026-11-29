@@ -18,6 +18,7 @@ import { StockHistory } from './pages/StockHistory';
 import { StockTake } from './pages/StockTake';
 import { AccountsPayable } from './pages/AccountsPayable';
 import { Expenses } from './pages/Expenses';
+import { Recalls } from './pages/Recalls';
 import { LowStockAlerts } from './pages/LowStockAlerts';
 import { AuditTrail } from './pages/AuditTrail';
 import { Settings } from './pages/Settings';
@@ -201,6 +202,14 @@ export const router = createHashRouter([
     element: (
       <ProtectedRoute>
         <AccountsPayable />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/recalls',
+    element: (
+      <ProtectedRoute>
+        <Recalls />
       </ProtectedRoute>
     ),
   },

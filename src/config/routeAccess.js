@@ -15,6 +15,7 @@ export const ROUTE_PERMISSIONS = {
   '/inventory': ['inventory.view'],
   '/stock-history': ['inventory.view'],
   '/stock-take': ['inventory.stock_take', 'inventory.approve_stock_take'],
+  '/recalls': ['inventory.view', 'inventory.manage_batches'],
   '/customers': ['customers.view'],
   '/prescriptions': ['prescriptions.view'],
   '/reports': ['reports.view_basic', 'reports.view_advanced', 'reports.view_financial'],
