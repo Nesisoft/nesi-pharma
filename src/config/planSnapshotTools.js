@@ -9,7 +9,7 @@
 import { APP_FEATURE_KEYS, PLAN_LIMIT_KEYS } from '../../backend/src/constants/features.js';
 
 // The licence server installed apps use (.env.production, electron/licenceServer.js)
-export const DEFAULT_LICENCE_SERVER = 'https://pharma.nesisoft.com';
+export const DEFAULT_LICENCE_SERVER = 'https://adurofie.nesisoft.com';
 export const PLANS_PATH = '/api/public/license/plans';
 
 // The admin platform's plan that a PC without a licence uses

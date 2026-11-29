@@ -204,10 +204,13 @@ changes to backups/restore (they rely on Windows file locking).
   Windows 11 25H2 PC; intermittent elsewhere). Test a new installer with a fresh install,
   not only an upgrade: upgrades skip that code path.
 - `VITE_LICENSE_API_URL` is baked in at build time: `.env.production` sets
-  `https://pharma.nesisoft.com` (the admin platform's site, which forwards `/api` to its
+  `https://adurofie.nesisoft.com` (the admin platform's site, which forwards `/api` to its
   server) for every `vite build`; `npm run dev` uses `.env` (default
   `http://localhost:3300`). Installed apps keep the address they were built with, so it
-  must stay stable.
+  must stay stable. Apps built before 1.5.0 used `https://pharma.nesisoft.com`, retired on
+  2026-11-29 (owner's decision): they can't reach the licence server (checks count as
+  unreachable, activation fails, and a signed licence falls to the free plan when its
+  60-day lease ends), so they must be updated to a 1.5.0+ build.
 - Releases go to the public `Nesisoft/adurofie-pms-releases` repository
   (`build.publish`, drafts; `npm run release:win` with `GH_TOKEN`), not this private one.
   The admin platform's landing page and the app's auto-update read its latest published
@@ -228,11 +231,11 @@ changes to backups/restore (they rely on Windows file locking).
   are a recorded answer (`backend/src/constants/plansSnapshot.json`, also the backend's free
   plan until it first reaches the server): before each release run
   `npm run plans:check`, and `npm run plans:snapshot` if the live plans changed (never in
-  CI, never by hand). A plan feature new in this app (Expenses, 1.5.0) is missing from the
-  recorded plans until the admin platform's feature catalogue and Tier Configs have it:
-  `NOT_YET_RECORDED` in `src/config/__tests__/builtinPlans.test.js` lists it, and
-  `plans:check` reports it; once the admin platform has it, run `plans:snapshot` and empty
-  the list. The table
+  CI, never by hand). A plan feature new in this app is missing from the recorded plans
+  until the admin platform's feature catalogue and Tier Configs have it: list it in
+  `NOT_YET_RECORDED` in `src/config/__tests__/builtinPlans.test.js` (`plans:check`
+  reports it too); once the admin platform has it, run `plans:snapshot` and empty the list.
+  The table
   lists only features this app implements (`APP_FEATURE_KEYS` in `src/config/features.js`).
   - Never type a plan name into a page ("Standard or higher"): a locked feature's message
     comes from `useUpgradeHint` / `FeatureLockedHint` / `FeatureUpgradePage`

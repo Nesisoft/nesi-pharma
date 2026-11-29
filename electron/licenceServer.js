@@ -8,8 +8,9 @@
  */
 
 // Installed apps: the same address as .env.production. Installed apps keep
-// it for good, so it must stay stable.
-export const PACKAGED_LICENSE_API_URL = 'https://pharma.nesisoft.com';
+// it for good, so it must stay stable. (Before 1.5.0: pharma.nesisoft.com,
+// retired on 2026-11-29: those apps must be updated to reach the server.)
+export const PACKAGED_LICENSE_API_URL = 'https://adurofie.nesisoft.com';
 
 // Development runs: the admin platform's local server (as .env.example)
 export const DEV_LICENSE_API_URL = 'http://localhost:3300';

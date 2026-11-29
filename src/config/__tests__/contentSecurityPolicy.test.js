@@ -8,7 +8,7 @@ const directives = (policy) =>
   }));
 
 describe('the built app\'s Content Security Policy', () => {
-  const policy = directives(buildContentSecurityPolicy({ licenceApiUrl: 'https://pharma.nesisoft.com/api' }));
+  const policy = directives(buildContentSecurityPolicy({ licenceApiUrl: 'https://adurofie.nesisoft.com/api' }));
 
   it('runs only the app\'s own scripts: no inline scripts, no eval, nothing from the internet', () => {
     expect(policy['script-src']).toEqual(["'self'", 'file:']);
@@ -17,7 +17,7 @@ describe('the built app\'s Content Security Policy', () => {
   });
 
   it('talks only to the local backend (any port) and the licence server', () => {
-    expect(policy['connect-src']).toEqual(["'self'", 'http://127.0.0.1:*', 'http://localhost:*', 'https://pharma.nesisoft.com']);
+    expect(policy['connect-src']).toEqual(["'self'", 'http://127.0.0.1:*', 'http://localhost:*', 'https://adurofie.nesisoft.com']);
   });
 
   it('leaves the licence server out when its address is not a URL', () => {

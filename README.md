@@ -76,7 +76,7 @@ with that runtime (`scripts/verify-package.js`): it starts, makes a backup and r
 on a fresh install, or the build stops. Build with Node.js 22, the same major version as
 the bundled runtime, or the build stops.
 
-Builds talk to the licence server at https://pharma.nesisoft.com (`.env.production`, baked
+Builds talk to the licence server at https://adurofie.nesisoft.com (`.env.production`, baked
 in at build time); `npm run dev` uses `.env` instead (the local admin platform).
 
 ## Publishing a release

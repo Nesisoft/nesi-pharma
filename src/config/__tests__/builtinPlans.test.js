@@ -21,9 +21,9 @@ const SNAPSHOT_FILE = path.resolve('backend/src/constants/plansSnapshot.json');
 const appFeaturesOn = (plan) => APP_FEATURE_KEYS.filter((key) => plan.features[key] === true).sort();
 
 // Features of this app newer than the recorded plans: the admin platform gets
-// them in its feature catalogue and Tier Configs first (Expenses, 1.5.0).
+// them in its feature catalogue and Tier Configs first.
 // Once it has them, run `npm run plans:snapshot` and empty this list.
-const NOT_YET_RECORDED = ['expenses'];
+const NOT_YET_RECORDED = [];
 const RECORDED_APP_FEATURES = APP_FEATURE_KEYS.filter((key) => !NOT_YET_RECORDED.includes(key));
 
 function envProductionValue(name) {

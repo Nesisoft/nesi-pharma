@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { isLicenceServerRequest, relayLicenceRequest } from '../../../electron/licenceRelay.js';
 
-const SERVER = 'https://pharma.nesisoft.com';
+const SERVER = 'https://adurofie.nesisoft.com';
 
 describe('Licence request relay', () => {
   it('only sends requests to the licence server\'s public licence API', () => {
