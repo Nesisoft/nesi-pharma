@@ -140,6 +140,8 @@ export const DOCUMENT_TYPES = Object.freeze({
   supplier_invoice: { table: 'supplier_invoices', column: 'invoice_number', prefix: 'SI', scope: 'organization_id', label: 'supplier invoice' },
   supplier_payment: { table: 'supplier_payments', column: 'payment_reference', prefix: 'PAY', scope: 'organization_id', label: 'supplier payment' },
   stock_take: { table: 'stock_takes', column: 'stock_take_number', prefix: 'ST', scope: 'branch_id', label: 'stock take' },
+  supplier_return: { table: 'supplier_returns', column: 'return_number', prefix: 'SR', scope: 'organization_id', label: 'supplier return' },
+  expense: { table: 'expenses', column: 'expense_number', prefix: 'EXP', scope: 'organization_id', label: 'expense' },
 });
 
 // How many numbers already in use nextDocumentNumber() steps over before it

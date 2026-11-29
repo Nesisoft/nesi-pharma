@@ -20,6 +20,12 @@ const SNAPSHOT_FILE = path.resolve('backend/src/constants/plansSnapshot.json');
 
 const appFeaturesOn = (plan) => APP_FEATURE_KEYS.filter((key) => plan.features[key] === true).sort();
 
+// Features of this app newer than the recorded plans: the admin platform gets
+// them in its feature catalogue and Tier Configs first (Expenses, 1.5.0).
+// Once it has them, run `npm run plans:snapshot` and empty this list.
+const NOT_YET_RECORDED = ['expenses'];
+const RECORDED_APP_FEATURES = APP_FEATURE_KEYS.filter((key) => !NOT_YET_RECORDED.includes(key));
+
 function envProductionValue(name) {
   const file = fs.readFileSync(path.resolve('.env.production'), 'utf8');
   const line = file.split(/\r?\n/).find((entry) => entry.trim().startsWith(`${name}=`));
@@ -28,12 +34,14 @@ function envProductionValue(name) {
 
 describe('Built-in plans (the plans snapshot)', () => {
   it('is a whole answer this app can use: plans with all three limits, the free plan, every app feature', () => {
-    expect(plansDataProblems(BUILTIN_PLANS_RESPONSE)).toEqual([]);
+    expect(plansDataProblems(BUILTIN_PLANS_RESPONSE)).toEqual(
+      NOT_YET_RECORDED.length ? [`The feature catalogue is missing features this app has: ${NOT_YET_RECORDED.join(', ')}.`] : []
+    );
     for (const plan of BUILTIN_PLANS_RESPONSE.plans) {
       expect(isCompletePlan(plan.limits)).toBe(true);
     }
     const catalogue = BUILTIN_PLANS_RESPONSE.features.map((feature) => feature.key);
-    expect(APP_FEATURE_KEYS.filter((key) => !catalogue.includes(key))).toEqual([]);
+    expect(APP_FEATURE_KEYS.filter((key) => !catalogue.includes(key))).toEqual(NOT_YET_RECORDED);
   });
 
   it('was recorded from the licence server installed apps use, and says when', () => {
@@ -91,7 +99,7 @@ describe('Built-in plans (the plans snapshot)', () => {
         name: 'Professional',
         price: '1500',
         limits: { users: 9, branches: 3, products: 500 },
-        features: [...APP_FEATURE_KEYS]
+        features: [...RECORDED_APP_FEATURES]
           .filter((key) => !['suppliers', 'purchaseOrders', 'goodsReceiving', 'supplierInvoicing'].includes(key))
           .sort(),
       },
@@ -99,7 +107,7 @@ describe('Built-in plans (the plans snapshot)', () => {
         name: 'Enterprise',
         price: '3000',
         limits: { users: -1, branches: -1, products: -1 },
-        features: [...APP_FEATURE_KEYS].sort(),
+        features: [...RECORDED_APP_FEATURES].sort(),
       },
     });
   });

@@ -10,6 +10,7 @@ import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, moneySq
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
+import { AGING_BUCKETS, buildAging, agingRowToApi, supplierCredits } from '../services/payables.js';
 
 const router = express.Router();
 
@@ -142,6 +143,39 @@ router.get('/statistics', requirePermission('supplier_invoices.view'), async (re
     }));
   } catch (error) {
     next(error);
+  }
+});
+
+
+// GET /api/v1/supplier-invoices/aging - what is owed to each supplier, by how
+// long past due (services/payables.js), on ?as_of= (default today), for the
+// user's branch (another branch of the organization for admins, ?branch_id=),
+// with each supplier's unused credit from returns
+router.get('/aging', requirePermission('supplier_invoices.view'), async (req, res, next) => {
+  try {
+    const scope = await reportScope(db, req, 'supplier invoices');
+    const asOf = queryText(req.query.as_of) || today();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'as_of must be a date (YYYY-MM-DD)');
+    }
+    const query = db('supplier_invoices as si')
+      .join('suppliers as s', 'si.supplier_id', 's.id')
+      .where('si.organization_id', scope.organizationId)
+      .whereIn('si.status', ['posted', 'partial'])
+      .where('si.balance_due', '>', 0)
+      .select('si.supplier_id', 's.name as supplier_name', 'si.balance_due', 'si.invoice_date', 'si.due_date');
+    whereInScope(query, scope, 'si.branch_id');
+    const rows = (await query).map((row) => ({ ...row, balance_due: fromDbOr0(row.balance_due) }));
+    const credits = await supplierCredits(db, scope.organizationId, [...new Set(rows.map((row) => row.supplier_id))]);
+    const aging = buildAging(rows, credits, asOf);
+    res.json(successResponse({
+      as_of: aging.as_of,
+      buckets: AGING_BUCKETS,
+      suppliers: aging.suppliers.map(agingRowToApi),
+      totals: agingRowToApi(aging.totals),
+    }));
+  } catch (error) {
+    handleRouteError(error, res, next);
   }
 });
 

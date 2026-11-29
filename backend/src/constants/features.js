@@ -32,6 +32,9 @@ export const FEATURE_MODULES = {
   PURCHASE_ORDERS: 'purchaseOrders',
   GOODS_RECEIVING: 'goodsReceiving',
   SUPPLIER_INVOICING: 'supplierInvoicing',
+  // Expenses (1.5.0): a plan feature of its own (owner's decision); plans
+  // get it in the admin platform's Tier Configs
+  EXPENSES: 'expenses',
   // Tier-restricted features
   DASHBOARD_ANALYTICS: 'dashboardAnalytics',
   SALES_REFUND: 'salesRefund',

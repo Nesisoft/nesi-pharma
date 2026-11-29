@@ -22,6 +22,8 @@ import {
   FileSpreadsheet,
   History,
   ClipboardCheck,
+  Landmark,
+  Banknote,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useFeature } from '@/hooks/useFeature';
@@ -47,6 +49,7 @@ export const Sidebar = ({ isOpen }) => {
   const { isEnabled: hasExpiryAlerts } = useFeature(FEATURES.MODULES.EXPIRY_ALERTS);
   const { isEnabled: hasLowStockAlerts } = useFeature(FEATURES.MODULES.LOW_STOCK_ALERTS);
   const { isEnabled: hasStockAdjustments } = useFeature(FEATURES.MODULES.STOCK_ADJUSTMENTS);
+  const { isEnabled: hasExpenses } = useFeature(FEATURES.MODULES.EXPENSES);
   const { isEnabled: hasPurchaseOrders } = useFeature(FEATURES.MODULES.PURCHASE_ORDERS);
   const { isEnabled: hasGoodsReceiving } = useFeature(FEATURES.MODULES.GOODS_RECEIVING);
   const { isEnabled: hasSupplierInvoicing } = useFeature(FEATURES.MODULES.SUPPLIER_INVOICING);
@@ -97,6 +100,8 @@ export const Sidebar = ({ isOpen }) => {
     { id: 'purchase-orders', label: 'Purchase Orders', icon: ShoppingBag, path: '/purchase-orders', alwaysShow: false, feature: hasPurchaseOrders },
     { id: 'goods-receiving', label: 'Goods Receiving', icon: PackageCheck, path: '/goods-receiving', alwaysShow: false, feature: hasGoodsReceiving },
     { id: 'supplier-invoices', label: 'Supplier Invoices', icon: FileSpreadsheet, path: '/supplier-invoices', alwaysShow: false, feature: hasSupplierInvoicing },
+    { id: 'accounts-payable', label: 'Accounts Payable', icon: Landmark, path: '/accounts-payable', alwaysShow: false, feature: hasSupplierInvoicing },
+    { id: 'expenses', label: 'Expenses', icon: Banknote, path: '/expenses', alwaysShow: false, feature: hasExpenses },
   ];
 
   const otherItems = [

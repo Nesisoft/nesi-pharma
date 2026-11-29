@@ -56,6 +56,10 @@ export const PERMISSION_LABELS = {
 	"pos.approve_discounts": "Approve Large Discounts",
 	"sales.approve_refunds": "Approve Large Refunds",
 	"cash_sessions.review_variances": "Review Till Differences",
+	"supplier_returns.view": "View Returns to Suppliers",
+	"supplier_returns.manage": "Return Stock to Suppliers and Use Their Credit",
+	"expenses.view": "View Expenses",
+	"expenses.manage": "Record and Void Expenses",
 
 	// Suppliers
 	"suppliers.view": "View Suppliers",
@@ -173,7 +177,10 @@ export const PERMISSION_GROUPS = {
 		"supplier_invoices.void",
 		"supplier_payments.view",
 		"supplier_payments.create",
+		"supplier_returns.view",
+		"supplier_returns.manage",
 	],
+	Expenses: ["expenses.view", "expenses.manage"],
 	"Cash Sessions": ["cash_sessions.view_all", "cash_sessions.close_others", "cash_sessions.pay_in_out", "cash_sessions.review_variances"],
 	Customers: [
 		"customers.view",

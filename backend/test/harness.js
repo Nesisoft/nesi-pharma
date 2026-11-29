@@ -103,6 +103,8 @@ export async function startTestServer({
     inventory: '../src/routes/inventory.js',
     'stock-takes': '../src/routes/stockTakes.js',
     approvals: '../src/routes/approvals.js',
+    'supplier-returns': '../src/routes/supplierReturns.js',
+    expenses: '../src/routes/expenses.js',
     products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',
