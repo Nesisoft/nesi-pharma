@@ -10,7 +10,7 @@
  *                            what changed (review it before committing)
  *
  * It asks GET <server>/api/public/license/plans, where <server> is
- * LICENSE_API_URL or https://pharma.nesisoft.com (the address installed apps
+ * LICENSE_API_URL or https://adurofie.nesisoft.com (the address installed apps
  * use). Never run it in CI or from a test: the server on Render can take
  * about a minute to wake up, and CI must not depend on it.
  */
