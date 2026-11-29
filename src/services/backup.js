@@ -43,22 +43,29 @@ export async function updateBackupSettings(changes) {
 	return response.data;
 }
 
-export async function inspectBackup(path) {
-	const response = await api.post("/backups/inspect", { path });
+// backupPassword: the backup password or recovery key of an encrypted copy
+// (1.5.0); not needed on the PC that made it
+const withBackupPassword = (body, backupPassword) => (backupPassword ? { ...body, backup_password: backupPassword } : body);
+
+/** Is this error an encrypted backup asking for its backup password? */
+export const needsBackupPassword = (error) => error?.code === "BACKUP_PASSWORD_NEEDED" || error?.code === "BACKUP_PASSWORD_WRONG";
+
+export async function inspectBackup(path, backupPassword = null) {
+	const response = await api.post("/backups/inspect", withBackupPassword({ path }, backupPassword));
 	return response.data;
 }
 
 /**
  * Replace all data with the backup. The backend signs everyone out.
  */
-export async function restoreBackup(path, password) {
-	const response = await api.post("/backups/restore", { path, password });
+export async function restoreBackup(path, password, backupPassword = null) {
+	const response = await api.post("/backups/restore", withBackupPassword({ path, password }, backupPassword));
 	return response.data;
 }
 
 // First-run setup on a new PC (no one is signed in yet)
-export async function inspectSetupBackup(path) {
-	const response = await api.post("/setup/restore/inspect", { path });
+export async function inspectSetupBackup(path, backupPassword = null) {
+	const response = await api.post("/setup/restore/inspect", withBackupPassword({ path }, backupPassword));
 	return response.data;
 }
 
@@ -66,8 +73,26 @@ export async function inspectSetupBackup(path) {
  * username/password: an administrator account in the backup, so nobody
  * restores data they then can't open
  */
-export async function restoreSetupBackup(path, username, password) {
-	const response = await api.post("/setup/restore", { path, username, password });
+export async function restoreSetupBackup(path, username, password, backupPassword = null) {
+	const response = await api.post("/setup/restore", withBackupPassword({ path, username, password }, backupPassword));
+	return response.data;
+}
+
+/** Set the backup password the first time: { recovery_key }, shown once */
+export async function setBackupPassword(password) {
+	const response = await api.post("/backups/password", { password });
+	return response.data;
+}
+
+/** current: the backup password or the recovery key */
+export async function changeBackupPassword(current, password) {
+	const response = await api.put("/backups/password", { current, password });
+	return response.data;
+}
+
+/** A new recovery key, given the backup password: { recovery_key } */
+export async function newBackupRecoveryKey(password) {
+	const response = await api.post("/backups/recovery-key", { password });
 	return response.data;
 }
 
@@ -97,7 +122,7 @@ export async function chooseBackupFile({ defaultPath } = {}) {
 		properties: ["openFile"],
 		// .json too: old-style backups then get an explanation, not an empty folder
 		filters: [
-			{ name: "Adurofie PMS backups", extensions: ["db", "json"] },
+			{ name: "Adurofie PMS backups", extensions: ["db", "enc", "json"] },
 			{ name: "All files", extensions: ["*"] },
 		],
 	});

@@ -186,6 +186,8 @@ describe('Backup when the app closes', () => {
 
     beforeEach(async () => {
       mirror = makeTempDir('adurofie-close-usb-');
+      // Copies in the extra folder are encrypted: a backup password first
+      if (!fs.existsSync(path.join(dataDir, 'backup-key.json'))) await backups.setBackupPassword('Close-backup-pass-1');
       await saveSettings({ mirrorFolder: mirror });
       installId = JSON.parse(fs.readFileSync(path.join(dataDir, 'backup-settings.json'), 'utf8')).installId;
     });
@@ -199,7 +201,7 @@ describe('Backup when the app closes', () => {
 
       assert.equal(result.ran, true);
       assert.equal(result.mirror.ok, true, JSON.stringify(result.mirror));
-      assert.ok(fs.existsSync(path.join(mirror, result.name)));
+      assert.ok(fs.existsSync(path.join(mirror, result.name + '.enc')));
       assert.deepEqual(stages, [{ stage: 'backup' }, { stage: 'mirror', folder: mirror }]);
       assert.equal(status().lastClose.mirror.ok, true);
     });
@@ -233,7 +235,7 @@ describe('Backup when the app closes', () => {
 
       assert.equal(result.ran, true);
       assert.equal(result.mirror, null);
-      assert.ok(!fs.existsSync(path.join(mirror, result.name)));
+      assert.ok(!fs.existsSync(path.join(mirror, result.name + '.enc')));
     });
 
     it('a USB drive that was unplugged fails fast, and the backup on this PC is kept', async () => {

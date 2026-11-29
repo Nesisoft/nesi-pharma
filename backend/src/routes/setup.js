@@ -250,7 +250,8 @@ async function initializeSystem(req, res) {
 router.post('/restore/inspect', async (req, res, next) => {
   try {
     await assertNotInitialized();
-    res.json(successResponse(await inspectBackup(req.body?.path)));
+    // backup_password: the backup password or recovery key of an encrypted copy
+    res.json(successResponse(await inspectBackup(req.body?.path, { backupPassword: req.body?.backup_password || null })));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -266,11 +267,12 @@ router.post('/restore/inspect', async (req, res, next) => {
  */
 router.post('/restore', async (req, res, next) => {
   try {
-    const { path: filePath, username, password } = req.body || {};
+    const { path: filePath, username, password, backup_password: backupPassword } = req.body || {};
     const result = await restoreBackup(filePath, {
       beforeRestore: assertNotInitialized,
       setupLogin: { username, password },
       ownRequests: 1,
+      backupPassword: backupPassword || null,
     });
     clearSetupCache();
     log.info({ file: result.restored.file.path }, 'First-run restore finished');

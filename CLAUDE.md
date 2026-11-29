@@ -581,6 +581,22 @@ changes to backups/restore (they rely on Windows file locking).
   - Paid tier only: the backend reads `system_settings.feature_config.backupRestore`, the
     same flag as the UI; restoring a file in `safety-copies/` (the undo) is exempt. The
     pre-update safety copy runs on every tier.
+  - Encrypted copies (1.5.0, `backend/src/services/backupEncryption.js`; owner's decisions):
+    only the copies in the extra folder are encrypted (`<backup name>.db.enc`; backups on
+    this PC and safety copies stay plain, like the live database beside them), and none is
+    made there until a backup password is set (`BACKUP_PASSWORD_REQUIRED` when choosing the
+    folder, on the copy, and in the health card). One random data key per PC in
+    `backup-key.json` in the data folder (outside pharmacy.db), so this PC copies and opens
+    its own copies without asking; each copy's header carries the key wrapped with the
+    backup password (scrypt) and with the recovery key (160 random bits, shown once, HKDF),
+    so another PC opens it with either (`backup_password` on `/backups/inspect`, `/restore`
+    and the first-run `/setup/restore*`; 409 `BACKUP_PASSWORD_NEEDED`, 401
+    `BACKUP_PASSWORD_WRONG`). Streamed AES-256-GCM, decrypted into `restore-staging/` and
+    used only once its tag checks. `POST /backups/password` (first time, answers the
+    recovery key), `PUT /backups/password` (`current`: the password or the recovery key),
+    `POST /backups/recovery-key`; copies made before a change open with what they were made
+    with. Never log or audit the backup password or the recovery key, and never put the
+    data key anywhere a copy goes. Tests: `backend/test/encryptedBackups.test.js`.
   - Closing the app (`electron/closeFlow.js`, the only place that decides; Vitest drives it
     in `src/config/__tests__/closeFlow.test.js`): every close and quit goes through
     `closeFlow.request()`. It asks the backend over IPC (`{type: 'close-backup'}` ->

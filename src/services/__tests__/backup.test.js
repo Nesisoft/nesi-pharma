@@ -106,7 +106,7 @@ describe('Backup service', () => {
     expect(showOpenDialog.mock.calls[0][0].properties).toContain('openDirectory');
     expect(await chooseFolder()).toBeNull();
     expect(await chooseBackupFile()).toBe('E:\\Backups\\b.db');
-    expect(showOpenDialog.mock.calls[2][0].filters[0].extensions).toEqual(['db', 'json']);
+    expect(showOpenDialog.mock.calls[2][0].filters[0].extensions).toEqual(['db', 'enc', 'json']);
   });
 
   it('formats file sizes', () => {
