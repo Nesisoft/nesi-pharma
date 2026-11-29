@@ -26,18 +26,20 @@ router.use(tenantIsolation);
 const ASKING = {
   discount: { permission: 'pos.apply_discount', feature: 'discounts' },
   refund: { permission: 'sales.process_refund', feature: 'salesRefund' },
+  // Medicines needing a pharmacist (1.5.0): every plan
+  pharmacist: { permission: 'pos.process_sale', feature: null },
 };
 
-router.post('/', requirePermission('pos.apply_discount', 'sales.process_refund'), async (req, res, next) => {
+router.post('/', requirePermission('pos.apply_discount', 'sales.process_refund', 'pos.process_sale'), async (req, res, next) => {
   try {
     const { action, username, password, note } = req.body || {};
     const asking = ASKING[action];
-    if (!asking) throw new ApiError(400, 'VALIDATION_ERROR', 'Choose what is being approved: discount or refund');
+    if (!asking) throw new ApiError(400, 'VALIDATION_ERROR', 'Choose what is being approved: discount, refund or pharmacist');
     if (!hasPermission(req, asking.permission)) {
       logRefusal(req, 'permission');
       throw new ApiError(403, 'FORBIDDEN', 'You don\'t have permission to do this');
     }
-    await assertPlanIncludes(db, req.organizationId, asking.feature, req);
+    if (asking.feature) await assertPlanIncludes(db, req.organizationId, asking.feature, req);
     const { value: amount, error } = parseMoney(req.body?.amount, { label: 'The amount', allowZero: false });
     if (error) throw new ApiError(400, 'VALIDATION_ERROR', error);
 

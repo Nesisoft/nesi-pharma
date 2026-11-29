@@ -591,6 +591,8 @@ export async function applyImport(trx, plan, { organizationId, branchId, userId,
       unit_of_measure: product.unit_of_measure,
       reorder_level: product.reorder_level,
       requires_prescription: product.requires_prescription ? 1 : 0,
+      // Medicine class (1.5.0): the prescription-only column decides POM or OTC
+      medicine_class: product.requires_prescription ? 'POM' : 'OTC',
       is_active: 1,
       created_at: timestamp,
       updated_at: timestamp,

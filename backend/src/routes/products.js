@@ -1,5 +1,6 @@
 import express from 'express';
 import db from '../config/database.js';
+import { classFieldsFrom } from '../services/medicineRules.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
@@ -54,6 +55,10 @@ router.get('/', async (req, res, next) => {
     }
     const prescription = queryText(req.query.requires_prescription);
     if (prescription) query.where('requires_prescription', ['1', 'true'].includes(prescription) ? 1 : 0);
+    // Medicine classes (1.5.0): ?medicine_class=POM,P and ?controlled=1
+    const classes = queryText(req.query.medicine_class);
+    if (classes) query.whereIn('medicine_class', classes.toUpperCase().split(',').map((value) => value.trim()).filter(Boolean));
+    if (['1', 'true'].includes(queryText(req.query.controlled))) query.where('controlled_drug', 1);
     whereSearch(query, ['name', 'generic_name', 'brand', 'barcode'], list.search);
 
     const { count } = await query.clone().count('* as count').first();
@@ -92,7 +97,7 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
   try {
     const {
       name, generic_name, brand, barcode, description, dosage_form,
-      strength, unit_of_measure, reorder_level, requires_prescription, category_id
+      strength, unit_of_measure, reorder_level, category_id
     } = req.body;
 
     if (!name) {
@@ -107,6 +112,8 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Reorder level must be a whole number, 0 or more'));
     }
 
+    // Medicine class and catalogue details (services/medicineRules.js)
+    const classFields = classFieldsFrom(req.body);
     const product = {
       id: generateId(),
       organization_id: req.organizationId,
@@ -120,7 +127,7 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
       strength: strength || null,
       unit_of_measure: unit_of_measure || null,
       reorder_level: reorderLevel,
-      requires_prescription: requires_prescription || false,
+      ...classFields,
       is_active: 1,
       created_at: now(),
       updated_at: now()
@@ -260,7 +267,7 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
     const { id } = req.params;
     const {
       name, generic_name, brand, barcode, description, dosage_form,
-      strength, unit_of_measure, reorder_level, requires_prescription, category_id, is_active
+      strength, unit_of_measure, reorder_level, category_id, is_active
     } = req.body;
 
     const existing = await db('products')
@@ -282,7 +289,8 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
     if (strength !== undefined) updates.strength = strength;
     if (unit_of_measure !== undefined) updates.unit_of_measure = unit_of_measure;
     if (reorder_level !== undefined) updates.reorder_level = reorder_level;
-    if (requires_prescription !== undefined) updates.requires_prescription = requires_prescription;
+    // Medicine class and catalogue details (services/medicineRules.js); requires_prescription follows the class
+    Object.assign(updates, classFieldsFrom(req.body, existing));
     if (category_id !== undefined) updates.category_id = category_id;
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
 

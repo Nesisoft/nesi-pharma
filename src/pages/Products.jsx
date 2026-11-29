@@ -10,6 +10,8 @@ import { useFormValidation } from '@/hooks/useFormValidation';
 import { useStockSettings } from '@/hooks/useStockSettings';
 import { ValidationRules } from '@/utils/validation';
 import toast from 'react-hot-toast';
+import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
+import { MEDICINE_CLASSES, STORAGE_CONDITIONS } from '@/utils/medicineClasses';
 
 export const Products = () => {
   const { organizationId, hasPermission } = useAuth();
@@ -43,7 +45,12 @@ export const Products = () => {
       unit_of_measure: 'Pieces',
       description: '',
       reorder_level: defaultReorderLevel,
-      requires_prescription: false,
+      // Medicine class (1.5.0, backend constants/medicineClasses.js)
+      medicine_class: 'OTC',
+      controlled_drug: false,
+      manufacturer: '',
+      fda_registration_number: '',
+      storage_condition: '',
     },
     {
       name: [ValidationRules.required, ValidationRules.minLength(2)],
@@ -58,7 +65,7 @@ export const Products = () => {
         // Note: organization_id is derived from JWT on backend
         const productData = {
           ...formValues,
-          requires_prescription: formValues.requires_prescription ? 1 : 0,
+          controlled_drug: Boolean(formValues.controlled_drug),
         };
 
         if (editingProduct) {
@@ -121,7 +128,11 @@ export const Products = () => {
       unit_of_measure: product.unit_of_measure,
       description: product.description || '',
       reorder_level: product.reorder_level,
-      requires_prescription: product.requires_prescription === 1,
+      medicine_class: product.medicine_class || (product.requires_prescription ? 'POM' : 'OTC'),
+      controlled_drug: Number(product.controlled_drug) === 1,
+      manufacturer: product.manufacturer || '',
+      fda_registration_number: product.fda_registration_number || '',
+      storage_condition: product.storage_condition || '',
     });
     setShowModal(true);
   };
@@ -154,12 +165,8 @@ export const Products = () => {
     { header: 'Brand', accessor: 'brand' },
     { header: 'Barcode', accessor: 'barcode' },
     {
-      header: 'Prescription',
-      render: (row) => (
-        <Badge variant={row.requires_prescription ? 'warning' : 'gray'}>
-          {row.requires_prescription ? 'Required' : 'Not Required'}
-        </Badge>
-      ),
+      header: 'Class',
+      render: (row) => <MedicineClassBadge product={row} showOtc />,
     },
     {
       header: 'Actions',
@@ -287,7 +294,7 @@ export const Products = () => {
 
           <div className="grid grid-cols-2 gap-4">
             <Input
-              label="Brand/Manufacturer"
+              label="Brand"
               {...productValidation.getFieldProps('brand')}
             />
             <Input
@@ -364,20 +371,41 @@ export const Products = () => {
             helperText="Stock at or below this level shows as low. 0: warn only when it runs out."
           />
 
-          <div>
-            <label className="flex items-center space-x-2">
-              <input
-                type="checkbox"
-                name="requires_prescription"
-                checked={productValidation.values.requires_prescription}
-                onChange={productValidation.handleChange}
-                className="w-4 h-4 text-blue-600 rounded focus:ring-2 focus:ring-blue-500"
-              />
-              <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                Requires Prescription
-              </span>
-            </label>
+          {/* Who may supply it (Ghana's Pharmacy Act classes) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="medicine-class-fields">
+            <Select
+              label="Class"
+              name="medicine_class"
+              value={productValidation.values.medicine_class}
+              onChange={productValidation.handleChange}
+              options={Object.entries(MEDICINE_CLASSES).map(([value, info]) => ({ value, label: `${info.label} - ${info.act}` }))}
+            />
+            <Select
+              label="Storage"
+              name="storage_condition"
+              value={productValidation.values.storage_condition}
+              onChange={productValidation.handleChange}
+              options={[{ value: '', label: 'Not set' }, ...Object.entries(STORAGE_CONDITIONS).map(([value, label]) => ({ value, label }))]}
+            />
+            <Input label="Manufacturer" name="manufacturer" value={productValidation.values.manufacturer} onChange={productValidation.handleChange} />
+            <Input label="FDA registration number" name="fda_registration_number" value={productValidation.values.fda_registration_number} onChange={productValidation.handleChange} />
           </div>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              name="controlled_drug"
+              checked={productValidation.values.controlled_drug}
+              onChange={productValidation.handleChange}
+              className="mt-1 w-4 h-4 text-blue-600 rounded focus:ring-2 focus:ring-blue-500"
+            />
+            <span>
+              <span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Controlled drug</span>
+              <span className="block text-xs text-slate-500">Narcotics and psychotropics: sold like prescription-only medicines.</span>
+            </span>
+          </label>
+          <p className="text-xs text-slate-500">
+            At the till, prescription-only and controlled items need a prescription that lists them or a pharmacist; pharmacy medicines need a pharmacist.
+          </p>
 
           <div>
             <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">

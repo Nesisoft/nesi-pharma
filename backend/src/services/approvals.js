@@ -23,6 +23,9 @@ export const APPROVAL_MINUTES = 10;
 export const APPROVAL_ACTIONS = Object.freeze({
   discount: { permission: 'pos.approve_discounts', label: 'discount' },
   refund: { permission: 'sales.approve_refunds', label: 'refund' },
+  // A sale of prescription-only, controlled or pharmacy medicines (1.5.0,
+  // services/medicineRules.js): a pharmacist approves it
+  pharmacist: { permission: 'prescriptions.dispense', label: 'sale of medicines needing a pharmacist' },
 });
 
 const REFUSED = 'That username and password can\'t approve this. Check them, or ask someone else who can.';
@@ -122,19 +125,19 @@ export async function grantApproval(db, req, { action, username, password, amoun
  * with `requiredMessage`; a wrong, used, expired or too small one: 403
  * APPROVAL_INVALID.
  */
-export async function useApproval(trx, req, { id, action, amount, usedFor, requiredMessage }) {
-  if (!id) throw new ApiError(403, 'APPROVAL_REQUIRED', requiredMessage);
+export async function useApproval(trx, req, { id, action, amount, usedFor, requiredMessage, requiredCode = 'APPROVAL_REQUIRED', invalidCode = 'APPROVAL_INVALID' }) {
+  if (!id) throw new ApiError(403, requiredCode, requiredMessage);
   const approval = await trx('approvals')
     .where({ id: String(id), organization_id: req.organizationId, action, requested_by: req.user.id })
     .first();
   const stamp = now();
   if (!approval || approval.used_at || approval.expires_at <= stamp) {
-    throw new ApiError(403, 'APPROVAL_INVALID', 'That approval has been used or has expired. Ask the supervisor again.');
+    throw new ApiError(403, invalidCode, 'That approval has been used or has expired. Ask for it again.');
   }
   if (fromDb(approval.amount) < amount) {
-    throw new ApiError(403, 'APPROVAL_INVALID', `The approval covers up to ${formatMoney(fromDb(approval.amount))}, not ${formatMoney(amount)}. Ask the supervisor again.`);
+    throw new ApiError(403, invalidCode, `The approval covers up to ${formatMoney(fromDb(approval.amount))}, not ${formatMoney(amount)}. Ask for it again.`);
   }
   const claimed = await trx('approvals').where({ id: approval.id }).whereNull('used_at').update({ used_at: stamp, used_for: usedFor });
-  if (claimed === 0) throw new ApiError(403, 'APPROVAL_INVALID', 'That approval has been used. Ask the supervisor again.');
+  if (claimed === 0) throw new ApiError(403, invalidCode, 'That approval has been used. Ask for it again.');
   return approval.approved_by;
 }

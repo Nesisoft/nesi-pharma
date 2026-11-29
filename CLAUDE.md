@@ -469,6 +469,21 @@ changes to backups/restore (they rely on Windows file locking).
     the user's own open till, with what a pay-out needs (`cash_sessions.pay_in_out`, Cash
     Reconciliation, no more than the drawer holds). Voiding keeps it, marked voided, out of
     the totals; its pay-out stays. Tests: `backend/test/payables.test.js`.
+- Medicine classes (1.5.0, migration 041; rules in `backend/src/constants/medicineClasses.js`,
+  shared with the app through `src/utils/medicineClasses.js`, and
+  `backend/src/services/medicineRules.js`; owner's decisions, to be confirmed by a pharmacist
+  before release): each product is POM (prescription-only, class A), P (pharmacy medicine,
+  class B) or OTC (class C), plus `controlled_drug` (treated like POM), with manufacturer,
+  Ghana FDA registration number and storage. `requires_prescription` is kept equal to
+  "class is POM" (older screens sending only it set or clear POM). `POST /sales`: POM and
+  controlled lines need a `prescription_id` whose items list them, or a pharmacist; P lines a
+  pharmacist. A seller with `prescriptions.dispense` is the pharmacist (recorded as
+  `sales.pharmacist_approved_by`); anyone else gets 403 `PHARMACIST_REQUIRED` and a
+  pharmacist's approval at the till (`POST /approvals` action `pharmacist`, sent as
+  `pharmacist_approval_id`, separate from a discount's `approval_id`). Every plan, since it
+  is the law; `prescription_id` needs the Prescriptions feature. The till shows POM / P / CD
+  badges (`MedicineClassBadge`). Next pieces, in this order: quarantine and recall, prescription
+  dispensing, pack/strip/tablet units.
 - Store credit (1.5.0, migration 035, `customer_credits`, `backend/src/services/storeCredit.js`):
   a ledger per customer (refunds add, sales spend; the balance is the sum), the customer's in
   the whole organization. A `store_credit` refund credits the sale's customer, or for a sale

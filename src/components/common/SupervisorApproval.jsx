@@ -4,7 +4,7 @@ import { Modal } from './Modal';
 import { Button } from './Button';
 import { Input } from './Input';
 import { formatCurrency } from '@/utils/money';
-import { requestApproval, APPROVAL_LABELS } from '@/services/approvals';
+import { requestApproval, APPROVAL_LABELS, APPROVER_TITLES } from '@/services/approvals';
 
 /**
  * A supervisor approves a discount or refund on this screen (1.5.0): they
@@ -31,7 +31,7 @@ export function SupervisorApproval({ request, onApproved, onClose }) {
   const approve = async (event) => {
     event.preventDefault();
     if (!username.trim() || !password) {
-      setError('Enter the supervisor\'s username and password');
+      setError(`Enter the ${(request && APPROVER_TITLES[request.action]) || 'supervisor'}'s username and password`);
       return;
     }
     setBusy(true);
@@ -49,20 +49,23 @@ export function SupervisorApproval({ request, onApproved, onClose }) {
   };
 
   const label = request ? APPROVAL_LABELS[request.action] || request.action : '';
+  const approver = (request && APPROVER_TITLES[request.action]) || 'supervisor';
+  const Approver = approver.charAt(0).toUpperCase() + approver.slice(1);
   return (
-    <Modal isOpen={Boolean(request)} onClose={busy ? () => {} : onClose} title="Supervisor Approval" size="sm">
+    <Modal isOpen={Boolean(request)} onClose={busy ? () => {} : onClose} title={`${Approver} Approval`} size="sm">
       {request && (
         <form onSubmit={approve} className="space-y-4" data-testid="supervisor-approval" autoComplete="off">
           <div className="flex items-start gap-3 rounded-lg bg-orange-50 dark:bg-orange-900/20 p-3">
             <ShieldCheck className="w-5 h-5 text-orange-600 mt-0.5" />
             <p className="text-sm text-slate-700 dark:text-slate-200">
-              {request.message || `This ${label} needs a supervisor's approval.`} A supervisor enters their own username and
-              password to approve a {label} of up to <strong>{formatCurrency(request.amount)}</strong>.
+              {request.message || `This ${label} needs a ${approver}'s approval.`} A {approver} enters their own username and
+              password to approve{' '}
+              {request.action === 'pharmacist' ? 'this sale' : `a ${label}`} of up to <strong>{formatCurrency(request.amount)}</strong>.
             </p>
           </div>
-          <Input label="Supervisor's username" name="approver-username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
+          <Input label={`${Approver}'s username`} name="approver-username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
           <Input
-            label="Supervisor's password"
+            label={`${Approver}'s password`}
             name="approver-password"
             type="password"
             value={password}

@@ -57,8 +57,7 @@ These produce wrong numbers or lost data today. Do them before new features.
 
 Now: keyboard-first POS (F2 search, F4 qty, F6 discount, F8 hold, F9 recall, F12 pay,
 Esc), editable quantity, Exact/50/100/200 tender buttons; attach customer by phone (the
-payment dialog's customer picker shows allergies since 1.5.0); prescription-only flag
-enforced with pharmacist override; MoMo network + transaction ID and card approval code;
+payment dialog's customer picker shows allergies since 1.5.0); MoMo network + transaction ID and card approval code;
 safer refunds (default qty 0, confirm, permission); cart persisted across navigation and
 idle logout; dedicated 1024x768 / 1366x768 POS layout; accessible Dialog (Esc, focus
 trap, no loss on stray click); dark-mode contrast pass.

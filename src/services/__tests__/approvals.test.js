@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { requestApproval, needsApproval } from '../approvals';
+import { requestApproval, needsApproval, needsPharmacist, APPROVER_TITLES } from '../approvals';
+import { needsPharmacist as classNeedsPharmacist, needsPrescriptionOrPharmacist } from '../../utils/medicineClasses';
 import { countToSend, countTotal, describeCount } from '../../utils/denominations';
 
 vi.mock('../../api/client', () => ({
@@ -25,6 +26,24 @@ describe('Supervisor approvals', () => {
     expect(needsApproval({ code: 'APPROVAL_INVALID' })).toBe(true);
     expect(needsApproval({ code: 'PRICE_CHANGED' })).toBe(false);
     expect(needsApproval(null)).toBe(false);
+  });
+});
+
+describe('Pharmacist approvals and medicine classes', () => {
+  it('tells a sale refused for want of a pharmacist, and who approves what', () => {
+    expect(needsPharmacist({ code: 'PHARMACIST_REQUIRED' })).toBe(true);
+    expect(needsPharmacist({ code: 'PHARMACIST_APPROVAL_INVALID' })).toBe(true);
+    expect(needsPharmacist({ code: 'APPROVAL_REQUIRED' })).toBe(false);
+    expect(APPROVER_TITLES.pharmacist).toBe('pharmacist');
+    expect(APPROVER_TITLES.discount).toBe('supervisor');
+  });
+
+  it('applies the classes the way the till does', () => {
+    expect(needsPrescriptionOrPharmacist({ medicine_class: 'POM' })).toBe(true);
+    expect(needsPrescriptionOrPharmacist({ medicine_class: 'OTC', controlled_drug: 1 })).toBe(true);
+    expect(needsPrescriptionOrPharmacist({ medicine_class: 'P' })).toBe(false);
+    expect(classNeedsPharmacist({ medicine_class: 'P' })).toBe(true);
+    expect(classNeedsPharmacist({ medicine_class: 'OTC', controlled_drug: 0 })).toBe(false);
   });
 });
 
