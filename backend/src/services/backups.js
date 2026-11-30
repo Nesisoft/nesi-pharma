@@ -13,6 +13,15 @@
  *   <data>/backup-status.json     last results, for the status page
  *   <data>/restore-pending.json   only while a restore runs (crash recovery)
  *   <data>/backup-key.json        the key of encrypted copies (backupEncryption.js)
+ *   <data>/attachments/           photos and scans (services/attachments.js)
+ *
+ * Attachments have a backup track of their own (1.5.0, owner's decision):
+ * their files never change, so each is copied once, encrypted, to
+ * <extra folder>/adurofie-attachments/<installId>/<name>.enc (with every
+ * backup, the scheduled checks and the backup at closing, a time-limited
+ * share at a time), and a restore brings back the files the restored
+ * database names (bringBackAttachments) from the extra folder it came from
+ * or from another PC's data folder. Backups on this PC hold the database only.
  *
  * Copies in the extra folder are encrypted (1.5.0, owner's decision): none
  * is made there until a backup password is set (BACKUP_PASSWORD_REQUIRED),
@@ -57,6 +66,7 @@ import {
   decryptBackupFile,
   decryptedSha256,
 } from './backupEncryption.js';
+import { listStoredFiles, referencedFiles, placeStoredFile, hasStoredFile, storedName, storedPath } from './attachments.js';
 
 const log = createLogger('backups');
 
@@ -89,6 +99,12 @@ const CLOSE_MIRROR_MIN_HOURS = 1;
 const CLOSE_FOLDER_TIMEOUT_MS = 3 * 1000;
 // How long the backup at closing waits for another backup that is running
 const CLOSE_WAIT_FOR_JOB_MS = 60 * 1000;
+
+// Attachments in the extra folder: <folder>/adurofie-attachments/<installId>/.
+// Each run copies for at most this long; what is left goes next time.
+export const MIRROR_ATTACHMENTS_DIR = 'adurofie-attachments';
+const ATTACHMENT_COPY_LIMIT_MS = 2 * 60 * 1000;
+const CLOSE_ATTACHMENT_COPY_LIMIT_MS = 20 * 1000;
 
 // Free space to leave on the drive besides the copy itself
 const SPACE_MARGIN_BYTES = 512 * 1024 * 1024;
@@ -140,6 +156,7 @@ function getFolders() {
     statusFile: path.join(dataDir, 'backup-status.json'),
     pendingRestoreFile: path.join(dataDir, 'restore-pending.json'),
     keyFile: path.join(dataDir, 'backup-key.json'),
+    attachments: path.join(dataDir, 'attachments'),
   };
 }
 
@@ -526,6 +543,11 @@ function emptyStatus() {
     lastClose: null,
     preUpdate: null,
     notices: [],
+    // Attachments: the last copy to the extra folder, how many files it holds
+    // ({ folder, installId, count }) and the last bring-back after a restore
+    lastAttachmentMirror: null,
+    attachmentsInMirror: null,
+    lastAttachmentRestore: null,
   };
 }
 
@@ -1058,6 +1080,306 @@ async function copyToMirror(file, settings, { folderTimeoutMs = FOLDER_RESPONSE_
   }
 }
 
+// ---------------------------------------------------------------------------
+// Attachments in the extra folder
+
+/** This PC's attachments in the extra folder */
+const mirrorAttachmentsFolder = (settings) => path.join(settings.mirrorFolder, MIRROR_ATTACHMENTS_DIR, settings.installId);
+
+/**
+ * Copy the attachments the extra folder doesn't have yet, each encrypted
+ * like a backup copy and checked against its name (the SHA-256 of the
+ * photo), for at most limitMs. Never throws. Returns null when there is
+ * nothing to do (no extra folder, no attachments), else { ok, folder,
+ * copied, pending, total, damaged, error }.
+ */
+async function copyAttachmentsToMirror(settings, { folderTimeoutMs = FOLDER_RESPONSE_TIMEOUT_MS, limitMs = ATTACHMENT_COPY_LIMIT_MS } = {}) {
+  const folder = settings.mirrorFolder;
+  if (!folder) return null;
+  const folders = getFolders();
+  let stored;
+  try {
+    stored = await listStoredFiles(folders.attachments);
+  } catch (error) {
+    log.warn({ err: error }, 'Could not list the attachments on this PC');
+    return null;
+  }
+  if (!stored.length) return null;
+  const total = stored.length;
+  const key = await loadBackupKey(folders.keyFile);
+  if (!key) {
+    return { ok: false, folder, copied: 0, pending: total, total, damaged: 0, code: 'BACKUP_PASSWORD_REQUIRED', error: 'Set a backup password in Settings > Backup: copies in the extra folder are encrypted with it.' };
+  }
+  const deadline = Date.now() + limitMs;
+  const target = mirrorAttachmentsFolder(settings);
+  let copied = 0;
+  let pending = total;
+  let damaged = 0;
+  try {
+    await checkFolderWritable(folder, { timeoutMs: folderTimeoutMs });
+    await withTimeout(fsp.mkdir(target, { recursive: true }), folderTimeoutMs, folderTimedOut());
+    const there = new Set(await withTimeout(fsp.readdir(target), folderTimeoutMs, folderTimedOut()));
+    // A copy cut off last time
+    for (const name of there) {
+      if (name.endsWith('.partial')) await fsp.rm(path.join(target, name), { force: true }).catch(() => {});
+    }
+    const missing = stored.filter((file) => !there.has(file.name + ENCRYPTED_SUFFIX));
+    pending = missing.length;
+    if (missing.length) {
+      const needed = missing.reduce((sum, file) => sum + file.sizeBytes, 0);
+      const free = await withTimeout(freeBytes(folder), folderTimeoutMs, folderTimedOut());
+      if (free !== null && free < needed + 64 * 1024 * 1024) {
+        throw Object.assign(new Error('not enough space'), { code: 'ENOSPC' });
+      }
+    }
+    for (const file of missing) {
+      if (Date.now() > deadline) break;
+      // A file on this PC that no longer matches its name is damaged: never copy it
+      const original = await sha256(file.path);
+      if (original !== file.sha256) {
+        damaged += 1;
+        log.error({ file: file.path }, 'An attachment on this PC is damaged: it no longer matches its name');
+        continue;
+      }
+      const copy = path.join(target, file.name + ENCRYPTED_SUFFIX);
+      const partial = copy + '.partial';
+      try {
+        await encryptBackupFile(file.path, partial, key, { name: file.name });
+        await syncFile(partial);
+        if ((await decryptedSha256(partial, key.dataKey)) !== original) {
+          throw new Error('The copy doesn\'t match the original');
+        }
+        await retryFs(() => fsp.rename(partial, copy));
+      } catch (error) {
+        await fsp.rm(partial, { force: true }).catch(() => {});
+        throw error;
+      }
+      copied += 1;
+      pending -= 1;
+    }
+    return { ok: damaged === 0, folder, copied, pending, total, damaged, error: damaged ? `${damaged} photo(s) on this PC are damaged and weren't copied.` : null };
+  } catch (error) {
+    log.warn({ err: error, folder }, 'Could not copy the attachments to the extra folder');
+    return { ok: false, folder, copied, pending, total, damaged, error: describeFsError(error, folder) };
+  }
+}
+
+// Record a copy of attachments: the result, and how many the folder now holds
+function recordAttachmentMirrorIn(status, settings, result, at = new Date().toISOString()) {
+  if (!result) return;
+  status.lastAttachmentMirror = { at, ...result };
+  status.attachmentsInMirror = { folder: settings.mirrorFolder, installId: settings.installId, count: result.total - result.pending - (result.damaged || 0), at };
+}
+
+/**
+ * Does the extra folder lack attachments this PC has? From the last copy's
+ * record, so a scheduled check doesn't read the folder when nothing is new.
+ */
+async function attachmentsBehind(settings, status) {
+  if (!settings.mirrorFolder) return false;
+  let stored;
+  try {
+    stored = await listStoredFiles(getFolders().attachments);
+  } catch {
+    return false;
+  }
+  if (!stored.length) return false;
+  const known = status.attachmentsInMirror;
+  const sameFolder = known && known.installId === settings.installId && samePath(known.folder, settings.mirrorFolder);
+  return !sameFolder || stored.length > known.count || Boolean(status.lastAttachmentMirror && !status.lastAttachmentMirror.ok);
+}
+
+// The bring-back running after a restore (one at a time)
+let attachmentRestoreJob = null;
+
+/**
+ * The folders a restore of `backupFile` may find its attachments in: the
+ * folder it is in (an extra folder: adurofie-attachments/), the data folder
+ * it came from (a backups/ or safety-copies/ folder of another PC's data,
+ * with attachments/ beside it), and this PC's extra folder.
+ */
+async function attachmentSourcesFor(backupFile) {
+  const sources = [];
+  if (backupFile) {
+    const folder = path.dirname(path.resolve(backupFile));
+    sources.push(folder);
+    if (['backups', 'safety-copies'].includes(path.basename(folder).toLowerCase())) sources.push(path.dirname(folder));
+  }
+  const settings = await loadSettings().catch(() => null);
+  if (settings?.mirrorFolder) sources.push(settings.mirrorFolder);
+  return sources;
+}
+
+/**
+ * Where attachments can be in these folders: encrypted copies
+ * (adurofie-attachments/<id>/, or such a folder chosen itself) and plain
+ * stores (a data folder's attachments/, or an attachments folder itself).
+ * This PC's own store is never a source.
+ */
+async function attachmentLocations(sources) {
+  const own = getFolders().attachments;
+  const encrypted = [];
+  const plain = [];
+  const isDir = async (dir) => (await fsp.stat(dir).catch(() => null))?.isDirectory() || false;
+  const subfolders = async (dir) => (await fsp.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name));
+  for (const source of [...new Set(sources.filter(Boolean).map((s) => path.resolve(s)))]) {
+    if (!(await isDir(source))) continue;
+    const mirrorRoot = path.join(source, MIRROR_ATTACHMENTS_DIR);
+    if (await isDir(mirrorRoot)) encrypted.push(...(await subfolders(mirrorRoot)));
+    if (path.basename(source).toLowerCase() === MIRROR_ATTACHMENTS_DIR) encrypted.push(...(await subfolders(source)));
+    if (path.basename(path.dirname(source)).toLowerCase() === MIRROR_ATTACHMENTS_DIR) encrypted.push(source);
+    for (const store of [path.join(source, 'attachments'), source]) {
+      if (!samePath(store, own) && (await isDir(store))) plain.push(store);
+    }
+  }
+  return { encrypted: [...new Set(encrypted)], plain: [...new Set(plain)] };
+}
+
+/**
+ * Bring back the attachment files the database names and this PC doesn't
+ * have, from these folders (sources). Encrypted copies open with this PC's
+ * key, else `secret` (the backup password or recovery key of the PC that
+ * made them); each file is checked against its name before it is kept.
+ * Records status.lastAttachmentRestore. Returns { restored, missing, code?,
+ * message? } (code BACKUP_PASSWORD_NEEDED / BACKUP_PASSWORD_WRONG when the
+ * copies need another password).
+ */
+export async function bringBackAttachments({ sources = [], secret = null } = {}) {
+  const folders = getFolders();
+  const wanted = [];
+  for (const file of await referencedFiles(db)) {
+    if (!(await hasStoredFile(file.sha256, file.ext, folders.attachments))) wanted.push(file);
+  }
+  let restored = 0;
+  let problem = null;
+  if (wanted.length) {
+    const { encrypted, plain } = await attachmentLocations(sources);
+    const localKey = await loadBackupKey(folders.keyFile);
+    const keys = new Map();
+    for (const file of wanted) {
+      const name = storedName(file.sha256, file.ext);
+      let found = false;
+      for (const store of plain) {
+        const from = storedPath(file.sha256, file.ext, store);
+        if (!(await fsp.stat(from).catch(() => null))?.isFile()) continue;
+        try {
+          await placeStoredFile(file.sha256, file.ext, (temporary) => fsp.copyFile(from, temporary), folders.attachments);
+          found = true;
+          break;
+        } catch (error) {
+          log.warn({ err: error, file: from }, 'Could not bring an attachment back');
+        }
+      }
+      if (!found && !problem) {
+        for (const dir of encrypted) {
+          const from = path.join(dir, name + ENCRYPTED_SUFFIX);
+          if (!(await fsp.stat(from).catch(() => null))?.isFile()) continue;
+          try {
+            const { header, prefixBytes, size } = await readEncryptedHeader(from);
+            let dataKey = keys.get(header.keyId);
+            if (!dataKey) {
+              dataKey = await keyForBackup(header, { localKey, secret });
+              keys.set(header.keyId, dataKey);
+            }
+            await placeStoredFile(file.sha256, file.ext, (temporary) => decryptBackupFile(from, temporary, { dataKey, header, prefixBytes, size }), folders.attachments);
+            found = true;
+            break;
+          } catch (error) {
+            if (['BACKUP_PASSWORD_NEEDED', 'BACKUP_PASSWORD_WRONG'].includes(error.code)) {
+              problem = { code: error.code, message: error.code === 'BACKUP_PASSWORD_NEEDED'
+                ? 'The photos in the backup folder are encrypted. Enter the backup password, or the recovery key, of the pharmacy that made them.'
+                : error.message };
+              break;
+            }
+            log.warn({ err: error, file: from }, 'Could not bring an attachment back');
+          }
+        }
+      }
+      if (found) restored += 1;
+    }
+  }
+  const result = { restored, missing: wanted.length - restored, ...(problem || {}) };
+  await updateStatus((status) => {
+    status.lastAttachmentRestore = { at: new Date().toISOString(), ...result };
+  });
+  if (wanted.length) log.info({ restored, missing: result.missing }, 'Brought attachments back');
+  return result;
+}
+
+/**
+ * Bring attachments back in the background after a restore (the restore
+ * itself is done; files still missing are shown on Settings > Backup).
+ */
+function startBringingBackAttachments(backupFile, secret) {
+  if (attachmentRestoreJob) return false;
+  attachmentRestoreJob = (async () => {
+    try {
+      await bringBackAttachments({ sources: await attachmentSourcesFor(backupFile), secret });
+    } catch (error) {
+      log.error({ err: error }, 'Could not bring the attachments back after a restore');
+    } finally {
+      attachmentRestoreJob = null;
+    }
+  })();
+  return true;
+}
+
+/** Wait for the bring-back started by a restore (tests, and the route) */
+export async function waitForAttachmentRestore() {
+  if (attachmentRestoreJob) await attachmentRestoreJob;
+}
+
+/**
+ * Bring attachments back now (Settings > Backup): from `folder` (or this
+ * PC's extra folder, or where the last restore came from) with `secret`
+ * when its copies were made on another PC
+ */
+export async function bringBackAttachmentsNow({ folder = null, secret = null } = {}) {
+  if (attachmentRestoreJob) throw new ApiError(409, 'JOB_IN_PROGRESS', 'Photos are already being brought back. Wait a moment.');
+  if (folder !== null && (typeof folder !== 'string' || !path.isAbsolute(folder))) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Choose the folder with the backups.');
+  }
+  const status = await readStatus();
+  const sources = folder ? [folder] : await attachmentSourcesFor(status.lastRestore?.from?.path || null);
+  let result;
+  attachmentRestoreJob = (async () => {
+    result = await bringBackAttachments({ sources, secret });
+  })();
+  try {
+    await attachmentRestoreJob;
+  } finally {
+    attachmentRestoreJob = null;
+  }
+  return result;
+}
+
+/** The attachments for Settings > Backup and the health card */
+async function attachmentsOverview(settings, status) {
+  const folders = getFolders();
+  let stored = [];
+  try {
+    stored = await listStoredFiles(folders.attachments);
+  } catch {
+    stored = [];
+  }
+  const storedNames = new Set(stored.map((file) => file.name));
+  const referenced = await referencedFiles(db).catch(() => []);
+  const missingOnThisPc = referenced.filter((file) => !storedNames.has(storedName(file.sha256, file.ext))).length;
+  const count = Number((await db('attachments').whereNull('removed_at').count('id as count').first().catch(() => null))?.count || 0);
+  const known = status.attachmentsInMirror;
+  const inMirror = settings.mirrorFolder && known && known.installId === settings.installId && samePath(known.folder, settings.mirrorFolder) ? known.count : 0;
+  return {
+    count,
+    files: stored.length,
+    bytes: stored.reduce((sum, file) => sum + file.sizeBytes, 0),
+    missingOnThisPc,
+    notInExtraFolder: settings.mirrorFolder ? Math.max(0, stored.length - inMirror) : null,
+    lastCopy: status.lastAttachmentMirror,
+    lastBringBack: status.lastAttachmentRestore,
+    bringingBack: Boolean(attachmentRestoreJob),
+  };
+}
+
 /**
  * Does the extra folder need a copy of this backup? Every manual backup is
  * copied; automatic ones at most every few hours (cloud quotas, mobile data),
@@ -1128,12 +1450,14 @@ async function createBackupUnlocked(kind, { protect = [], mirror: mirrorOptions 
     }
 
     const backup = await describeFile(file);
-    const { minHours, folderTimeoutMs, onStart } = mirrorOptions;
+    const { minHours, folderTimeoutMs, onStart, attachmentsLimitMs } = mirrorOptions;
     let mirror = null;
     if (!SAFETY_KINDS.has(kind) && (await mirrorNeedsCopy(settings, kind, new Date(), { minHours, folderTimeoutMs }))) {
       await onStart?.(backup);
       mirror = await copyToMirror(file, settings, { folderTimeoutMs });
     }
+    // New attachments go to the extra folder with every backup (their own track)
+    const attachments = SAFETY_KINDS.has(kind) ? null : await copyAttachmentsToMirror(settings, { folderTimeoutMs, limitMs: attachmentsLimitMs });
     await rotateFolder(folder, settings, { protect: [file, ...protect] });
     const durationMs = Date.now() - startedAt;
     await updateStatus((status) => {
@@ -1144,9 +1468,10 @@ async function createBackupUnlocked(kind, { protect = [], mirror: mirrorOptions 
         status.lastMirror = { at, ...mirror };
         if (mirror.ok) status.lastMirrorSuccessAt = at;
       }
+      recordAttachmentMirrorIn(status, settings, attachments, at);
     });
-    log.info({ file, kind, sizeBytes: backup.sizeBytes, durationMs, mirror: mirror?.ok ?? null }, 'Backup created');
-    return { backup, mirror };
+    log.info({ file, kind, sizeBytes: backup.sizeBytes, durationMs, mirror: mirror?.ok ?? null, attachments: attachments ? attachments.copied : null }, 'Backup created');
+    return { backup, mirror, attachments };
   } catch (error) {
     if (partial) {
       await fsp.rm(partial, { force: true }).catch(() => {});
@@ -1206,6 +1531,8 @@ async function closeBackupLocked({ onStage, mirrorMinHours, folderTimeoutMs }) {
       mirror: {
         minHours: mirrorMinHours,
         folderTimeoutMs,
+        // New attachments for a short while only: the rest go next time
+        attachmentsLimitMs: CLOSE_ATTACHMENT_COPY_LIMIT_MS,
         // The backup on this PC is complete: record it before the copy to the
         // extra folder, which "Close now" may cut off
         onStart: async (made) => {
@@ -1976,7 +2303,11 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
           // The restored data counts as backed up: closing now needs no backup
           backedUpState = await readChangeState().catch(() => null);
           log.info({ file: chosen.path, safetyCopy: keptCopy?.path || null }, 'Backup restored');
-          return { restored: preview, safetyCopy: keptCopy };
+          // Then the photos and scans it names that this PC doesn't have, from
+          // where the backup came from (in the background: Settings > Backup
+          // shows what is still missing)
+          const bringingBack = startBringingBackAttachments(chosen.path, backupPassword);
+          return { restored: preview, safetyCopy: keptCopy, attachments: { bringingBack } };
         },
         { ownRequests }
       );
@@ -2237,15 +2568,24 @@ export async function runScheduledBackupIfDue(now = new Date()) {
     }
 
     // Catch up the extra folder, e.g. a USB drive that was plugged in again
+    let mirror;
     const newestLocal = newestNotInFuture(local, (entry) => ['auto', 'manual'].includes(entry.kind) && entry.installId === settings.installId, now);
     if (newestLocal && settings.mirrorFolder && (await mirrorNeedsCopy(settings, newestLocal.kind, now))) {
       try {
         await fsp.access(path.join(settings.mirrorFolder, newestLocal.name));
       } catch {
-        const mirror = await withJobLock('mirror', () => copyToMirror(newestLocal.path, settings));
+        mirror = await withJobLock('mirror', () => copyToMirror(newestLocal.path, settings));
         await recordMirrorResult(mirror);
-        return { ran: false, reason: 'not-due', mirror };
       }
+    }
+    // ...and its attachments: new photos reach it within a scheduled check
+    let attachments;
+    if (await attachmentsBehind(settings, status)) {
+      attachments = await withJobLock('mirror', () => copyAttachmentsToMirror(settings));
+      if (attachments) await updateStatus((current) => recordAttachmentMirrorIn(current, settings, attachments));
+    }
+    if (mirror || attachments) {
+      return { ran: false, reason: 'not-due', ...(mirror ? { mirror } : {}), ...(attachments ? { attachments } : {}) };
     }
   } catch (error) {
     // Someone else started a backup (Back up now, closing the app) while the
@@ -2304,7 +2644,7 @@ function isOnSameDrive(folder, dataDir) {
  * One answer for "are backups working?", shared by the Settings tab and the
  * banner: state is ok | warning | failed | damaged | off | unlicensed
  */
-export function computeHealth({ licensed, settings, status, backups, mirrorEntriesNewest, freeBytesOnDrive, databaseSize, uptimeSeconds, passwordSet = true, now = new Date() }) {
+export function computeHealth({ licensed, settings, status, backups, mirrorEntriesNewest, freeBytesOnDrive, databaseSize, uptimeSeconds, passwordSet = true, attachments = null, now = new Date() }) {
   const reasons = [];
   const isRegular = (e) => e.kind === 'auto' || e.kind === 'manual';
   const newest = newestNotInFuture(backups, isRegular, now);
@@ -2360,6 +2700,22 @@ export function computeHealth({ licensed, settings, status, backups, mirrorEntri
         message: `Backups haven't been copied to ${settings.mirrorFolder} recently. If it is a USB drive, plug it in and wait a few minutes.`,
       });
     }
+  }
+  // Attachments (their own backup track): files the data names that aren't
+  // on this PC, and a copy to the extra folder that failed
+  if (attachments?.missingOnThisPc > 0) {
+    if (state === 'ok') state = 'warning';
+    reasons.push({
+      code: 'ATTACHMENTS_MISSING',
+      message: `${attachments.missingOnThisPc} photo(s) and scan(s) aren't on this PC. Bring them back from your backup folder in Settings > Backup & Restore.`,
+    });
+  }
+  if (settings.mirrorFolder && passwordSet && attachments?.notInExtraFolder > 0 && attachments.lastCopy && !attachments.lastCopy.ok) {
+    if (state === 'ok') state = 'warning';
+    reasons.push({
+      code: 'ATTACHMENTS_BEHIND',
+      message: `${attachments.notInExtraFolder} photo(s) and scan(s) haven't been copied to ${settings.mirrorFolder}: ${attachments.lastCopy.error || 'the last copy failed'}`,
+    });
   }
   if (freeBytesOnDrive !== null && freeBytesOnDrive < Math.max(2 * 1024 ** 3, 5 * databaseSize)) {
     if (state === 'ok') state = 'warning';
@@ -2422,6 +2778,7 @@ export async function getBackupOverview() {
     }
   }
   const newestAuto = newestNotInFuture(backups, (entry) => entry.kind === 'auto' && entry.installId === settings.installId);
+  const attachments = await attachmentsOverview(settings, status);
   const health = computeHealth({
     licensed,
     settings,
@@ -2432,6 +2789,7 @@ export async function getBackupOverview() {
     databaseSize,
     uptimeSeconds: process.uptime(),
     passwordSet: Boolean(key),
+    attachments,
   });
   return {
     licensed,
@@ -2447,6 +2805,9 @@ export async function getBackupOverview() {
       backupsBytes: [...backups, ...safetyCopies].reduce((sum, e) => sum + e.sizeBytes, 0),
       freeBytes: free,
     },
+    // Photos and scans: { count, files, bytes, missingOnThisPc,
+    // notInExtraFolder, lastCopy, lastBringBack, bringingBack }
+    attachments,
     running: currentJob,
     lastSuccess: status.lastSuccess,
     lastAttempt: status.lastAttempt,

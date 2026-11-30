@@ -62,6 +62,14 @@ safer refunds (default qty 0, confirm, permission); cart persisted across naviga
 idle logout; dedicated 1024x768 / 1366x768 POS layout; accessible Dialog (Esc, focus
 trap, no loss on stray click); dark-mode contrast pass.
 
+Photos and scans (attachments; owner's decisions 2026-11-30): the file store beside the
+data and its own backup track shipped (migration 045). Next, in order: prescription scans
+(capture by file or webcam with a camera-only permission rule in Electron, a viewer, pages on
+the prescription form and details, "View scan" at the till); then the receipt logo (screen,
+printed and PDF receipts) and product photos (Products form, till cards). Later: supplier
+invoices and delivery notes, expense receipts (needs PDF viewing), NHIS and insurance cards,
+licence documents with expiry reminders, recall and disposal evidence.
+
 Pack sizes shipped in 1.5.0 (selling, receiving and ordering in packs, migration 044).
 Follow-ups: pack sizes in the CSV import; returns to suppliers, stock takes and the Inventory
 list in packs (they count the smallest unit); choosing a pack in the batch picker.

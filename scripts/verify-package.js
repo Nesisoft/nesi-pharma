@@ -265,6 +265,18 @@ function startBackend(nodeExecutable, backendDir, dataDir) {
         });
       }
 
+      /** GET a file (a photo) as the app does: its bytes */
+      async function fetchBytes(route, { token } = {}) {
+        const response = await fetch(`${baseUrl}${route}`, {
+          headers: { 'X-Client-Token': clientToken, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+          throw withOutput(new Error(`GET ${route} failed with HTTP ${response.status} (${(await response.text()).slice(0, 300)})`));
+        }
+        return Buffer.from(await response.arrayBuffer());
+      }
+
       function stop() {
         return new Promise((resolveStop) => {
           if (exited) {
@@ -293,7 +305,7 @@ function startBackend(nodeExecutable, backendDir, dataDir) {
       }
       settled = true;
       clearTimeout(timer);
-      resolve({ port: message.port, request, ask, stop });
+      resolve({ port: message.port, request, fetchBytes, ask, stop });
     });
   });
 }
@@ -312,6 +324,11 @@ async function checkBackupAndRestore(nodeExecutable, backendDir) {
   };
   const signIn = async (backend) =>
     (await backend.request('POST', '/auth/login', { body: { username: admin.username, password: admin.password } })).token;
+
+  // A photo kept beside the data (the receipt logo, services/attachments.js):
+  // a restore on a new PC brings it back from the old PC's data folder
+  const logo = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), crypto.randomBytes(256)]);
+  let organizationId;
 
   try {
     // A pharmacy whose plan includes backups makes a backup
@@ -339,6 +356,11 @@ async function checkBackupAndRestore(nodeExecutable, backendDir) {
             features: { backupRestore: true, maxUsers: -1, maxBranches: -1, maxProducts: -1 },
           }),
         },
+      });
+      organizationId = (await pharmacy.request('GET', '/auth/me', { token })).organization?.id;
+      await pharmacy.request('POST', '/attachments', {
+        token,
+        body: { entity_type: 'organization', entity_id: organizationId, data: logo.toString('base64') },
       });
       const { backup } = await pharmacy.request('POST', '/backups', { token });
       backupFile = backup.path;
@@ -386,6 +408,21 @@ async function checkBackupAndRestore(nodeExecutable, backendDir) {
         );
       }
       console.log('Restore OK (first-run restore on a fresh install, signed in to the restored pharmacy)');
+
+      // The photo comes back after the restore, in the background
+      const token = await signIn(newPc);
+      let attachments = null;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        attachments = (await newPc.request('GET', '/backups/status', { token })).attachments;
+        if (!attachments.bringingBack && attachments.missingOnThisPc === 0) break;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+      }
+      const [stored] = await newPc.request('GET', `/attachments?entity_type=organization&entity_id=${organizationId}`, { token });
+      const bytes = stored ? await newPc.fetchBytes(`/attachments/${stored.id}/file`, { token }) : null;
+      if (!bytes || !bytes.equals(logo)) {
+        throw new Error(`The photo saved before the backup didn't come back with the restore: ${JSON.stringify(attachments)}`);
+      }
+      console.log('Attachments OK (a photo kept beside the data came back with the restore)');
     } finally {
       await newPc.stop();
     }

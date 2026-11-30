@@ -1,31 +1,10 @@
 import React from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/common';
-import { MAX_PACKS } from '@/utils/packSizes';
+import { MAX_PACKS, packRow } from '@/utils/packSizes';
 
 const inputClass =
   'w-full px-2 py-1.5 text-sm border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60';
-
-let nextKey = 0;
-/** A new row of the editor ({ key, id, name, size, selling_price, barcode }, text fields) */
-export const packRow = (pack = {}) => ({
-  key: `pack-${(nextKey += 1)}`,
-  id: pack.id || null,
-  name: pack.name || '',
-  size: pack.size ? String(pack.size) : '',
-  selling_price: pack.selling_price === null || pack.selling_price === undefined ? '' : String(pack.selling_price),
-  barcode: pack.barcode || '',
-});
-
-/** The rows as the products API takes them (`packs`) */
-export const packsForApi = (rows) =>
-  rows.map((row) => ({
-    ...(row.id ? { id: row.id } : {}),
-    name: row.name.trim(),
-    size: Number(row.size),
-    selling_price: row.selling_price === '' ? null : row.selling_price,
-    barcode: row.barcode.trim() || null,
-  }));
 
 /**
  * The pack sizes of a product (1.5.0): bigger units it is also sold, received

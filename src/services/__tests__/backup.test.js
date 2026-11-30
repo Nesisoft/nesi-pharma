@@ -23,7 +23,37 @@ import {
   describeBackupError,
   describeLastClose,
   formatBytes,
+  bringBackAttachments,
+  describeAttachments,
 } from '../backup';
+
+describe('Photos and scans in backups (attachments)', () => {
+  beforeEach(() => {
+    api.post.mockReset();
+  });
+
+  it('asks the backend to bring them back, from a folder and with a password when given', async () => {
+    api.post.mockResolvedValue({ success: true, data: { restored: 3, missing: 0 } });
+    expect(await bringBackAttachments()).toEqual({ restored: 3, missing: 0 });
+    expect(api.post).toHaveBeenLastCalledWith('/backups/attachments/bring-back', {});
+    await bringBackAttachments({ folder: 'E:\\Backups', backupPassword: 'Backup-pass-2026' });
+    expect(api.post).toHaveBeenLastCalledWith('/backups/attachments/bring-back', { folder: 'E:\\Backups', backup_password: 'Backup-pass-2026' });
+  });
+
+  it('says how many there are, whether the extra folder has them and what is missing', () => {
+    const lines = describeAttachments({ files: 12, bytes: 3 * 1024 * 1024, notInExtraFolder: 2, missingOnThisPc: 0 }, 'E:\\Backups');
+    expect(lines.stored).toBe('12 photo and scan files on this PC (3.0 MB), kept beside the data.');
+    expect(lines.copies).toBe("2 files aren't in E:\\Backups yet: new photos are copied there with the backups.");
+    expect(lines.missing).toBeNull();
+    expect(describeAttachments({ files: 1, bytes: 1024, notInExtraFolder: 0, missingOnThisPc: 1 }, 'E:\\Backups')).toEqual({
+      stored: '1 photo or scan file on this PC (1.0 KB), kept beside the data.',
+      copies: 'All of them are copied, encrypted, to E:\\Backups.',
+      missing: "1 photo or scan isn't on this PC. Bring them back from the backup folder (a USB drive, or the old PC's data folder).",
+    });
+    expect(describeAttachments({ files: 2, bytes: 10, notInExtraFolder: null, missingOnThisPc: 0 }, null).copies).toBeNull();
+    expect(describeAttachments(null)).toEqual({ stored: null, copies: null, missing: null });
+  });
+});
 
 describe('Backup service', () => {
   beforeEach(() => {

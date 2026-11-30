@@ -22,6 +22,7 @@ import toast from 'react-hot-toast';
 import { Card, Button, Badge, Alert, Select, Input } from '@/components/common';
 import RestoreBackupDialog from './RestoreBackupDialog';
 import BackupPasswordCard from './BackupPasswordCard';
+import AttachmentBackupCard from './AttachmentBackupCard';
 import {
   getBackupStatus,
   runBackupNow,
@@ -117,7 +118,7 @@ export function BackupSettings({ onShowPlans }) {
   }, [load]);
 
   // While a backup runs in the background, check again until it finishes
-  const backgroundJob = status?.running;
+  const backgroundJob = status?.running || status?.attachments?.bringingBack;
   useEffect(() => {
     if (!backgroundJob) return undefined;
     const timer = setInterval(load, 3000);
@@ -477,6 +478,14 @@ export function BackupSettings({ onShowPlans }) {
           )}
         </div>
       </Card>
+
+      {/* Photos and scans: their own backup track */}
+      <AttachmentBackupCard
+        attachments={status.attachments}
+        mirrorFolder={settings.mirrorFolder}
+        defaultFolder={settings.mirrorFolder || status.folders.backups}
+        onChanged={load}
+      />
 
       {/* Restore */}
       <Card title="Restore" subtitle="Replace all data on this PC with a backup">

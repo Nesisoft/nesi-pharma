@@ -17,7 +17,9 @@ cd backend && npm run dev                # backend alone (node --watch), 127.0.0
 ```
 
 CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs the backend tests, the Vitest
-suite and `npm run build` on every pull request and push to `main`. Lint is not in CI yet.
+suite and `npm run build` on every pull request and push to `main`. Lint is not in CI yet,
+and some older files have lint errors: compare a file's error count with `main`
+(`npx eslint -f json`; the `unix` formatter isn't installed, so `-f unix` counts nothing).
 CI doesn't run on Windows, so run `cd backend && npm test` on a Windows PC before merging
 changes to backups/restore (they rely on Windows file locking).
 
@@ -715,6 +717,29 @@ changes to backups/restore (they rely on Windows file locking).
     a temporary name, and writes `startup-restore.json`; `initializeDatabase()` turns that
     into a backup notice (`noteStartupRestore`) at the next good start. Only an SQLite
     header is checked first: a bad backup simply fails to start and the dialog comes back.
+  - Attachments (1.5.0, migration 045, `backend/src/services/attachments.js`,
+    `routes/attachments.js`; owner's decisions): photos and scans are FILES beside the
+    database (`<data>/attachments/ab/<sha256>.<ext>`, never in pharmacy.db), named by the
+    SHA-256 of their bytes, so a file never changes and the same photo is kept once; written
+    to a temporary name, flushed, checked against its name and renamed. The `attachments`
+    table says whose they are (`entity_type` prescription | product | organization, with
+    `ENTITY_RULES`: who may see and change them, follows the record; a prescription's scans
+    need the Prescriptions feature and can be removed only while it is pending; a product's
+    photo and the receipt logo are one at a time). The app shrinks photos and makes the
+    preview (`thumbnail`); the server takes JPEG, PNG and WebP by their first bytes, at most
+    5 MB (256 KB for a preview), as base64 JSON. Removing marks the row only: files are never
+    deleted, so an older backup restored still finds them. Their own backup track
+    (`services/backups.js`): each new file is copied once, encrypted like a backup copy, to
+    `<extra folder>/adurofie-attachments/<installId>/<name>.enc` and checked (with every
+    backup, a scheduled check when there are new ones, and at closing for at most 20 s);
+    backups on this PC hold the database only. After a restore, `bringBackAttachments`
+    copies back the files the restored database names from the folder the backup came from
+    (encrypted copies, opened with the restore's backup password) or another PC's data
+    folder (`backups/..`), in the background; Settings > Backup's "Photos and scans" card
+    (`AttachmentBackupCard`) shows what is missing and brings it back
+    (`POST /backups/attachments/bring-back`). `scripts/verify-package.js` checks a photo
+    comes back with a first-run restore. Tests: `backend/test/attachments.test.js`,
+    `attachmentBackups.test.js`.
   - Tests needing a real file: `startTestServer({ dbFile, dataDir })` (the knex test profile
     uses `TEST_DB_PATH`); see `backend/test/backupFixtures.js`. `database.js` refuses to
     load under `node --test` unless NODE_ENV is "test", so import `test/harness.js` first.

@@ -1,12 +1,6 @@
 import React from 'react';
 import { unitNameOf, unitOptions } from '@/utils/packSizes';
 
-/** What a form row keeps of a chosen product to offer its packs */
-export const packFieldsOf = (product) => ({
-  unit_of_measure: product?.unit_of_measure || '',
-  packs: product?.packs || [],
-});
-
 /**
  * Which unit a receiving or ordering line counts (pack sizes, 1.5.0): the
  * product's smallest unit, or one of its packs, with what that puts into stock.

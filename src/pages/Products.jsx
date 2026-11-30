@@ -12,8 +12,8 @@ import { ValidationRules } from '@/utils/validation';
 import toast from 'react-hot-toast';
 import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
 import { MEDICINE_CLASSES, STORAGE_CONDITIONS } from '@/utils/medicineClasses';
-import { PackSizesEditor, packRow, packsForApi } from '@/components/features/PackSizesEditor';
-import { packsProblem, packLabel } from '@/utils/packSizes';
+import { PackSizesEditor } from '@/components/features/PackSizesEditor';
+import { packsProblem, packLabel, packRow, packsForApi } from '@/utils/packSizes';
 
 // The smallest unit stock is counted in (pack sizes hold a number of it)
 const UNITS_OF_MEASURE = ['Pieces', 'Tablets', 'Capsules', 'Bottles', 'Sachets', 'Tubes', 'Vials', 'Ampoules', 'Strips', 'Boxes'];
