@@ -96,9 +96,10 @@ export async function cashSessionRequired(knex, organizationId) {
 
 /**
  * What a receipt prints (pure, for tests): organization row, branch row,
- * number of branches and the settings rows by key
+ * number of branches, the settings rows by key and the receipt logo (an
+ * attachment row, 1.5.0: Settings > System; logoId, which the app prints)
  */
-export function buildReceipt({ organization, branch, branchCount, settings }) {
+export function buildReceipt({ organization, branch, branchCount, settings, logo = null }) {
   const legacy = parseJson(settings.receipt_settings) || {};
   const org = organization || {};
   return {
@@ -113,16 +114,31 @@ export function buildReceipt({ organization, branch, branchCount, settings }) {
     taxRate: legacy.taxRate || 0,
     receiptHeader: text(settings.receipt_header) || legacy.receiptHeader || '',
     receiptFooter: text(settings.receipt_footer) || legacy.receiptFooter || DEFAULT_RECEIPT_FOOTER,
-    showLogo: legacy.showLogo || false,
-    logoUrl: legacy.logoUrl || '',
+    // The logo the pharmacy chose (an attachment: GET /attachments/:id/file)
+    logoId: logo?.id || null,
+    showLogo: Boolean(logo),
   };
+}
+
+/** The organization's receipt logo (attachments, kind logo), or null */
+export async function receiptLogo(knex, organizationId) {
+  try {
+    return await knex('attachments')
+      .where({ organization_id: organizationId, entity_type: 'organization', entity_id: organizationId, kind: 'logo' })
+      .whereNull('removed_at')
+      .orderBy('created_at', 'desc')
+      .first('id');
+  } catch {
+    // A database from before migration 045 (being restored): no logo
+    return null;
+  }
 }
 
 /**
  * The runtime settings of a signed-in user: { requireCashSession, receipt, stock }
  */
 export async function readRuntimeSettings(knex, { organizationId, branchId }) {
-  const [settings, organization, branch, branchCount] = await Promise.all([
+  const [settings, organization, branch, branchCount, logo] = await Promise.all([
     readSettings(knex, organizationId, RUNTIME_KEYS),
     knex('organizations').where('id', organizationId).first(),
     branchId ? knex('branches').where({ id: branchId, organization_id: organizationId }).first('id', 'name') : null,
@@ -131,10 +147,11 @@ export async function readRuntimeSettings(knex, { organizationId, branchId }) {
       .where((query) => query.where('is_active', 1).orWhereNull('is_active'))
       .count('* as count')
       .first(),
+    receiptLogo(knex, organizationId),
   ]);
   return {
     requireCashSession: cashSessionRule(settings),
-    receipt: buildReceipt({ organization, branch, branchCount: Number(branchCount?.count) || 0, settings }),
+    receipt: buildReceipt({ organization, branch, branchCount: Number(branchCount?.count) || 0, settings, logo }),
     stock: stockSettingsFrom(settings),
     ...controlSettingsToApi(controlSettingsFrom(settings)),
   };

@@ -20,6 +20,7 @@ import { SupervisorApproval } from '@/components/common/SupervisorApproval';
 import { needsApproval, needsPharmacist } from '@/services/approvals';
 import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
 import { ImageViewer } from '@/components/features/ImageViewer';
+import { AttachmentImage } from '@/components/features/AttachmentImage';
 import { listAttachments } from '@/services/attachments';
 import { addCartLine, addCartBatches, setCartLineQuantity, setCartLinePack, removeCartLine, mergeCartLines, getCartTotals, fefoBatchesFor } from '@/utils/cart';
 import { packLabel, packPriceCedis, stockInPacks } from '@/utils/packSizes';
@@ -910,7 +911,11 @@ export const POS = () => {
                             onClick={() => addToCart(product)}
                             className="border border-slate-200 dark:border-slate-700 rounded-lg p-4 hover:border-blue-500 hover:shadow-md transition-all cursor-pointer"
                         >
-                            <div className="flex justify-between items-start mb-2">
+                            <div className="flex justify-between items-start mb-2 gap-3">
+                            {/* Its photo (1.5.0): look-alike packs told apart */}
+                            {product.photo && (
+                                <AttachmentImage attachment={product.photo} thumbnail alt="" className="h-12 w-12 flex-shrink-0 rounded-md object-cover border border-slate-200 dark:border-slate-700" />
+                            )}
                             <div className="flex-1">
                                 <h4 className="font-semibold text-slate-900 dark:text-white">{product.name} <MedicineClassBadge product={product} /></h4>
                                 {product.generic_name && (

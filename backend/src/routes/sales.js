@@ -61,6 +61,7 @@ import { linesNeedingPharmacist } from "../services/medicineRules.js";
 import { planDispensing, applyDispensing } from "../services/prescriptionDispensing.js";
 import { linePack, packColumns, packsOf, packToApi, assertWholePacks } from "../services/productPacks.js";
 import { packPrice } from "../constants/packSizes.js";
+import { photosOf } from "../services/attachments.js";
 
 const router = express.Router();
 
@@ -412,8 +413,11 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 		// Their pack sizes (migration 044): the till sells a line by the unit or
 		// by a pack, priced by the pack's own price or size x the batch's price
 		const packs = await packsOf(db, productIds);
+		// ...and their photos (1.5.0), shown on the till's product cards
+		const photos = await photosOf(db, "product", productIds);
 		for (const product of productMap.values()) {
 			product.packs = (packs.get(product.id) || []).map(packToApi);
+			product.photo = photos.get(product.id) || null;
 			const scanned = barcode && product.barcode !== barcode ? product.packs.find((pack) => pack.barcode === barcode) : null;
 			if (scanned) product.scanned_pack_id = scanned.id;
 		}

@@ -754,6 +754,16 @@ changes to backups/restore (they rely on Windows file locking).
       in its details (add; remove only while pending), a paperclip in the list
       (`scan_count` on `GET /prescriptions` and `/:id`), and "View Scan" on the till's
       prescription chip while dispensing.
+    - The receipt logo (Settings > System, `ReceiptLogoSetting`, `settings.edit_receipt`):
+      `GET /settings/runtime` gives `receipt.logoId` (`receiptLogo` in
+      services/runtimeSettings.js); `getReceiptSettings()` loads it once as a data: URL
+      (`logoDataUrl`), because the printed receipt is a separate document (the silent print
+      window runs with JavaScript off) and the PDF is a canvas of the screen receipt.
+      `receiptLogoSrc()` lets only a `data:image/(png|jpeg|webp);base64` picture into a
+      receipt. Product photos (`ProductPhotoField` on the Products form; a new product's waits
+      until it is created): `photo` ({ id, has_thumbnail } or null) on `GET /products`,
+      `/products/:id` and `/sales/pos-products` (`photosOf` / `withProductPhotos` in
+      services/attachments.js), shown in the Products list and on the till's product cards.
     - The camera: `electron/permissions.js` is the app's only permission rule
       (`setPermissionRequestHandler` in main.js): the camera (video only) and clipboard
       writes for the app's own page; everything else is refused (Electron grants every

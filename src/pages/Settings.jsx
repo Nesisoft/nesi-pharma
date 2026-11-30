@@ -35,6 +35,7 @@ import {
   LICENCE_CHECKED_EVENT,
 } from '@/services/license';
 import { NotificationSettings } from '@/components/features/NotificationSettings';
+import { ReceiptLogoSetting } from '@/components/features/ReceiptLogoSetting';
 import toast from 'react-hot-toast';
 
 // The settings the System tab edits, with their defaults
@@ -885,6 +886,8 @@ export const Settings = () => {
                   onChange={handleSystemChange}
                   placeholder="Health is Wealth"
                 />
+                {/* Saved as soon as it is chosen (an attachment, not a setting) */}
+                <ReceiptLogoSetting organizationId={organizationId} canEdit={hasPermission('settings.edit_receipt')} />
                 <div className="flex justify-end pt-4">
                   <Button
                     variant="primary"

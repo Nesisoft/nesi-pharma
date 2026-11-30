@@ -14,6 +14,7 @@ import { assertWithinLimit } from '../services/planLimits.js';
 import { stockSettings } from '../services/stockSettings.js';
 import { assertPlanIncludes } from '../middleware/features.js';
 import { readPacks, savePacks, withPacks } from '../services/productPacks.js';
+import { withProductPhotos } from '../services/attachments.js';
 
 const router = express.Router();
 
@@ -67,7 +68,8 @@ router.get('/', async (req, res, next) => {
     whereSearch(query, ['name', 'generic_name', 'brand', 'barcode'], list.search);
 
     const { count } = await query.clone().count('* as count').first();
-    const products = await withPacks(db, await applySort(query, PRODUCT_SORTS, list).limit(list.limit).offset(list.offset));
+    // With their pack sizes and photo (1.5.0)
+    const products = await withProductPhotos(db, await withPacks(db, await applySort(query, PRODUCT_SORTS, list).limit(list.limit).offset(list.offset)));
     // A scanned pack barcode sells or receives that pack
     if (barcode) {
       for (const product of products) {
@@ -97,7 +99,7 @@ router.get('/:id', async (req, res, next) => {
     // Get barcodes
     const barcodes = await db('product_barcodes')
       .where('product_id', product.id);
-    const [withPackSizes] = await withPacks(db, [product]);
+    const [withPackSizes] = await withProductPhotos(db, await withPacks(db, [product]));
 
     res.json(successResponse({ ...withPackSizes, barcodes }));
   } catch (error) {
@@ -321,7 +323,7 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
       return packs === undefined ? null : savePacks(trx, req, existing, packs);
     });
 
-    const [product] = await withPacks(db, [await db('products').where('id', id).first()]);
+    const [product] = await withProductPhotos(db, await withPacks(db, [await db('products').where('id', id).first()]));
 
     // Audit log for product update
     await createAuditLog(db, {
