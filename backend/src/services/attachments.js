@@ -295,6 +295,32 @@ export const attachmentToApi = (row) => ({
 });
 
 /**
+ * The current photo of each of these records (a product's, 1.5.0): Map
+ * entity id -> { id, has_thumbnail }, for AttachmentImage in the app
+ */
+export async function photosOf(database, entityType, ids, kind = 'photo') {
+  const photos = new Map();
+  const wanted = [...new Set(ids)].filter(Boolean);
+  for (let start = 0; start < wanted.length; start += 500) {
+    const rows = await database('attachments')
+      .where({ entity_type: entityType, kind })
+      .whereIn('entity_id', wanted.slice(start, start + 500))
+      .whereNull('removed_at')
+      .orderBy('created_at')
+      .select('id', 'entity_id', 'thumb_sha256');
+    // The newest wins (one at a time, but never trust that)
+    for (const row of rows) photos.set(row.entity_id, { id: row.id, has_thumbnail: Boolean(row.thumb_sha256) });
+  }
+  return photos;
+}
+
+/** Each product row with its photo ({ id, has_thumbnail } or null) as `photo` */
+export async function withProductPhotos(database, rows, idKey = 'id') {
+  const photos = await photosOf(database, 'product', rows.map((row) => row[idKey]));
+  return rows.map((row) => ({ ...row, photo: photos.get(row[idKey]) || null }));
+}
+
+/**
  * The files the database names, each once: [{ sha256, ext }] (an
  * attachment's file and its preview, removed ones too: an older backup
  * restored may show them again)

@@ -13,6 +13,9 @@ import toast from 'react-hot-toast';
 import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
 import { MEDICINE_CLASSES, STORAGE_CONDITIONS } from '@/utils/medicineClasses';
 import { PackSizesEditor } from '@/components/features/PackSizesEditor';
+import { ProductPhotoField } from '@/components/features/ProductPhotoField';
+import { AttachmentImage } from '@/components/features/AttachmentImage';
+import { uploadAttachment } from '@/services/attachments';
 import { packsProblem, packLabel, packRow, packsForApi } from '@/utils/packSizes';
 
 // The smallest unit stock is counted in (pack sizes hold a number of it)
@@ -23,6 +26,16 @@ export const Products = () => {
   const canImport = hasPermission('products.create');
   // Pack sizes of the product in the form (1.5.0)
   const [packRows, setPackRows] = useState([]);
+  // Its photo (1.5.0): an existing product's, or one chosen for a new product
+  const [productPhoto, setProductPhoto] = useState(null);
+  const [pendingPhoto, setPendingPhoto] = useState(null);
+  const setPhotoPending = (next) => {
+    setPendingPhoto((current) => {
+      if (current?.url && current.url !== next?.url) URL.revokeObjectURL(current.url);
+      return next;
+    });
+  };
+  const canEditPhotos = hasPermission('products.edit') || hasPermission('products.create');
   const productsService = useDataService('products');
   const categoriesService = useDataService('productCategories');
 
@@ -86,12 +99,21 @@ export const Products = () => {
           await productsService.update(editingProduct.id, productData);
           toast.success('Product updated successfully');
         } else {
-          await productsService.create(productData);
+          const created = await productsService.create(productData);
+          // Then its photo, chosen before it existed
+          if (pendingPhoto && created?.id) {
+            try {
+              await uploadAttachment({ entityType: 'product', entityId: created.id, kind: 'photo', picture: pendingPhoto.picture, fileName: pendingPhoto.fileName });
+            } catch (photoError) {
+              toast.error(`The product was added, but its photo wasn't saved: ${photoError.message}. Add it with Edit.`, { duration: 8000 });
+            }
+          }
           toast.success('Product added successfully');
         }
 
         setShowModal(false);
         setEditingProduct(null);
+        setPhotoPending(null);
         productValidation.resetForm();
         loadProducts();
       } catch (error) {
@@ -149,6 +171,8 @@ export const Products = () => {
       storage_condition: product.storage_condition || '',
     });
     setPackRows((product.packs || []).map(packRow));
+    setProductPhoto(product.photo || null);
+    setPhotoPending(null);
     setShowModal(true);
   };
 
@@ -175,7 +199,18 @@ export const Products = () => {
   const filteredProducts = products;
 
   const columns = [
-    { header: 'Product Name', accessor: 'name' },
+    {
+      header: 'Product Name',
+      accessor: 'name',
+      render: (row) => (
+        <span className="flex items-center gap-2">
+          {row.photo && (
+            <AttachmentImage attachment={row.photo} thumbnail alt="" className="h-9 w-9 flex-shrink-0 rounded object-cover border border-slate-200 dark:border-slate-700" />
+          )}
+          {row.name}
+        </span>
+      ),
+    },
     { header: 'Generic Name', accessor: 'generic_name' },
     { header: 'Brand', accessor: 'brand' },
     { header: 'Barcode', accessor: 'barcode' },
@@ -271,6 +306,8 @@ export const Products = () => {
                 setEditingProduct(null);
                 productValidation.resetForm();
                 setPackRows([]);
+                setProductPhoto(null);
+                setPhotoPending(null);
                 setShowModal(true);
               }}
             >
@@ -389,6 +426,18 @@ export const Products = () => {
               required
             />
           </div>
+
+          <ProductPhotoField
+            productId={editingProduct?.id || null}
+            photo={productPhoto}
+            pending={pendingPhoto}
+            onPendingChange={setPhotoPending}
+            onChanged={(photo) => {
+              setProductPhoto(photo);
+              loadProducts();
+            }}
+            canEdit={canEditPhotos}
+          />
 
           <PackSizesEditor
             rows={packRows}

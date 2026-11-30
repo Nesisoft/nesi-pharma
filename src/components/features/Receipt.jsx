@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatCurrency, formatReceiptDate, receiptView } from '@/services/receipt';
+import { formatCurrency, formatReceiptDate, receiptView, receiptLogoSrc } from '@/services/receipt';
 
 export const Receipt = ({ receiptData, showPrintStyles = false }) => {
   if (!receiptData) return null;
@@ -20,6 +20,10 @@ export const Receipt = ({ receiptData, showPrintStyles = false }) => {
     >
       {/* Header */}
       <div className="text-center border-b border-dashed border-slate-400 pb-3 mb-3">
+        {/* The pharmacy's logo (Settings > System), in the PDF too */}
+        {receiptLogoSrc(settings) && (
+          <img src={receiptLogoSrc(settings)} alt="" className="mx-auto mb-2 max-h-16 max-w-[60%] object-contain" data-testid="receipt-logo" />
+        )}
         <h2 className="text-lg font-bold uppercase">{settings.pharmacyName}</h2>
         {settings.branchName && (
           <p className="text-slate-600 text-xs">{settings.branchName}</p>

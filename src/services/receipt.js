@@ -4,6 +4,7 @@ import html2canvas from "html2canvas";
 import { createLogger } from "../utils/logger";
 import { getRuntimeSettings } from "./runtimeSettings";
 import { toPesewas, fromPesewas, multiply, formatCurrency } from "../utils/money";
+import { blobToDataUrl } from "../utils/images";
 
 const log = createLogger("receipt");
 
@@ -56,14 +57,43 @@ export const receiptView = (sale) => {
  * Handles receipt generation and printing via backend API
  */
 
-// What a receipt prints (the pharmacy's details, TIN, header and footer),
-// from the runtime settings every role can read: a cashier's receipt shows
-// the pharmacy's real name and address. The defaults are used only when the
-// settings can't be loaded.
+// The receipt logo (1.5.0, Settings > System) as a data: URL, loaded once per
+// logo: the printed receipt is a separate document (the silent print window
+// runs with JavaScript off), so the picture travels inside it
+const logos = new Map();
+const logoDataUrl = (logoId) => {
+	if (!logoId) return Promise.resolve(null);
+	if (!logos.has(logoId)) {
+		logos.set(
+			logoId,
+			api
+				.getBlob(`/attachments/${encodeURIComponent(logoId)}/file`)
+				.then(blobToDataUrl)
+				.catch((error) => {
+					logos.delete(logoId);
+					log.warn("The receipt logo could not be loaded:", error);
+					return null;
+				})
+		);
+	}
+	return logos.get(logoId);
+};
+
+/** The logo's src for a receipt, only a picture embedded as data (never a link) */
+export const receiptLogoSrc = (settings) => {
+	const value = settings?.logoDataUrl;
+	return typeof value === "string" && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : null;
+};
+
+// What a receipt prints (the pharmacy's details, TIN, header and footer, its
+// logo), from the runtime settings every role can read: a cashier's receipt
+// shows the pharmacy's real name and address. The defaults are used only
+// when the settings can't be loaded.
 export const getReceiptSettings = async () => {
 	try {
 		const { receipt } = await getRuntimeSettings();
-		return receipt ? { ...getDefaultReceiptSettings(), ...receipt } : getDefaultReceiptSettings();
+		if (!receipt) return getDefaultReceiptSettings();
+		return { ...getDefaultReceiptSettings(), ...receipt, logoDataUrl: await logoDataUrl(receipt.logoId) };
 	} catch (error) {
 		log.error("Error loading receipt settings:", error);
 		return getDefaultReceiptSettings();
@@ -231,10 +261,12 @@ export const buildReceiptHtml = (receiptData, { paperWidth = 80 } = {}) => {
 	.muted { font-size: ${narrow ? 10 : 11}px; }
 	.total-row { font-weight: bold; font-size: ${narrow ? 12 : 14}px; }
 	.footer { text-align: center; margin-top: 3mm; font-size: ${narrow ? 10 : 11}px; }
+	.logo { display: block; margin: 0 auto 2mm; max-width: 60%; max-height: ${narrow ? 16 : 22}mm; }
 </style>
 </head>
 <body>
 	<div class="header">
+		${receiptLogoSrc(settings) ? `<img class="logo" src="${receiptLogoSrc(settings)}" alt="">` : ""}
 		<div class="pharmacy-name">${escapeHtml(settings.pharmacyName)}</div>
 		${settings.branchName ? `<div>${escapeHtml(settings.branchName)}</div>` : ""}
 		${settings.address ? `<div>${escapeHtml(settings.address)}</div>` : ""}

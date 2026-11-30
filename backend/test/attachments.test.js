@@ -191,6 +191,26 @@ describe('Attachments', () => {
     assert.deepEqual(await read(), [1, 1], 'removed pages don\'t count');
   });
 
+  it('gives every user the receipt logo and the products\' photos', async () => {
+    const logo = (await upload('admin', { entity_type: 'organization', entity_id: t.organization.id }, png())).body.data;
+    const runtime = async () => (await as('cashier', 'GET', '/settings/runtime')).body.data.receipt;
+    assert.deepEqual([(await runtime()).logoId, (await runtime()).showLogo], [logo.id, true]);
+
+    const product = await t.createProduct({ name: `Photo till ${crypto.randomBytes(3).toString('hex')}` });
+    await t.createBatch(product, { quantity: 5 });
+    const photo = (await upload('admin', { entity_type: 'product', entity_id: product.id, thumbnail: jpeg(40).toString('base64') }, jpeg())).body.data;
+    const listed = (await as('cashier', 'GET', `/products?search=${encodeURIComponent(product.name)}`)).body.data[0];
+    assert.deepEqual(listed.photo, { id: photo.id, has_thumbnail: true });
+    const till = (await as('cashier', 'GET', `/sales/pos-products?search=${encodeURIComponent(product.name)}`)).body.data[0];
+    assert.deepEqual(till.photo, { id: photo.id, has_thumbnail: true });
+    assert.deepEqual((await as('cashier', 'GET', `/products/${product.id}`)).body.data.photo, { id: photo.id, has_thumbnail: true });
+
+    await as('admin', 'DELETE', `/attachments/${photo.id}`);
+    assert.equal((await as('cashier', 'GET', `/products/${product.id}`)).body.data.photo, null);
+    await as('admin', 'DELETE', `/attachments/${logo.id}`);
+    assert.deepEqual([(await runtime()).logoId, (await runtime()).showLogo], [null, false]);
+  });
+
   it('says so when a file isn\'t on this PC', async () => {
     const { rx } = await prescription();
     const page = jpeg();

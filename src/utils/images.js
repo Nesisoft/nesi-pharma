@@ -100,6 +100,16 @@ export function blobToBase64(blob) {
   });
 }
 
+/** A Blob as a data: URL (a picture inside a printed receipt) */
+export function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error || new Error('The picture could not be read.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 /** Why the camera can't be used, in words (getUserMedia's error names) */
 export function cameraProblem(error) {
   if (!navigator.mediaDevices?.getUserMedia) return 'This PC has no camera access. Choose a file instead.';

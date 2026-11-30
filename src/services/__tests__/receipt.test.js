@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('../../api/client', () => ({ default: { get: vi.fn() } }));
+vi.mock('../../api/client', () => ({ default: { get: vi.fn(), getBlob: vi.fn() } }));
 vi.mock('jspdf', () => ({ default: vi.fn() }));
 vi.mock('html2canvas', () => ({ default: vi.fn() }));
 
@@ -235,8 +235,8 @@ describe('getReceiptSettings', () => {
     taxRate: 0,
     receiptHeader: 'Open 24h - Licence PC/123',
     receiptFooter: 'Get well soon',
+    logoId: null,
     showLogo: false,
-    logoUrl: '',
   };
 
   beforeEach(() => {
@@ -247,10 +247,37 @@ describe('getReceiptSettings', () => {
   it("prints the pharmacy's details, TIN, header and footer from the runtime settings", async () => {
     api.get.mockResolvedValue({ success: true, data: { requireCashSession: false, receipt: RUNTIME_RECEIPT } });
 
-    expect(await getReceiptSettings()).toEqual(RUNTIME_RECEIPT);
+    expect(await getReceiptSettings()).toEqual({ ...RUNTIME_RECEIPT, logoDataUrl: null });
     // Not GET /settings/receipt, which needs settings.view (cashiers got 403 and "PHARMACY")
     expect(api.get).toHaveBeenCalledWith('/settings/runtime');
     expect(api.get).not.toHaveBeenCalledWith('/settings/receipt');
+  });
+
+  it('loads the receipt logo once, as a picture inside the receipt', async () => {
+    api.get.mockResolvedValue({ success: true, data: { receipt: { ...RUNTIME_RECEIPT, logoId: 'logo-1', showLogo: true } } });
+    api.getBlob.mockResolvedValue(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }));
+
+    const settings = await getReceiptSettings();
+    expect(settings.logoDataUrl).toBe('data:image/png;base64,iVBORw==');
+    expect(api.getBlob).toHaveBeenCalledWith('/attachments/logo-1/file');
+    clearRuntimeSettingsCache();
+    await getReceiptSettings();
+    expect(api.getBlob).toHaveBeenCalledTimes(1);
+
+    const html = buildReceiptHtml({ ...receiptData, settings: { ...receiptData.settings, logoDataUrl: settings.logoDataUrl } });
+    expect(html).toContain('<img class="logo" src="data:image/png;base64,iVBORw==" alt="">');
+    // Only a picture embedded as data: never a link, never anything else
+    for (const unsafe of ['https://example.com/logo.png', 'data:text/html;base64,PHNjcmlwdD4=', 'data:image/png;base64,iVBOR" onerror="x']) {
+      expect(buildReceiptHtml({ ...receiptData, settings: { ...receiptData.settings, logoDataUrl: unsafe } })).not.toContain('<img');
+    }
+  });
+
+  it('prints the receipt without a logo it can\'t load', async () => {
+    api.get.mockResolvedValue({ success: true, data: { receipt: { ...RUNTIME_RECEIPT, logoId: 'logo-gone', showLogo: true } } });
+    api.getBlob.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ATTACHMENT_FILE_MISSING' }));
+    const settings = await getReceiptSettings();
+    expect(settings.logoDataUrl).toBeNull();
+    expect(settings.pharmacyName).toBe('Test Pharmacy');
   });
 
   it('falls back to the defaults only when the settings cannot be loaded', async () => {
