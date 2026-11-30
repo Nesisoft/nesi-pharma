@@ -187,6 +187,16 @@ changes to backups/restore (they rely on Windows file locking).
   already in `%LOCALAPPDATA%\electron\Cache\<hash>\` (not the zip electron-builder caches).
   Installer builds are unaffected: electron-builder fetches Electron itself. Since Electron 43,
   open/save dialogs start in Downloads unless the call passes a folder (`defaultPath`).
+  Electron fuses (1.5.0, `build.electronFuses` in package.json, flipped by electron-builder
+  after packing): the installed app can't run as Node (`ELECTRON_RUN_AS_NODE`), ignores
+  `NODE_OPTIONS`/`NODE_EXTRA_CA_CERTS` and `--inspect`, loads its code only from `app.asar`
+  and refuses a changed `app.asar` (integrity hash in the .exe), and encrypts its cookies.
+  `GrantFileProtocolExtraPrivileges` stays on: the page is served from `file://`. So never use
+  `process.fork` or `ELECTRON_RUN_AS_NODE` in the main process (the backend runs on the
+  bundled node.exe), never pass the app's own options through `NODE_OPTIONS`, and check a
+  packaged app with `--remote-debugging-port` (the page), not `--inspect` (the main process).
+  Development runs use the plain Electron binary, without fuses. `npx electron-fuses read
+  --app "release/win-unpacked/Adurofie PMS.exe"` shows them.
   Installed apps have no developer tools: every window gets `withDevTools()` (`electron/devTools.js`,
   `devTools: false` when `app.isPackaged`) and the View menu has no Toggle Developer Tools item.
   Give a new BrowserWindow the same, and never decide it by an environment variable.

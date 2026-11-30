@@ -136,9 +136,10 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
   supplier invoices/payments, stock changes, backups and restore, product import,
   document numbers, licence checks, reports and cash sessions. CI
   (`.github/workflows/ci.yml`) runs them, lint (clean since 1.5.0: 0 errors, 0 warnings),
-  the Vitest suite and the Vite build on every PR, all required on `main`. Release quality
-  (owner's order): next, Electron fuses (checked with a full installer, a fresh install and
-  an update), then an end-to-end test of the real app on a Windows runner in CI. Code
+  the Vitest suite and the Vite build on every PR. They can't be made required on `main`:
+  GitHub allows branch protection on a private repository only on a paid plan (GitHub Team),
+  so merging waits for all of them by hand. Release quality (owner's order): Electron fuses
+  shipped in 1.5.0; next, an end-to-end test of the real app on a Windows runner in CI. Code
   signing: not for now (owner's decision).
 - One shared request/response schema (zod) for frontend and backend + contract tests;
   many query parameters are silently ignored today.
@@ -157,11 +158,13 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
     id (Windows MachineGuid) would stop that, at the cost of a re-activation after
     reinstalling Windows.
   - The backend is plain JavaScript in `resources/backend`, so someone can still edit
-    it, start the app with `--remote-debugging-port` or `--inspect`, run it as Node
-    (`ELECTRON_RUN_AS_NODE`; the Electron fuses are left at their defaults, and turning them
-    off needs a full installer and update test). Client-side licensing can't stop code
-    changes; fuses and code signing raise the bar. (Since 1.4.0 an installed app is never
-    a development run, so it ignores `NODE_ENV` and `BACKEND_URL`: `electron/runMode.js`.)
+    it (it runs on the bundled node.exe, which the Electron fuses don't cover) or start
+    the app with `--remote-debugging-port`. Since 1.5.0 the fuses stop running the app as
+    Node, `NODE_OPTIONS` and `--inspect`, and a changed `app.asar` is refused. Client-side
+    licensing can't stop code changes; code signing would raise the bar further. (Since
+    1.4.0 an installed app is never a development run, so it ignores `NODE_ENV` and
+    `BACKEND_URL`: `electron/runMode.js`.) Serving the page from a custom protocol instead
+    of `file://` would let the GrantFileProtocolExtraPrivileges fuse be turned off too.
   - A PC clock set back keeps a lease running (it never counts from before the licence
     was issued, and a check online ends the trick).
   - Plan limits (1.4.0) count active users, branches and products; a downgraded
