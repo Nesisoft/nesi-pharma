@@ -168,14 +168,25 @@ async function priceReturn(trx, req, saleId, lines) {
     };
   });
 
+  // quantity_returned counts the line's own unit: whole packs on a line sold
+  // in packs (migration 044). From here on quantity counts the smallest unit
+  // (stock, quantity_refunded, prescriptions); soldQuantity the line's unit.
   const returnLines = lines.map(line => {
     const saleItem = saleItemMap[line.saleItemId];
     if (!saleItem) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'A returned item is not part of this sale');
     }
-    if (line.quantity > saleItem.remaining + 1e-9) {
-      throw new ApiError(400, 'VALIDATION_ERROR', `Cannot return more than was sold (${saleItem.remaining} left to return for batch ${saleItem.batch_number})`);
+    const size = Number(saleItem.pack_size) || 1;
+    if (size > 1 && !Number.isInteger(line.quantity)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', `Batch ${saleItem.batch_number} was sold in ${saleItem.pack_name}s: return whole ${saleItem.pack_name}s`);
     }
+    const soldQuantity = line.quantity;
+    const quantity = soldQuantity * size;
+    if (quantity > saleItem.remaining + 1e-9) {
+      const left = size > 1 ? `${saleItem.remaining / size} ${saleItem.pack_name}(s)` : saleItem.remaining;
+      throw new ApiError(400, 'VALIDATION_ERROR', `Cannot return more than was sold (${left} left to return for batch ${saleItem.batch_number})`);
+    }
+    line = { ...line, quantity, soldQuantity };
     saleItem.remaining -= line.quantity;
     saleItem.returned += line.quantity;
     // The share of the line's paid amount for every unit returned so far,
@@ -205,7 +216,8 @@ router.post('/preview', requireFeature('salesRefund'), requirePermission('sales.
       sale_id: priced.sale.id,
       items: priced.returnLines.map(line => ({
         sale_item_id: line.saleItem.id,
-        quantity_returned: line.quantity,
+        // In the line's own unit, as asked
+        quantity_returned: line.soldQuantity,
         refund_amount: toApi(line.refundAmount),
       })),
       total_refund_amount: toApi(priced.totalRefund),

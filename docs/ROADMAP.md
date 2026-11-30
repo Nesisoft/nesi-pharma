@@ -62,7 +62,11 @@ safer refunds (default qty 0, confirm, permission); cart persisted across naviga
 idle logout; dedicated 1024x768 / 1366x768 POS layout; accessible Dialog (Esc, focus
 trap, no loss on stray click); dark-mode contrast pass.
 
-Later: pack/strip/tablet selling with conversions, NHIS and private insurance claims,
+Pack sizes shipped in 1.5.0 (selling, receiving and ordering in packs, migration 044).
+Follow-ups: pack sizes in the CSV import; returns to suppliers, stock takes and the Inventory
+list in packs (they count the smallest unit); choosing a pack in the batch picker.
+
+Later: NHIS and private insurance claims,
 customer credit accounts and loyalty, wholesale price levels, X/Z shift reports, VAT/NHIL/
 GETFund tax categories (GRA e-VAT for registered outlets), dosage labels, SMS/WhatsApp
 receipts, customer-facing display.

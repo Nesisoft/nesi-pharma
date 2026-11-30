@@ -12,10 +12,17 @@ import { ValidationRules } from '@/utils/validation';
 import toast from 'react-hot-toast';
 import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
 import { MEDICINE_CLASSES, STORAGE_CONDITIONS } from '@/utils/medicineClasses';
+import { PackSizesEditor, packRow, packsForApi } from '@/components/features/PackSizesEditor';
+import { packsProblem, packLabel } from '@/utils/packSizes';
+
+// The smallest unit stock is counted in (pack sizes hold a number of it)
+const UNITS_OF_MEASURE = ['Pieces', 'Tablets', 'Capsules', 'Bottles', 'Sachets', 'Tubes', 'Vials', 'Ampoules', 'Strips', 'Boxes'];
 
 export const Products = () => {
   const { organizationId, hasPermission } = useAuth();
   const canImport = hasPermission('products.create');
+  // Pack sizes of the product in the form (1.5.0)
+  const [packRows, setPackRows] = useState([]);
   const productsService = useDataService('products');
   const categoriesService = useDataService('productCategories');
 
@@ -63,9 +70,16 @@ export const Products = () => {
     async (formValues) => {
       try {
         // Note: organization_id is derived from JWT on backend
+        const packs = packsForApi(packRows);
+        const problem = packsProblem(packs, formValues.unit_of_measure);
+        if (problem) {
+          toast.error(problem);
+          return;
+        }
         const productData = {
           ...formValues,
           controlled_drug: Boolean(formValues.controlled_drug),
+          packs,
         };
 
         if (editingProduct) {
@@ -134,6 +148,7 @@ export const Products = () => {
       fda_registration_number: product.fda_registration_number || '',
       storage_condition: product.storage_condition || '',
     });
+    setPackRows((product.packs || []).map(packRow));
     setShowModal(true);
   };
 
@@ -167,6 +182,17 @@ export const Products = () => {
     {
       header: 'Class',
       render: (row) => <MedicineClassBadge product={row} showOtc />,
+    },
+    {
+      header: 'Unit / Packs',
+      render: (row) => (
+        <span className="text-sm">
+          {row.unit_of_measure || 'Unit'}
+          {row.packs?.length > 0 && (
+            <span className="block text-xs text-slate-500">{row.packs.map(packLabel).join(', ')}</span>
+          )}
+        </span>
+      ),
     },
     {
       header: 'Actions',
@@ -244,6 +270,7 @@ export const Products = () => {
               onClick={() => {
                 setEditingProduct(null);
                 productValidation.resetForm();
+                setPackRows([]);
                 setShowModal(true);
               }}
             >
@@ -353,15 +380,22 @@ export const Products = () => {
               onBlur={productValidation.handleBlur}
               error={productValidation.touched.unit_of_measure ? productValidation.errors.unit_of_measure : undefined}
               options={[
-                { value: 'Pieces', label: 'Pieces' },
-                { value: 'Bottles', label: 'Bottles' },
-                { value: 'Boxes', label: 'Boxes' },
-                { value: 'Strips', label: 'Strips' },
-                { value: 'Tubes', label: 'Tubes' },
-              ]}
+                ...UNITS_OF_MEASURE,
+                // A unit typed in elsewhere (a CSV import) stays choosable
+                ...(productValidation.values.unit_of_measure && !UNITS_OF_MEASURE.includes(productValidation.values.unit_of_measure)
+                  ? [productValidation.values.unit_of_measure]
+                  : []),
+              ].map((unit) => ({ value: unit, label: unit }))}
               required
             />
           </div>
+
+          <PackSizesEditor
+            rows={packRows}
+            onChange={setPackRows}
+            unitName={productValidation.values.unit_of_measure}
+            canEditPrices={hasPermission('inventory.edit_prices')}
+          />
 
           <Input
             label="Reorder Level"

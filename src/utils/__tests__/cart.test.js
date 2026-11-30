@@ -8,6 +8,7 @@ import {
   mergeCartLines,
   getCartTotals,
   fefoBatchesFor,
+  setCartLinePack,
 } from '../cart';
 
 const batchA = { inventory_id: 'inv-a', batch_number: 'A1', expiry_date: '2027-01-31', stock: 5, price: 1.1, cost_price: 0.8 };
@@ -170,6 +171,61 @@ describe('getCartTotals', () => {
 
   it('handles an empty cart and blank discount input', () => {
     expect(getCartTotals([], '')).toEqual({ subtotal: 0, discountAmount: 0, total: 0 });
+  });
+});
+
+describe('pack sizes (selling by the tablet, strip or pack)', () => {
+  const strip = { id: 'pk-strip', name: 'Strip', size: 10, selling_price: null };
+  const pack = { id: 'pk-pack', name: 'Pack', size: 100, selling_price: 20 };
+  const batch = { inventory_id: 'inv-t', batch_number: 'T1', stock: 250, price: 0.25 };
+  const tabs = { id: 'prod-t', name: 'Paracetamol', unit_of_measure: 'Tablet', packs: [strip, pack], batches: [batch] };
+
+  it('prices a pack by its own price, or its size x the batch price', () => {
+    const cart = applyUpdates([], [
+      (prev) => addCartLine(prev, tabs, batch, 3).items,
+      (prev) => addCartLine(prev, tabs, batch, 1, strip).items,
+      (prev) => addCartLine(prev, tabs, batch, 2, pack).items,
+    ]);
+    expect(cart.map((line) => [line.pack?.name ?? 'Tablet', line.quantity, line.price])).toEqual([
+      ['Tablet', 3, 0.25],
+      ['Strip', 1, 2.5],
+      ['Pack', 2, 20],
+    ]);
+    expect(getCartTotals(cart).total).toBe(43.25);
+    // Each unit has its own line; the same unit again adds to it
+    expect(addCartLine(cart, tabs, batch, 1, strip)).toMatchObject({ status: 'increased' });
+  });
+
+  it('counts every line of a batch against its stock', () => {
+    const cart = addCartLine([], tabs, batch, 2, pack).items; // 200 of 250
+    expect(addCartLine(cart, tabs, batch, 6, strip).status).toBe('insufficient_stock'); // 60 more
+    expect(addCartLine(cart, tabs, batch, 5, strip).status).toBe('added'); // 50 more
+    expect(addCartLine(cart, tabs, batch, 51).status).toBe('insufficient_stock');
+    expect(setCartLineQuantity(cart, 0, 3).status).toBe('insufficient_stock');
+  });
+
+  it('changes a line\'s unit, keeping its quantity, and joins a line already in it', () => {
+    const cart = addCartLine([], tabs, batch, 2).items;
+    const asStrips = setCartLinePack(cart, 0, strip);
+    expect(asStrips.status).toBe('updated');
+    expect(asStrips.items[0]).toMatchObject({ quantity: 2, price: 2.5, base_price: 0.25, pack: strip });
+    // Back to tablets
+    expect(setCartLinePack(asStrips.items, 0, null).items[0]).toMatchObject({ quantity: 2, price: 0.25, pack: null });
+    // 3 packs need 300 of the 250 tablets
+    expect(setCartLinePack(addCartLine([], tabs, batch, 3).items, 0, pack).status).toBe('insufficient_stock');
+
+    const two = applyUpdates([], [
+      (prev) => addCartLine(prev, tabs, batch, 1, strip).items,
+      (prev) => addCartLine(prev, tabs, batch, 2).items,
+    ]);
+    const merged = setCartLinePack(two, 1, strip);
+    expect(merged.status).toBe('merged');
+    expect(merged.items.map((line) => [line.pack?.name, line.quantity])).toEqual([['Strip', 3]]);
+  });
+
+  it('keys a pack line apart from the batch\'s unit line', () => {
+    expect(cartLineKey('p', { inventory_id: 'inv' }, 'pk')).toBe('inv#pk');
+    expect(cartLineKey('p', { inventory_id: 'inv' }, null)).toBe('inv');
   });
 });
 

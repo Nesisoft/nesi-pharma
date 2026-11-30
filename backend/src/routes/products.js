@@ -13,6 +13,7 @@ import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImp
 import { assertWithinLimit } from '../services/planLimits.js';
 import { stockSettings } from '../services/stockSettings.js';
 import { assertPlanIncludes } from '../middleware/features.js';
+import { readPacks, savePacks, withPacks } from '../services/productPacks.js';
 
 const router = express.Router();
 
@@ -31,9 +32,10 @@ const PRODUCT_SORTS = {
 // GET /api/v1/products - the organization's products, deleted ones never.
 // ?search= (name, generic name, brand, barcode), ?status=active|inactive|all
 // (default all; the older ?is_active=1|0 still works), ?category_id=,
-// ?barcode= (exact, also the product's extra barcodes; needs the plan's
+// ?barcode= (exact, also the product's extra barcodes and its packs'
+// barcodes, with scanned_pack_id set when a pack's matched; needs the plan's
 // Barcode Scanning), ?requires_prescription=1|0, ?sort=name|generic_name|
-// created_at|updated_at.
+// created_at|updated_at. Each row has its pack sizes (packs).
 router.get('/', async (req, res, next) => {
   try {
     const list = parseListQuery(req.query, { sorts: PRODUCT_SORTS, defaultSort: 'name' });
@@ -48,9 +50,12 @@ router.get('/', async (req, res, next) => {
     if (barcode) {
       // The exact barcode lookup (a scan) needs the plan's Barcode Scanning
       await assertPlanIncludes(db, req.organizationId, 'barcodeScanning', req);
-      // The product's own barcode, or one of its extra barcodes (product_barcodes)
+      // The product's own barcode, one of its extra barcodes (product_barcodes)
+      // or one of its packs' (product_packs)
       query.where(function byBarcode() {
-        this.where('barcode', barcode).orWhereIn('id', db('product_barcodes').select('product_id').where('barcode', barcode));
+        this.where('barcode', barcode)
+          .orWhereIn('id', db('product_barcodes').select('product_id').where('barcode', barcode))
+          .orWhereIn('id', db('product_packs').select('product_id').where('barcode', barcode));
       });
     }
     const prescription = queryText(req.query.requires_prescription);
@@ -62,7 +67,14 @@ router.get('/', async (req, res, next) => {
     whereSearch(query, ['name', 'generic_name', 'brand', 'barcode'], list.search);
 
     const { count } = await query.clone().count('* as count').first();
-    const products = await applySort(query, PRODUCT_SORTS, list).limit(list.limit).offset(list.offset);
+    const products = await withPacks(db, await applySort(query, PRODUCT_SORTS, list).limit(list.limit).offset(list.offset));
+    // A scanned pack barcode sells or receives that pack
+    if (barcode) {
+      for (const product of products) {
+        const pack = product.packs.find((row) => row.barcode === barcode);
+        if (pack && product.barcode !== barcode) product.scanned_pack_id = pack.id;
+      }
+    }
 
     res.json(paginatedResponse(products, Number(count) || 0, list.page, list.limit));
   } catch (error) {
@@ -85,8 +97,9 @@ router.get('/:id', async (req, res, next) => {
     // Get barcodes
     const barcodes = await db('product_barcodes')
       .where('product_id', product.id);
+    const [withPackSizes] = await withPacks(db, [product]);
 
-    res.json(successResponse({ ...product, barcodes }));
+    res.json(successResponse({ ...withPackSizes, barcodes }));
   } catch (error) {
     next(error);
   }
@@ -114,6 +127,8 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
 
     // Medicine class and catalogue details (services/medicineRules.js)
     const classFields = classFieldsFrom(req.body);
+    // Pack sizes (services/productPacks.js)
+    const packs = readPacks(req.body.packs, { unit_of_measure });
     const product = {
       id: generateId(),
       organization_id: req.organizationId,
@@ -134,9 +149,10 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
     };
 
     // Within the plan's product limit, checked in the same transaction
-    await db.transaction(async (trx) => {
+    const savedPacks = await db.transaction(async (trx) => {
       await assertWithinLimit(trx, req.organizationId, 'products');
       await trx('products').insert(product);
+      return packs?.length ? (await savePacks(trx, req, product, packs)).after : [];
     });
 
     // Add primary barcode if provided
@@ -159,12 +175,12 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
       entityId: product.id,
       action: 'create',
       description: `Created product ${product.name}`,
-      newValues: { name: product.name, generic_name: product.generic_name, barcode: product.barcode },
+      newValues: { name: product.name, generic_name: product.generic_name, barcode: product.barcode, ...(savedPacks.length ? { packs: savedPacks } : {}) },
       ipAddress: req.ip || req.connection?.remoteAddress,
       userAgent: req.headers['user-agent']
     });
 
-    res.status(201).json(successResponse(product));
+    res.status(201).json(successResponse({ ...product, packs: savedPacks }));
   } catch (error) {
     handleRouteError(error, res, next);
   }
@@ -294,14 +310,18 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
     if (category_id !== undefined) updates.category_id = category_id;
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
 
+    // Pack sizes (services/productPacks.js), named against the unit as saved
+    const packs = readPacks(req.body.packs, { unit_of_measure: updates.unit_of_measure ?? existing.unit_of_measure });
+
     // Switching a product back on counts against the plan's product limit
     const reactivates = is_active !== undefined && Boolean(is_active) && Number(existing.is_active) !== 1;
-    await db.transaction(async (trx) => {
+    const packChange = await db.transaction(async (trx) => {
       if (reactivates) await assertWithinLimit(trx, req.organizationId, 'products');
       await trx('products').where('id', id).update(updates);
+      return packs === undefined ? null : savePacks(trx, req, existing, packs);
     });
 
-    const product = await db('products').where('id', id).first();
+    const [product] = await withPacks(db, [await db('products').where('id', id).first()]);
 
     // Audit log for product update
     await createAuditLog(db, {
@@ -312,8 +332,8 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
       entityId: id,
       action: 'update',
       description: `Updated product ${existing.name}`,
-      oldValues: { name: existing.name, reorder_level: existing.reorder_level, is_active: existing.is_active },
-      newValues: updates,
+      oldValues: { name: existing.name, reorder_level: existing.reorder_level, is_active: existing.is_active, ...(packChange ? { packs: packChange.before } : {}) },
+      newValues: { ...updates, ...(packChange ? { packs: packChange.after } : {}) },
       ipAddress: req.ip || req.connection?.remoteAddress,
       userAgent: req.headers['user-agent']
     });

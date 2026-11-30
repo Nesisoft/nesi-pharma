@@ -65,6 +65,7 @@ export const createPurchaseOrder = async (poData, items, userId, branchId) => {
 			items: items.map((item) => ({
 				product_id: item.product_id,
 				expected_quantity: item.quantity,
+				...(item.pack_id ? { pack_id: item.pack_id } : {}),
 				unit_cost: item.unit_cost || 0,
 			})),
 		});
@@ -144,6 +145,7 @@ export const updatePurchaseOrder = async (
 				? items.map((item) => ({
 						product_id: item.product_id,
 						expected_quantity: item.quantity,
+						...(item.pack_id ? { pack_id: item.pack_id } : {}),
 						unit_cost: item.unit_cost || 0,
 				  }))
 				: undefined,

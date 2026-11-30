@@ -64,6 +64,7 @@ export const createGoodsReceiptDraft = async (
 				batch_number: item.batch_number.trim(),
 				expiry_date: item.expiry_date || null,
 				received_quantity: item.quantity,
+				...(item.pack_id ? { pack_id: item.pack_id } : {}),
 				unit_cost: item.unit_cost,
 				selling_price: item.selling_price,
 			})),
@@ -179,6 +180,7 @@ export const updateGoodsReceiptDraft = async (
 						batch_number: item.batch_number.trim(),
 						expiry_date: item.expiry_date || null,
 						received_quantity: item.quantity,
+						...(item.pack_id ? { pack_id: item.pack_id } : {}),
 						unit_cost: item.unit_cost,
 						selling_price: item.selling_price,
 				  }))

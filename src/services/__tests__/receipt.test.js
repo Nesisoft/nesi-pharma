@@ -117,6 +117,26 @@ describe('buildReceiptHtml', () => {
     expect(Math.round(view.lines.reduce((sum, line) => sum + line.gross, 0) * 100)).toBe(1799);
     expect(Math.round(view.lines.reduce((sum, line) => sum + line.refunded, 0) * 100)).toBe(807);
   });
+
+  it('shows a line sold in packs as packs at the pack price', () => {
+    // 2 Packs of 100 at 20.00 (200 tablets), one pack back; 3 tablets at 0.25
+    const view = receiptView({
+      subtotal: 40.75,
+      total_amount: 40.75,
+      refund_total: 20,
+      items: [
+        { product_name: 'Paracetamol', quantity: 200, pack_name: 'Pack', pack_size: 100, sold_quantity: 2, sold_quantity_refunded: 1, unit_price: 20, quantity_refunded: 100, refunded_amount: 20 },
+        { product_name: 'Paracetamol', quantity: 3, pack_size: 1, unit_price: 0.25 },
+      ],
+    });
+    expect(view.lines.map((line) => [line.name, line.quantity, line.unitPrice, line.gross, line.returned])).toEqual([
+      ['Paracetamol - Pack of 100', 2, 20, 40, 1],
+      ['Paracetamol', 3, 0.25, 0.75, 0],
+    ]);
+    const text = generateTextReceipt({ ...receiptData, sale: { ...receiptData.sale, ...view, items: [{ product_name: 'Paracetamol', quantity: 200, pack_name: 'Pack', pack_size: 100, unit_price: 20 }] } });
+    expect(text).toContain('Paracetamol - Pack of 100');
+    expect(text).toContain('2 x');
+  });
 });
 
 describe('getReceiptPrinterSettings', () => {

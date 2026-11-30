@@ -19,7 +19,8 @@ import { createSale, STORE_CREDIT } from '@/services/sales';
 import { SupervisorApproval } from '@/components/common/SupervisorApproval';
 import { needsApproval, needsPharmacist } from '@/services/approvals';
 import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
-import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals, fefoBatchesFor } from '@/utils/cart';
+import { addCartLine, addCartBatches, setCartLineQuantity, setCartLinePack, removeCartLine, mergeCartLines, getCartTotals, fefoBatchesFor } from '@/utils/cart';
+import { packLabel, packPriceCedis, stockInPacks } from '@/utils/packSizes';
 import { getPrescription, canDispense } from '@/services/prescriptions';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
@@ -184,13 +185,18 @@ export const POS = () => {
         });
     };
 
-    // Add to cart (used by barcode scanner) - auto-selects FEFO batch (no batch modal)
+    // Add to cart (used by barcode scanner) - auto-selects FEFO batch (no batch modal).
+    // A pack's own barcode adds one pack, from the first batch that holds a whole one.
     const addToCartByBarcode = (product) => {
         // A scan while the search box has focus also typed the code into it
         if (document.activeElement === searchInputRef.current) {
             setSearchTerm('');
         }
-        addItemWithBatch(product, getFEFOBatch(product), 1);
+        const pack = product.packs?.find((row) => row.id === product.scanned_pack_id) || null;
+        const batch = pack
+            ? (product.batches || []).find((row) => Number(row.stock) >= pack.size) || getFEFOBatch(product)
+            : getFEFOBatch(product);
+        addItemWithBatch(product, batch, 1, pack);
     };
 
     // Handle manual barcode entry
@@ -366,16 +372,30 @@ export const POS = () => {
         return product.batches[0];
     };
 
-    // Add a product from a batch (or the product itself when batch is null) to the cart.
-    // cartItems only picks the message; the update itself runs on the latest cart.
-    const addItemWithBatch = (product, batch, quantity = 1) => {
-        const { status } = addCartLine(cartItems, product, batch, quantity);
+    // Add a product from a batch (or the product itself when batch is null) to the cart,
+    // by the unit or in one of its packs. cartItems only picks the message; the update
+    // itself runs on the latest cart.
+    const addItemWithBatch = (product, batch, quantity = 1, pack = null) => {
+        const { status } = addCartLine(cartItems, product, batch, quantity, pack);
+        const what = pack ? `${product.name}, ${packLabel(pack)},` : product.name;
         if (status === 'insufficient_stock') {
-            toast.error(batch ? 'Insufficient stock in this batch' : 'Insufficient stock');
+            toast.error(pack ? `Not enough stock in this batch for a ${packLabel(pack)}` : batch ? 'Insufficient stock in this batch' : 'Insufficient stock');
             return;
         }
-        setCartItems(prev => addCartLine(prev, product, batch, quantity).items);
-        toast.success(status === 'increased' ? `Increased ${product.name} quantity` : `Added ${product.name} to cart`);
+        setCartItems(prev => addCartLine(prev, product, batch, quantity, pack).items);
+        toast.success(status === 'increased' ? `Increased ${what} quantity` : `Added ${what} to cart`);
+    };
+
+    // Sell a cart line in another unit (the product's smallest unit, or one of its packs)
+    const changeLinePack = (index, packId) => {
+        const line = cartItems[index];
+        const pack = line?.packs?.find((row) => row.id === packId) || null;
+        const { status } = setCartLinePack(cartItems, index, pack);
+        if (status === 'insufficient_stock') {
+            toast.error(`Not enough stock in batch ${line?.batch_number} for ${line?.quantity} x ${pack ? packLabel(pack) : 'that unit'}`);
+            return;
+        }
+        setCartItems(prev => setCartLinePack(prev, index, pack).items);
     };
 
     // Handle batch selection from modal: add every selected batch in one update
@@ -883,9 +903,21 @@ export const POS = () => {
                                 {product.stock} left
                             </Badge>
                             </div>
+                            {/* Pack sizes: the stock in packs, and each pack's price (first batch) */}
+                            {product.packs?.length > 0 && (
+                                <div className="text-xs text-slate-500 dark:text-slate-400 space-y-0.5" data-testid="product-packs">
+                                    <p>In packs: {stockInPacks(product.stock, product)}</p>
+                                    <p>
+                                        {product.packs.map((pack) => `${packLabel(pack)} ${formatCurrency(packPriceCedis(product.price, pack))}`).join(' · ')}
+                                    </p>
+                                </div>
+                            )}
                             <div className="flex justify-between items-center mt-3">
                             <span className="text-lg font-bold text-blue-600">
                                 {formatCurrency(product.price)}
+                                {product.packs?.length > 0 && (
+                                    <span className="ml-1 text-xs font-normal text-slate-500">each</span>
+                                )}
                             </span>
                             <Button size="sm" variant="primary">Add</Button>
                             </div>
@@ -915,6 +947,7 @@ export const POS = () => {
                 <POSCart
                     items={cartItems}
                     onUpdateQuantity={updateQuantity}
+                    onChangePack={changeLinePack}
                     onRemoveItem={removeItem}
                     onCheckout={handleCheckout}
                     onHoldCart={cartHoldingEnabled ? handleOpenHoldCartModal : null}

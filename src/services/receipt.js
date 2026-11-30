@@ -12,23 +12,28 @@ const log = createLogger("receipt");
  * text receipt, so they always agree. In pesewas (the shared money rules),
  * given back in cedis:
  * - each line: quantity x unit price (gross), its line discount, and what
- *   was returned and refunded;
+ *   was returned and refunded, in the unit it was sold in (a line sold in
+ *   packs counts packs and is named "Paracetamol - Pack of 100");
  * - totals: subtotal (the lines' gross) - discounts = total, and
  *   total - refunds = net. These are the sale's own figures, so the lines add
  *   up to the subtotal and the refunds add up to the refund total.
  */
 export const receiptView = (sale) => {
 	const lines = (sale.items || []).map((item) => {
-		const quantity = Number(item.quantity) || 0;
+		// The API's quantity counts the smallest unit; unit_price is per pack
+		const size = Number(item.pack_size) || 1;
+		const quantity = item.sold_quantity ?? (Number(item.quantity) || 0) / size;
+		const returned = item.sold_quantity_refunded ?? (Number(item.quantity_refunded) || 0) / size;
 		const unitPrice = toPesewas(item.unit_price || 0);
+		const name = item.productName || item.product_name || "Unknown Product";
 		return {
-			name: item.productName || item.product_name || "Unknown Product",
+			name: item.pack_name ? `${name} - ${item.pack_name} of ${size}` : name,
 			genericName: item.genericName || item.generic_name || "",
 			quantity,
 			unitPrice: fromPesewas(unitPrice),
 			gross: fromPesewas(multiply(unitPrice, quantity)),
 			lineDiscount: fromPesewas(toPesewas(item.discount_amount || 0)),
-			returned: Number(item.quantity_refunded) || 0,
+			returned,
 			refunded: fromPesewas(toPesewas(item.refunded_amount || 0)),
 		};
 	});
