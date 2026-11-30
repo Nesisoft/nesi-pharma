@@ -1,0 +1,62 @@
+# The real-app test (e2e/real-app.js) on Windows: the packaged app, built as
+# the installer is (fuses and all) but without the release-only package check
+# (it needs the licence signing key, which never leaves the release PC), then
+# set up, sold from, toured and restarted through its own screens.
+# The free plan only: a paid plan's test licence is signed with that key, so
+# run those on the release PC (npm run test:e2e -- --plan=professional).
+# Windows minutes count double on a private repository, so this runs on pull
+# requests that change more than documents, and by hand (Actions > Run workflow).
+name: Real app test
+
+on:
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: real-app-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  real-app:
+    name: Real app test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          # The bundled runtime's major: the backend's native modules are
+          # compiled by this Node (scripts/download-node.js checks it)
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+      - name: Cache the Electron and electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      # The bundled Node.js (checksum checked) and the backend's packages
+      - run: npm run electron:prepare
+      - run: npm run build
+      # release/win-unpacked: the installer's files, without the installer
+      - run: npx electron-builder --win --dir --publish never --config e2e/electron-builder.config.cjs
+      - run: npm run test:e2e
+      - name: Keep the results, screenshots and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-app-test-results
+          path: e2e-results/
+          retention-days: 7
+          if-no-files-found: ignore

@@ -81,7 +81,8 @@ export const Inventory = () => {
   });
   const { rows: filteredInventory, searchTerm, setSearchTerm } = inventoryList;
   // The alerts and the filter's counts, over the whole branch
-  const [counts, setCounts] = useState({ lowStock: 0, expiring: 0 });
+  // expiringDays: the "Expiring Soon (days)" the expiring count was asked for
+  const [counts, setCounts] = useState({ lowStock: 0, expiring: 0, expiringDays: null });
   const [barcodeInput, setBarcodeInput] = useState('');
 
   // Add Stock in packs or by the unit (pack sizes, 1.5.0): the chosen
@@ -186,14 +187,16 @@ export const Inventory = () => {
   // batches expiring soon, counted on the server
   const loadCounts = async () => {
     if (!branchId) return;
+    const days = expiryAlertDays;
     try {
       const [stock, expiring] = await Promise.all([
         api.get('/alerts/stock/summary'),
-        api.get('/inventory', { ...inventoryFilter('expiring', expiryAlertDays), limit: 1 }),
+        api.get('/inventory', { ...inventoryFilter('expiring', days), limit: 1 }),
       ]);
       setCounts({
         lowStock: Number(stock.data?.total?.count) || 0,
         expiring: Number(expiring.total) || 0,
+        expiringDays: days,
       });
     } catch (error) {
       console.error('Error loading the stock alerts:', error);
@@ -453,7 +456,9 @@ export const Inventory = () => {
         <Alert
           type="info"
           title="Expiring Products"
-          message={`${expiringCount} batch${expiringCount === 1 ? '' : 'es'} will expire in the next ${expiryAlertDays} days.`}
+          // The days this count is for: the setting can arrive (or change)
+          // before the count for it does
+          message={`${expiringCount} batch${expiringCount === 1 ? '' : 'es'} will expire in the next ${counts.expiringDays ?? expiryAlertDays} days.`}
         />
       )}
 

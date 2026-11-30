@@ -46,3 +46,6 @@ resources
 
 # Test coverage
 coverage
+
+# The real-app test's results, screenshots and logs (npm run test:e2e)
+e2e-results/

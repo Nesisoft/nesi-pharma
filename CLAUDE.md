@@ -24,8 +24,24 @@ names (variables and arguments) are ignored: never remove a capitalised "unused"
 without checking the JSX. Unused arguments and caught errors are named `_something`, or a
 `catch {}` drops the binding; an effect meant to run only when some values change carries
 `// eslint-disable-next-line react-hooks/exhaustive-deps -- <why>`.
-CI doesn't run on Windows, so run `cd backend && npm test` on a Windows PC before merging
-changes to backups/restore (they rely on Windows file locking).
+Those jobs don't run on Windows, so run `cd backend && npm test` on a Windows PC before
+merging changes to backups/restore (they rely on Windows file locking).
+The real-app test (`e2e/real-app.js`, `.github/workflows/real-app.yml`, a Windows runner, on
+pull requests that change more than `docs/` and `*.md`) builds `release/win-unpacked` as the
+installer does but with `e2e/electron-builder.config.cjs` (package.json `build` without the
+afterPack check, which needs the licence signing key), then drives the packaged app with
+puppeteer-core over `--remote-debugging-port`. It checks the fuses and a changed `app.asar`,
+then on a new data folder: the first-run wizard, sign-in, a cash sale at the till, every
+menu page (no error page), closing as Windows closes it, and a restart that keeps the data.
+It starts the app with `--host-resolver-rules` so it can't reach the licence server or anything
+else online. CI tests the free plan; `npm run test:e2e -- --plan=professional` (any plan code)
+on the PC with the signing key adds a 2-hour test licence for the test copy's PC id, checks the
+plan's pages are unlocked, adds a product by barcode at the till, and makes a backup. Run it
+locally after `npx electron-builder --win --dir --config e2e/electron-builder.config.cjs`;
+results, screenshots and logs go to `e2e-results/` (CI keeps them for 7 days when it fails).
+Screens it drives by placeholder or button text: the setup wizard, the sign-in page and the
+till's search, Proceed to Payment, Amount Tendered and Complete Sale. Renaming one of those
+breaks the test.
 
 ## Architecture
 
