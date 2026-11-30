@@ -7,7 +7,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -88,11 +88,23 @@ async function verifyChecksum(archive, fileName) {
 async function extractZip(zipPath, destDir) {
   console.log(`Extracting ${zipPath} to ${destDir}`);
 
-  // Use PowerShell on Windows
   if (platform === 'win32') {
-    execSync(`powershell -command "Expand-Archive -Path '${zipPath}' -DestinationPath '${destDir}' -Force"`, {
-      stdio: 'inherit'
-    });
+    // Windows' own tar (bsdtar, in System32 since Windows 10) reads zip files.
+    // Not PowerShell's Expand-Archive: started from PowerShell 7 (a CI step,
+    // a PowerShell 7 terminal), Windows PowerShell inherits PSModulePath and
+    // loads PowerShell 7's Archive module, which fails ("Cannot find an
+    // overload for ExtractToDirectory"). Not plain `tar` either: Git Bash's
+    // GNU tar can't read zip files.
+    const windowsTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    if (fs.existsSync(windowsTar)) {
+      execFileSync(windowsTar, ['-xf', zipPath, '-C', destDir], { stdio: 'inherit' });
+    } else {
+      // Older Windows: Windows PowerShell with its own modules only
+      const env = { ...process.env };
+      delete env.PSModulePath;
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${destDir}' -Force`], { stdio: 'inherit', env });
+    }
   } else {
     execSync(`unzip -o "${zipPath}" -d "${destDir}"`, { stdio: 'inherit' });
   }
@@ -156,6 +168,9 @@ async function main() {
 
   // Move the node executable to the right place
   const extractedFolder = fs.readdirSync(extractDir).find(f => f.startsWith('node-'));
+  if (!extractedFolder) {
+    throw new Error(`Nothing was extracted from ${downloadPath} (no node-* folder in ${extractDir})`);
+  }
   const extractedPath = path.join(extractDir, extractedFolder);
 
   if (platform === 'win32') {

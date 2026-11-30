@@ -88,6 +88,15 @@ const SIGNING_KEY_FILE =
 // Every name the app looks up fails (loopback addresses still work): no
 // licence server, no update server, nothing on the internet
 const OFFLINE = '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1';
+// Keep drawing with the window behind others (a PC in use while the test runs):
+// Chromium otherwise stops a hidden window's frames and timers, and
+// puppeteer's clicks wait for frames
+const KEEP_DRAWING = [
+  '--disable-features=CalculateNativeWinOcclusion',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-background-timer-throttling',
+];
 
 const results = [];
 const pageErrors = [];
@@ -158,7 +167,7 @@ function killTree(pid) {
  */
 async function launch({ exe = EXE, dataDir = DATA, waitMs = 90000 } = {}) {
   const port = await freePort();
-  const child = spawn(exe, [`--remote-debugging-port=${port}`, OFFLINE], {
+  const child = spawn(exe, [`--remote-debugging-port=${port}`, OFFLINE, ...KEEP_DRAWING], {
     env: { ...process.env, ADUROFIE_USER_DATA_DIR: dataDir },
     stdio: 'ignore',
   });
