@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from 'react';
-import { Card, Input, Button, Modal, Badge, Table, Select, ExportButton } from '@/components/common';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Card, Input, Button, Modal, Badge, Table, ExportButton } from '@/components/common';
 import {
   Search,
   Plus,
   Eye,
   Pill,
-  User,
   Calendar,
   FileText,
   CheckCircle,
@@ -13,37 +13,80 @@ import {
   XCircle,
   AlertTriangle,
   Trash2,
-  Package,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, productLabel } from '@/components/common/pickers';
+import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
 import {
   getPrescription,
   createPrescription,
-  dispensePrescription,
   cancelPrescription,
   getPrescriptionStats,
+  canDispense,
 } from '@/services/prescriptions';
 import { searchCustomers } from '@/services/customers';
-import { formatCurrency } from '@/services/receipt';
 import toast from 'react-hot-toast';
 
+/** This PC's local day, YYYY-MM-DD */
+const localDay = (date = new Date()) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+/** A stored day (YYYY-MM-DD) or time, shown as 29 Nov 2026 */
+const formatDay = (value) => {
+  if (!value) return '-';
+  const text = String(value);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(text) ? new Date(`${text}T00:00:00`) : new Date(text);
+  return Number.isNaN(date.getTime()) ? '-' : date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+};
+const formatDateTime = (value) =>
+  value ? new Date(value).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-';
+
+const STATUS_FILTERS = [['open', 'Open'], ['dispensed', 'Dispensed'], ['cancelled', 'Cancelled'], ['', 'All']];
+const STATUS_BADGES = {
+  pending: { variant: 'warning', label: 'Pending' },
+  partial: { variant: 'primary', label: 'Part-dispensed' },
+  dispensed: { variant: 'success', label: 'Dispensed' },
+  cancelled: { variant: 'danger', label: 'Cancelled' },
+};
+
+const emptyForm = () => ({
+  patient_name: '',
+  patient_phone: '',
+  prescriber_name: '',
+  prescriber_license: '',
+  prescriber_phone: '',
+  hospital_clinic: '',
+  prescription_date: localDay(),
+  valid_until: '',
+  diagnosis: '',
+  notes: '',
+});
+const emptyItem = () => ({ product_id: '', quantity: 1, dosage: '', frequency: '', duration: '' });
+
+/**
+ * Prescriptions (1.5.0, backend routes/prescriptions.js): written down here,
+ * dispensed at the till as a sale with the prescription, in one go or in
+ * parts, each item up to its prescribed quantity, always checked by a
+ * pharmacist (owner's decisions). A prescription past its "valid until" date
+ * can't be dispensed; a cancelled one keeps what was dispensed.
+ */
 export const Prescriptions = () => {
-  const { organizationId, branchId } = useAuth();
+  const { organizationId, hasPermission } = useAuth();
+  const navigate = useNavigate();
+  const canEdit = hasPermission('prescriptions.edit');
+  const canUseTill = hasPermission('pos.access');
   const [stats, setStats] = useState(null);
+  const [status, setStatus] = useState('open');
   // One page of the branch's prescriptions from the server, newest first;
-  // the search (number, prescriber, patient) runs there. Prescriptions have
-  // no status yet, so there is no status filter.
-  const prescriptionList = useServerList('/prescriptions', { enabled: Boolean(organizationId) });
+  // the search (number, prescriber, patient) runs there
+  const prescriptionList = useServerList('/prescriptions', { params: { status }, enabled: Boolean(organizationId) });
   const { rows: prescriptions, loading, searchTerm, setSearchTerm } = prescriptionList;
 
   // Modal states
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showViewModal, setShowViewModal] = useState(false);
-  const [showDispenseModal, setShowDispenseModal] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [selectedPrescription, setSelectedPrescription] = useState(null);
 
@@ -53,91 +96,52 @@ export const Prescriptions = () => {
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   // The product chosen in the "add item" picker (any active product can be prescribed)
   const [newItemProduct, setNewItemProduct] = useState(null);
-  const [formData, setFormData] = useState({
-    patient_name: '',
-    patient_phone: '',
-    prescriber_name: '',
-    prescriber_license: '',
-    prescriber_phone: '',
-    hospital_clinic: '',
-    prescription_date: new Date().toISOString().split('T')[0],
-    diagnosis: '',
-    notes: '',
-  });
+  const [formData, setFormData] = useState(emptyForm);
   const [prescriptionItems, setPrescriptionItems] = useState([]);
-  const [newItem, setNewItem] = useState({
-    product_id: '',
-    quantity_prescribed: 1,
-    dosage: '',
-    frequency: '',
-    duration: '',
-    instructions: '',
-  });
+  const [newItem, setNewItem] = useState(emptyItem);
 
-  // Dispense states
-  const [dispenseItems, setDispenseItems] = useState([]);
   const [cancelReason, setCancelReason] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (organizationId) {
-      loadStats();
+  const loadStats = useCallback(async () => {
+    try {
+      setStats(await getPrescriptionStats());
+    } catch {
+      // The cards stay hidden; the list still works
     }
-  }, [organizationId, branchId]);
+  }, []);
+
+  useEffect(() => {
+    if (organizationId) loadStats();
+  }, [organizationId, loadStats]);
 
   useEffect(() => {
     if (prescriptionList.error) toast.error(prescriptionList.error.message || 'Failed to load prescriptions');
   }, [prescriptionList.error]);
 
-  // After creating, dispensing or cancelling a prescription
+  // After creating or cancelling a prescription
   const loadPrescriptions = () => Promise.all([prescriptionList.reload(), loadStats()]);
-
-  const loadStats = async () => {
-    try {
-      const statsData = await getPrescriptionStats(organizationId, branchId);
-      setStats(statsData);
-    } catch (error) {
-      console.error('Error loading stats:', error);
-    }
-  };
 
   // Customer search
   useEffect(() => {
     const searchCustomersAsync = async () => {
       if (customerSearch.length >= 2) {
-        const results = await searchCustomers(organizationId, customerSearch);
-        setCustomerResults(results);
+        setCustomerResults(await searchCustomers(organizationId, customerSearch));
       } else {
         setCustomerResults([]);
       }
     };
     const timeoutId = setTimeout(searchCustomersAsync, 300);
     return () => clearTimeout(timeoutId);
-  }, [customerSearch]);
+  }, [customerSearch, organizationId]);
 
   const resetForm = () => {
-    setFormData({
-      patient_name: '',
-      patient_phone: '',
-      prescriber_name: '',
-      prescriber_license: '',
-      prescriber_phone: '',
-      hospital_clinic: '',
-      prescription_date: new Date().toISOString().split('T')[0],
-      diagnosis: '',
-      notes: '',
-    });
+    setFormData(emptyForm());
     setPrescriptionItems([]);
     setSelectedCustomer(null);
     setCustomerSearch('');
-    setNewItem({
-      product_id: '',
-      quantity_prescribed: 1,
-      dosage: '',
-      frequency: '',
-      duration: '',
-      instructions: '',
-    });
+    setNewItem(emptyItem());
+    setNewItemProduct(null);
   };
 
   const addItemToPrescription = () => {
@@ -145,25 +149,22 @@ export const Prescriptions = () => {
       toast.error('Please select a product');
       return;
     }
-
     const product = newItemProduct;
     if (!product || product.id !== newItem.product_id) return;
+    if (!(Number(newItem.quantity) > 0)) {
+      toast.error('The quantity must be above 0');
+      return;
+    }
 
     setPrescriptionItems([...prescriptionItems, {
       ...newItem,
+      quantity: Number(newItem.quantity),
       product_name: product.name,
-      generic_name: product.generic_name,
+      medicine_class: product.medicine_class,
+      controlled_drug: product.controlled_drug,
     }]);
     setNewItemProduct(null);
-
-    setNewItem({
-      product_id: '',
-      quantity_prescribed: 1,
-      dosage: '',
-      frequency: '',
-      duration: '',
-      instructions: '',
-    });
+    setNewItem(emptyItem());
   };
 
   const removeItemFromPrescription = (index) => {
@@ -182,19 +183,17 @@ export const Prescriptions = () => {
 
     setSaving(true);
     try {
-      await createPrescription(organizationId, branchId, {
+      await createPrescription({
         ...formData,
         customer_id: selectedCustomer?.id || null,
         items: prescriptionItems,
       });
-      toast.success('Prescription created successfully');
+      toast.success('Prescription created');
       setShowCreateModal(false);
       resetForm();
       loadPrescriptions();
-      loadStats();
     } catch (error) {
-      console.error('Error creating prescription:', error);
-      toast.error('Failed to create prescription');
+      toast.error(error.message || 'Failed to create prescription');
     } finally {
       setSaving(false);
     }
@@ -203,67 +202,19 @@ export const Prescriptions = () => {
   const openViewModal = async (prescription) => {
     try {
       const fullPrescription = await getPrescription(prescription.id);
+      if (!fullPrescription) {
+        toast.error('That prescription no longer exists');
+        return;
+      }
       setSelectedPrescription(fullPrescription);
       setShowViewModal(true);
     } catch (error) {
-      console.error('Error loading prescription:', error);
-      toast.error('Failed to load prescription details');
+      toast.error(error.message || 'Failed to load prescription details');
     }
   };
 
-  const openDispenseModal = async (prescription) => {
-    try {
-      const fullPrescription = await getPrescription(prescription.id);
-      setSelectedPrescription(fullPrescription);
-
-      // Initialize dispense items with remaining quantities
-      const items = fullPrescription.items
-        .filter(item => item.status !== 'dispensed' && item.status !== 'cancelled')
-        .map(item => ({
-          item_id: item.id,
-          product_name: item.product_name,
-          quantity_prescribed: item.quantity_prescribed,
-          quantity_dispensed: item.quantity_dispensed || 0,
-          quantity_to_dispense: item.quantity_prescribed - (item.quantity_dispensed || 0),
-        }));
-
-      setDispenseItems(items);
-      setShowDispenseModal(true);
-    } catch (error) {
-      console.error('Error loading prescription:', error);
-      toast.error('Failed to load prescription');
-    }
-  };
-
-  const handleDispense = async () => {
-    const itemsToDispense = dispenseItems
-      .filter(item => item.quantity_to_dispense > 0)
-      .map(item => ({
-        item_id: item.item_id,
-        quantity: item.quantity_to_dispense,
-      }));
-
-    if (itemsToDispense.length === 0) {
-      toast.error('No items to dispense');
-      return;
-    }
-
-    setSaving(true);
-    try {
-      await dispensePrescription(selectedPrescription.id, branchId, itemsToDispense);
-      toast.success('Prescription dispensed successfully');
-      setShowDispenseModal(false);
-      setSelectedPrescription(null);
-      setDispenseItems([]);
-      loadPrescriptions();
-      loadStats();
-    } catch (error) {
-      console.error('Error dispensing prescription:', error);
-      toast.error('Failed to dispense prescription');
-    } finally {
-      setSaving(false);
-    }
-  };
+  // Dispensing is a sale: the till loads what is left of the prescription
+  const dispenseAtTill = (prescription) => navigate(`/pos?prescription=${encodeURIComponent(prescription.id)}`);
 
   const openCancelModal = (prescription) => {
     setSelectedPrescription(prescription);
@@ -273,53 +224,52 @@ export const Prescriptions = () => {
 
   const handleCancel = async () => {
     if (!cancelReason.trim()) {
-      toast.error('Please provide a cancellation reason');
+      toast.error('Please give a reason');
       return;
     }
 
     setSaving(true);
     try {
-      await cancelPrescription(selectedPrescription.id, cancelReason);
+      await cancelPrescription(selectedPrescription.id, cancelReason.trim());
       toast.success('Prescription cancelled');
       setShowCancelModal(false);
+      setShowViewModal(false);
       setSelectedPrescription(null);
       setCancelReason('');
       loadPrescriptions();
-      loadStats();
     } catch (error) {
-      console.error('Error cancelling prescription:', error);
-      toast.error('Failed to cancel prescription');
+      toast.error(error.message || 'Failed to cancel prescription');
     } finally {
       setSaving(false);
     }
   };
 
-  const getStatusBadge = (status) => {
-    const config = {
-      pending: { variant: 'warning', icon: Clock, label: 'Pending' },
-      partial: { variant: 'primary', icon: AlertTriangle, label: 'Partial' },
-      dispensed: { variant: 'success', icon: CheckCircle, label: 'Dispensed' },
-      cancelled: { variant: 'danger', icon: XCircle, label: 'Cancelled' },
-    };
-    const { variant, label } = config[status] || config.pending;
-    return <Badge variant={variant}>{label}</Badge>;
+  const statusBadge = (prescription) => {
+    const { variant, label } = STATUS_BADGES[prescription.status] || STATUS_BADGES.pending;
+    return (
+      <span className="inline-flex gap-1 flex-wrap">
+        <Badge variant={variant}>{label}</Badge>
+        {prescription.is_expired && <Badge variant="danger">Expired</Badge>}
+      </span>
+    );
   };
+
+  const patientName = (row) => row.customer_name || row.patient_name || 'Walk-in patient';
+  const patientPhone = (row) => row.customer_phone || row.patient_phone || '-';
 
   const columns = [
     {
       header: 'Rx Number',
       accessor: 'prescription_number',
-      render: (row) => (
-        <span className="font-mono text-sm font-medium">{row.prescription_number}</span>
-      ),
+      render: (row) => <span className="font-mono text-sm font-medium">{row.prescription_number}</span>,
     },
     {
       header: 'Patient',
       accessor: 'customer_name',
       render: (row) => (
         <div>
-          <p className="font-medium text-slate-900 dark:text-white">{row.customer_name}</p>
-          <p className="text-sm text-slate-500">{row.patient_phone || '-'}</p>
+          <p className="font-medium text-slate-900 dark:text-white">{patientName(row)}</p>
+          <p className="text-sm text-slate-500">{patientPhone(row)}</p>
         </div>
       ),
     },
@@ -328,7 +278,7 @@ export const Prescriptions = () => {
       accessor: 'prescriber_name',
       render: (row) => (
         <div>
-          <p className="text-slate-900 dark:text-white">{row.prescriber_name}</p>
+          <p className="text-slate-900 dark:text-white">{row.prescriber_name || '-'}</p>
           <p className="text-sm text-slate-500">{row.hospital_clinic || '-'}</p>
         </div>
       ),
@@ -336,54 +286,41 @@ export const Prescriptions = () => {
     {
       header: 'Items',
       accessor: 'item_count',
-      render: (row) => (
-        <span className="text-slate-600 dark:text-slate-300">{row.item_count} items</span>
-      ),
+      render: (row) => <span className="text-slate-600 dark:text-slate-300">{Number(row.item_count) || 0}</span>,
     },
     {
-      header: 'Date',
+      header: 'Written',
       accessor: 'prescription_date',
-      render: (row) => (
-        <span className="text-slate-600 dark:text-slate-300">
-          {new Date(row.prescription_date).toLocaleDateString()}
-        </span>
-      ),
+      render: (row) => <span className="text-slate-600 dark:text-slate-300">{formatDay(row.prescription_date || row.created_at)}</span>,
+    },
+    {
+      header: 'Valid Until',
+      accessor: 'valid_until',
+      render: (row) => <span className="text-slate-600 dark:text-slate-300">{row.valid_until ? formatDay(row.valid_until) : '-'}</span>,
     },
     {
       header: 'Status',
       accessor: 'status',
-      render: (row) => getStatusBadge(row.status),
+      render: (row) => statusBadge(row),
     },
     {
       header: 'Actions',
       accessor: 'actions',
       render: (row) => (
         <div className="flex gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={Eye}
-            onClick={() => openViewModal(row)}
-            title="View"
-          />
-          {row.status !== 'cancelled' && row.status !== 'dispensed' && (
-            <Button
-              size="sm"
-              variant="primary"
-              icon={Pill}
-              onClick={() => openDispenseModal(row)}
-              title="Dispense"
-            >
+          <Button size="sm" variant="ghost" icon={Eye} onClick={() => openViewModal(row)} title={`View ${row.prescription_number}`} />
+          {canUseTill && canDispense(row) && (
+            <Button size="sm" variant="primary" icon={Pill} onClick={() => dispenseAtTill(row)} title="Dispense at the till">
               Dispense
             </Button>
           )}
-          {row.status === 'pending' && (
+          {canEdit && ['pending', 'partial'].includes(row.status) && (
             <Button
               size="sm"
               variant="ghost"
               icon={XCircle}
               onClick={() => openCancelModal(row)}
-              title="Cancel"
+              title={`Cancel ${row.prescription_number}`}
               className="text-red-600 hover:text-red-700 hover:bg-red-50"
             />
           )}
@@ -392,114 +329,104 @@ export const Prescriptions = () => {
     },
   ];
 
+  const statCards = stats
+    ? [
+        { label: 'Total', value: stats.total, icon: FileText, tone: 'blue' },
+        { label: 'Pending', value: stats.pending, icon: Clock, tone: 'yellow' },
+        { label: 'Part-dispensed', value: stats.partial, icon: AlertTriangle, tone: 'purple' },
+        { label: 'Dispensed', value: stats.dispensed, icon: CheckCircle, tone: 'green' },
+        { label: 'Past Valid Date', value: stats.expired, icon: Calendar, tone: 'orange' },
+      ]
+    : [];
+  const TONES = {
+    blue: ['bg-blue-50 border-blue-200', 'bg-blue-100', 'text-blue-600', 'text-blue-900'],
+    yellow: ['bg-yellow-50 border-yellow-200', 'bg-yellow-100', 'text-yellow-600', 'text-yellow-900'],
+    purple: ['bg-purple-50 border-purple-200', 'bg-purple-100', 'text-purple-600', 'text-purple-900'],
+    green: ['bg-green-50 border-green-200', 'bg-green-100', 'text-green-600', 'text-green-900'],
+    orange: ['bg-orange-50 border-orange-200', 'bg-orange-100', 'text-orange-600', 'text-orange-900'],
+  };
+
   return (
     <div>
       <div className="mb-6 flex justify-between items-start">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Prescriptions</h1>
-          <p className="text-slate-600 dark:text-slate-300 mt-1">Manage prescription dispensing</p>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">Record prescriptions and dispense them at the till, checked by a pharmacist</p>
         </div>
         <div className="flex gap-3">
           <ExportButton
             fetchRows={prescriptionList.fetchAll}
             columns={[
               { key: 'prescription_number', header: 'Rx Number' },
-              { key: 'customer_name', header: 'Patient Name' },
+              { key: 'customer_name', header: 'Customer' },
+              { key: 'patient_name', header: 'Patient Name' },
               { key: 'patient_phone', header: 'Patient Phone' },
               { key: 'prescriber_name', header: 'Prescriber' },
               { key: 'prescriber_license', header: 'License No.' },
               { key: 'hospital_clinic', header: 'Hospital/Clinic' },
-              { key: 'prescription_date', header: 'Date' },
+              { key: 'prescription_date', header: 'Written' },
+              { key: 'valid_until', header: 'Valid Until' },
               { key: 'status', header: 'Status' },
               { key: 'item_count', header: 'Items' },
             ]}
             filename="prescriptions"
             sheetName="Prescriptions"
           />
-          <Button
-            variant="primary"
-            icon={Plus}
-            onClick={() => {
-              resetForm();
-              setShowCreateModal(true);
-            }}
-          >
-            New Prescription
-          </Button>
+          {hasPermission('prescriptions.create') && (
+            <Button
+              variant="primary"
+              icon={Plus}
+              onClick={() => {
+                resetForm();
+                setShowCreateModal(true);
+              }}
+            >
+              New Prescription
+            </Button>
+          )}
         </div>
       </div>
 
       {/* Stats Cards */}
       {stats && (
         <div className="grid grid-cols-1 md:grid-cols-5 gap-4 mb-6">
-          <Card className="bg-blue-50 border-blue-200">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-100 rounded-lg">
-                <FileText className="w-6 h-6 text-blue-600" />
-              </div>
-              <div>
-                <p className="text-sm text-blue-600">Total</p>
-                <p className="text-2xl font-bold text-blue-900">{stats.total}</p>
-              </div>
-            </div>
-          </Card>
-          <Card className="bg-yellow-50 border-yellow-200">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-yellow-100 rounded-lg">
-                <Clock className="w-6 h-6 text-yellow-600" />
-              </div>
-              <div>
-                <p className="text-sm text-yellow-600">Pending</p>
-                <p className="text-2xl font-bold text-yellow-900">{stats.pending}</p>
-              </div>
-            </div>
-          </Card>
-          <Card className="bg-purple-50 border-purple-200">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-purple-100 rounded-lg">
-                <AlertTriangle className="w-6 h-6 text-purple-600" />
-              </div>
-              <div>
-                <p className="text-sm text-purple-600">Partial</p>
-                <p className="text-2xl font-bold text-purple-900">{stats.partial}</p>
-              </div>
-            </div>
-          </Card>
-          <Card className="bg-green-50 border-green-200">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-green-100 rounded-lg">
-                <CheckCircle className="w-6 h-6 text-green-600" />
-              </div>
-              <div>
-                <p className="text-sm text-green-600">Dispensed</p>
-                <p className="text-2xl font-bold text-green-900">{stats.dispensed}</p>
-              </div>
-            </div>
-          </Card>
-          <Card className="bg-orange-50 border-orange-200">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-orange-100 rounded-lg">
-                <Calendar className="w-6 h-6 text-orange-600" />
-              </div>
-              <div>
-                <p className="text-sm text-orange-600">Today</p>
-                <p className="text-2xl font-bold text-orange-900">{stats.todayCount}</p>
-              </div>
-            </div>
-          </Card>
+          {statCards.map(({ label, value, icon, tone }) => {
+            const [card, iconBox, labelText, valueText] = TONES[tone];
+            const CardIcon = icon;
+            return (
+              <Card key={label} className={card}>
+                <div className="flex items-center gap-3">
+                  <div className={`p-2 rounded-lg ${iconBox}`}>
+                    <CardIcon className={`w-6 h-6 ${labelText}`} />
+                  </div>
+                  <div>
+                    <p className={`text-sm ${labelText}`}>{label}</p>
+                    <p className={`text-2xl font-bold ${valueText}`}>{Number(value) || 0}</p>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
         </div>
       )}
 
       {/* Filters */}
       <Card className="mb-6">
-        <div className="flex gap-4">
-          <div className="flex-1">
+        <div className="flex flex-wrap gap-4 items-center">
+          <div className="flex-1 min-w-[200px]">
             <Input
               placeholder="Search by Rx number, prescriber, or patient..."
               icon={Search}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
             />
+          </div>
+          <div className="flex gap-2">
+            {STATUS_FILTERS.map(([value, label]) => (
+              <Button key={label} size="sm" variant={status === value ? 'primary' : 'outline'} onClick={() => setStatus(value)}>
+                {label}
+              </Button>
+            ))}
           </div>
         </div>
       </Card>
@@ -629,10 +556,25 @@ export const Prescriptions = () => {
                 placeholder="City Hospital"
               />
               <Input
+                label="Prescriber Phone"
+                value={formData.prescriber_phone}
+                onChange={(e) => setFormData({ ...formData, prescriber_phone: e.target.value })}
+                placeholder="Optional"
+              />
+              <Input
                 label="Prescription Date"
                 type="date"
+                max={localDay()}
                 value={formData.prescription_date}
                 onChange={(e) => setFormData({ ...formData, prescription_date: e.target.value })}
+              />
+              <Input
+                label="Valid Until (optional)"
+                type="date"
+                min={localDay()}
+                value={formData.valid_until}
+                onChange={(e) => setFormData({ ...formData, valid_until: e.target.value })}
+                helperText="After this day the till won't dispense it"
               />
             </div>
             <div className="mt-4">
@@ -656,7 +598,7 @@ export const Prescriptions = () => {
                     path="/products"
                     params={ACTIVE_BY_NAME}
                     placeholder="Search products..."
-                    getOptionLabel={(p) => `${p.requires_prescription ? '[Rx] ' : ''}${productLabel(p)}`}
+                    getOptionLabel={(p) => productLabel(p)}
                     value={newItem.product_id}
                     onChange={(e) => {
                       setNewItem({ ...newItem, product_id: e.target.value });
@@ -668,8 +610,8 @@ export const Prescriptions = () => {
                   label="Qty"
                   type="number"
                   min="1"
-                  value={newItem.quantity_prescribed}
-                  onChange={(e) => setNewItem({ ...newItem, quantity_prescribed: parseInt(e.target.value) || 1 })}
+                  value={newItem.quantity}
+                  onChange={(e) => setNewItem({ ...newItem, quantity: e.target.value })}
                 />
                 <Input
                   label="Dosage"
@@ -695,9 +637,12 @@ export const Prescriptions = () => {
                   {prescriptionItems.map((item, index) => (
                     <div key={index} className="p-3 flex justify-between items-center">
                       <div>
-                        <p className="font-medium">{item.product_name}</p>
+                        <p className="font-medium flex items-center gap-2">
+                          {item.product_name}
+                          <MedicineClassBadge product={item} />
+                        </p>
                         <p className="text-sm text-slate-500">
-                          Qty: {item.quantity_prescribed} | {item.dosage} | {item.frequency}
+                          Qty: {item.quantity}{item.dosage ? ` | ${item.dosage}` : ''}{item.frequency ? ` | ${item.frequency}` : ''}
                         </p>
                       </div>
                       <Button
@@ -706,6 +651,7 @@ export const Prescriptions = () => {
                         icon={Trash2}
                         onClick={() => removeItemFromPrescription(index)}
                         className="text-red-600"
+                        title={`Remove ${item.product_name}`}
                       />
                     </div>
                   ))}
@@ -748,23 +694,35 @@ export const Prescriptions = () => {
               <div>
                 <p className="font-mono text-lg font-bold">{selectedPrescription.prescription_number}</p>
                 <p className="text-slate-500">
-                  {new Date(selectedPrescription.prescription_date).toLocaleDateString()}
+                  Written {formatDay(selectedPrescription.prescription_date || selectedPrescription.created_at)}
+                  {selectedPrescription.valid_until ? ` · valid until ${formatDay(selectedPrescription.valid_until)}` : ''}
                 </p>
               </div>
-              {getStatusBadge(selectedPrescription.status)}
+              {statusBadge(selectedPrescription)}
             </div>
+
+            {selectedPrescription.status === 'cancelled' && (
+              <div className="p-3 rounded-lg bg-red-50 text-red-700 text-sm">
+                Cancelled {formatDateTime(selectedPrescription.cancelled_at)}: {selectedPrescription.cancel_reason}
+              </div>
+            )}
+            {selectedPrescription.is_expired && (
+              <div className="p-3 rounded-lg bg-orange-50 text-orange-700 text-sm">
+                This prescription is past its valid-until date, so the till won&apos;t dispense it.
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-4">
               <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
                 <h5 className="font-medium text-slate-900 dark:text-white mb-2">Patient</h5>
-                <p>{selectedPrescription.customer?.full_name || selectedPrescription.patient_name || 'N/A'}</p>
-                <p className="text-sm text-slate-500">{selectedPrescription.patient_phone || '-'}</p>
+                <p>{patientName(selectedPrescription)}</p>
+                <p className="text-sm text-slate-500">{patientPhone(selectedPrescription)}</p>
               </div>
               <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
                 <h5 className="font-medium text-slate-900 dark:text-white mb-2">Prescriber</h5>
-                <p>{selectedPrescription.prescriber_name}</p>
+                <p>{selectedPrescription.prescriber_name || '-'}</p>
                 <p className="text-sm text-slate-500">
-                  {selectedPrescription.hospital_clinic || '-'}
+                  {[selectedPrescription.hospital_clinic, selectedPrescription.prescriber_license].filter(Boolean).join(' · ') || '-'}
                 </p>
               </div>
             </div>
@@ -780,91 +738,58 @@ export const Prescriptions = () => {
               <h5 className="font-medium text-slate-900 dark:text-white mb-3">Items</h5>
               <div className="border rounded-lg divide-y">
                 {selectedPrescription.items?.map((item) => (
-                  <div key={item.id} className="p-3">
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <p className="font-medium">{item.product_name}</p>
-                        <p className="text-sm text-slate-500">
-                          {item.dosage} | {item.frequency} | {item.duration}
-                        </p>
-                        {item.instructions && (
-                          <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{item.instructions}</p>
-                        )}
-                      </div>
-                      <div className="text-right">
-                        <p className="font-medium">
-                          {item.quantity_dispensed || 0} / {item.quantity_prescribed}
-                        </p>
-                        {getStatusBadge(item.status)}
-                      </div>
+                  <div key={item.id} className="p-3 flex justify-between items-start gap-4">
+                    <div>
+                      <p className="font-medium flex items-center gap-2">
+                        {item.product_name}
+                        <MedicineClassBadge product={item} />
+                      </p>
+                      <p className="text-sm text-slate-500">
+                        {[item.dosage, item.frequency, item.duration].filter(Boolean).join(' | ') || '-'}
+                      </p>
+                      {item.notes && <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{item.notes}</p>}
+                    </div>
+                    <div className="text-right text-sm whitespace-nowrap">
+                      <p className="font-medium">{item.quantity_dispensed} of {item.quantity} dispensed</p>
+                      <p className={item.quantity_left > 0 ? 'text-amber-600' : 'text-green-600'}>
+                        {item.quantity_left > 0 ? `${item.quantity_left} left` : 'Done'}
+                      </p>
                     </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="flex justify-end pt-4 border-t">
-              <Button variant="ghost" onClick={() => { setShowViewModal(false); setSelectedPrescription(null); }}>
-                Close
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
-
-      {/* Dispense Modal */}
-      <Modal
-        isOpen={showDispenseModal}
-        onClose={() => { setShowDispenseModal(false); setSelectedPrescription(null); setDispenseItems([]); }}
-        title="Dispense Prescription"
-        size="lg"
-      >
-        {selectedPrescription && (
-          <div className="space-y-4">
-            <div className="p-4 bg-blue-50 rounded-lg">
-              <p className="font-mono font-bold">{selectedPrescription.prescription_number}</p>
-              <p className="text-slate-600 dark:text-slate-300">
-                Patient: {selectedPrescription.customer?.full_name || selectedPrescription.patient_name}
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              {dispenseItems.map((item, index) => (
-                <div key={item.item_id} className="p-4 border rounded-lg">
-                  <div className="flex justify-between items-center mb-2">
-                    <span className="font-medium">{item.product_name}</span>
-                    <span className="text-sm text-slate-500">
-                      Prescribed: {item.quantity_prescribed} | Dispensed: {item.quantity_dispensed}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <label className="text-sm text-slate-600 dark:text-slate-300">Quantity to dispense:</label>
-                    <Input
-                      type="number"
-                      min="0"
-                      max={item.quantity_prescribed - item.quantity_dispensed}
-                      value={item.quantity_to_dispense}
-                      onChange={(e) => {
-                        const newItems = [...dispenseItems];
-                        newItems[index].quantity_to_dispense = Math.min(
-                          parseInt(e.target.value) || 0,
-                          item.quantity_prescribed - item.quantity_dispensed
-                        );
-                        setDispenseItems(newItems);
-                      }}
-                      className="w-24"
-                    />
-                  </div>
+            <div>
+              <h5 className="font-medium text-slate-900 dark:text-white mb-3">Dispensed</h5>
+              {selectedPrescription.dispensings?.length ? (
+                <div className="border rounded-lg divide-y text-sm">
+                  {selectedPrescription.dispensings.map((sale) => (
+                    <div key={sale.id} className="p-3 flex justify-between gap-4">
+                      <span className="font-mono">{sale.sale_number}</span>
+                      <span className="text-slate-500">{formatDateTime(sale.sale_date)}</span>
+                      <span>Sold by {sale.sold_by || '-'}, checked by {sale.checked_by || '-'}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              ) : (
+                <p className="text-sm text-slate-500">Nothing dispensed yet.</p>
+              )}
             </div>
 
             <div className="flex justify-end gap-3 pt-4 border-t">
-              <Button variant="ghost" onClick={() => { setShowDispenseModal(false); setSelectedPrescription(null); setDispenseItems([]); }}>
-                Cancel
-              </Button>
-              <Button variant="primary" icon={Pill} onClick={handleDispense} disabled={saving}>
-                {saving ? 'Dispensing...' : 'Confirm Dispense'}
+              {canEdit && ['pending', 'partial'].includes(selectedPrescription.status) && (
+                <Button variant="outline" icon={XCircle} onClick={() => openCancelModal(selectedPrescription)}>
+                  Cancel Prescription
+                </Button>
+              )}
+              {canUseTill && canDispense(selectedPrescription) && (
+                <Button variant="primary" icon={Pill} onClick={() => dispenseAtTill(selectedPrescription)}>
+                  Dispense at the Till
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => { setShowViewModal(false); setSelectedPrescription(null); }}>
+                Close
               </Button>
             </div>
           </div>
@@ -874,7 +799,7 @@ export const Prescriptions = () => {
       {/* Cancel Modal */}
       <Modal
         isOpen={showCancelModal}
-        onClose={() => { setShowCancelModal(false); setSelectedPrescription(null); setCancelReason(''); }}
+        onClose={() => { setShowCancelModal(false); setCancelReason(''); }}
         title="Cancel Prescription"
         size="sm"
       >
@@ -884,23 +809,23 @@ export const Prescriptions = () => {
               <XCircle className="w-6 h-6 text-red-600" />
             </div>
             <p className="text-slate-600 dark:text-slate-300">
-              Are you sure you want to cancel prescription{' '}
-              <span className="font-bold">{selectedPrescription?.prescription_number}</span>?
+              Cancel prescription <span className="font-bold">{selectedPrescription?.prescription_number}</span>? The till
+              won&apos;t dispense it any more; anything already dispensed stays recorded.
             </p>
           </div>
           <Input
-            label="Cancellation Reason"
+            label="Reason"
             value={cancelReason}
             onChange={(e) => setCancelReason(e.target.value)}
-            placeholder="Reason for cancellation..."
+            placeholder="e.g. The doctor changed the medicine"
             required
           />
           <div className="flex justify-end gap-3 pt-4 border-t">
-            <Button variant="ghost" onClick={() => { setShowCancelModal(false); setSelectedPrescription(null); setCancelReason(''); }}>
+            <Button variant="ghost" onClick={() => { setShowCancelModal(false); setCancelReason(''); }}>
               Back
             </Button>
             <Button variant="danger" onClick={handleCancel} disabled={saving}>
-              {saving ? 'Cancelling...' : 'Confirm Cancel'}
+              {saving ? 'Cancelling...' : 'Cancel Prescription'}
             </Button>
           </div>
         </div>

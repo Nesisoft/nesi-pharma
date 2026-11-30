@@ -1,8 +1,8 @@
 /**
  * Medicine classes (1.5.0, migration 041, services/medicineRules.js): POM,
  * P and OTC plus controlled drugs in the catalogue, and the till's rule
- * (owner's decision): POM and controlled items need a prescription that
- * lists them or a pharmacist; P items a pharmacist.
+ * (owner's decisions): POM, controlled and P items need a pharmacist, and so
+ * does dispensing a prescription (test/prescriptionDispensing.test.js).
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -110,9 +110,8 @@ describe('Medicine classes', () => {
     assert.equal((await t.db('sales').where({ id: plain.body.data.id }).first()).pharmacist_approved_by, null);
   });
 
-  it('sells POM items against a prescription that lists them, without a pharmacist', async () => {
+  it('needs a pharmacist even for POM items on a prescription (dispensing, piece 3)', async () => {
     const pom = await stocked({ medicine_class: 'POM' });
-    const other = await stocked({ medicine_class: 'POM' });
     const prescription = await as('admin', 'POST', '/prescriptions', {
       prescriber_name: 'Dr Mensah',
       items: [{ product_id: pom.product.id, quantity: 1, dosage: '1 tablet', frequency: 'twice daily' }],
@@ -120,14 +119,15 @@ describe('Medicine classes', () => {
     assert.equal(prescription.status, 201, JSON.stringify(prescription.body));
     const id = prescription.body.data.id;
 
-    const sold = await sell('cashier', [pom], { prescription_id: id });
+    const refused = await sell('cashier', [pom], { prescription_id: id });
+    assert.equal(refused.body.error.code, 'PHARMACIST_REQUIRED');
+    assert.match(refused.body.error.message, /Dispensing prescription RX-.* needs a pharmacist's check/);
+    assert.equal((await sell('cashier', [pom], { prescription_id: 'nope' })).body.error.code, 'PRESCRIPTION_NOT_FOUND');
+
+    const sold = await sell('pharmacist', [pom], { prescription_id: id });
     assert.equal(sold.status, 201, JSON.stringify(sold.body));
     const sale = await t.db('sales').where({ id: sold.body.data.id }).first();
-    assert.deepEqual([sale.prescription_id, sale.pharmacist_approved_by], [id, null]);
-
-    // An item the prescription doesn't list still needs a pharmacist
-    assert.equal((await sell('cashier', [pom, other], { prescription_id: id })).body.error.code, 'PHARMACIST_REQUIRED');
-    assert.equal((await sell('cashier', [pom], { prescription_id: 'nope' })).body.error.code, 'PRESCRIPTION_NOT_FOUND');
+    assert.deepEqual([sale.prescription_id, sale.pharmacist_approved_by], [id, t.users.pharmacist.id]);
   });
 
   it('gives the till each product\'s class', async () => {

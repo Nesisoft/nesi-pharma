@@ -7,6 +7,7 @@ import {
   removeCartLine,
   mergeCartLines,
   getCartTotals,
+  fefoBatchesFor,
 } from '../cart';
 
 const batchA = { inventory_id: 'inv-a', batch_number: 'A1', expiry_date: '2027-01-31', stock: 5, price: 1.1, cost_price: 0.8 };
@@ -169,5 +170,34 @@ describe('getCartTotals', () => {
 
   it('handles an empty cart and blank discount input', () => {
     expect(getCartTotals([], '')).toEqual({ subtotal: 0, discountAmount: 0, total: 0 });
+  });
+});
+
+describe('fefoBatchesFor (dispensing what is left of a prescription)', () => {
+  const product = {
+    id: 'p1',
+    batches: [
+      { inventory_id: 'inv-1', batch_number: 'EARLY', stock: 3 },
+      { inventory_id: 'inv-2', batch_number: 'EMPTY', stock: 0 },
+      { inventory_id: 'inv-3', batch_number: 'LATE', stock: 10 },
+    ],
+  };
+
+  it('takes the earliest batches first, each up to its stock', () => {
+    const { batches, short } = fefoBatchesFor(product, 5);
+    expect(batches.map((b) => [b.batch_number, b.quantity])).toEqual([['EARLY', 3], ['LATE', 2]]);
+    expect(short).toBe(0);
+  });
+
+  it('says how much the batches cannot cover', () => {
+    expect(fefoBatchesFor(product, 20).short).toBe(7);
+    expect(fefoBatchesFor({ id: 'p2' }, 2)).toEqual({ batches: [], short: 2 });
+  });
+
+  it('adds up in the cart through addCartBatches', () => {
+    const { batches } = fefoBatchesFor(product, 4);
+    const { items, rejected } = addCartBatches([], product, batches);
+    expect(items.map((line) => [line.batch_number, line.quantity])).toEqual([['EARLY', 3], ['LATE', 1]]);
+    expect(rejected).toEqual([]);
   });
 });

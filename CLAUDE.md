@@ -139,6 +139,8 @@ changes to backups/restore (they rely on Windows file locking).
 - Logging: backend `createLogger(module)` (pino); frontend `src/utils/logger.js`.
 - In-app links must use the router (`<Link>`, `navigate()`), never `href="/..."` - under
   `file://` that leaves the app (main.js now blocks it, so the link just does nothing).
+- `<Button>` (`src/components/common/Button.jsx`) takes no `aria-label`: an icon-only button
+  gets its name and tooltip from `title`, so make the title specific ("View RX-2026-0001").
 - Branch names describe the change: `feat/...`, `fix/...`, `chore/...`, `docs/...`,
   `refactor/...`, `test/...` (not `claude/...`).
 
@@ -475,15 +477,29 @@ changes to backups/restore (they rely on Windows file locking).
   before release): each product is POM (prescription-only, class A), P (pharmacy medicine,
   class B) or OTC (class C), plus `controlled_drug` (treated like POM), with manufacturer,
   Ghana FDA registration number and storage. `requires_prescription` is kept equal to
-  "class is POM" (older screens sending only it set or clear POM). `POST /sales`: POM and
-  controlled lines need a `prescription_id` whose items list them, or a pharmacist; P lines a
-  pharmacist. A seller with `prescriptions.dispense` is the pharmacist (recorded as
+  "class is POM" (older screens sending only it set or clear POM). `POST /sales`: POM,
+  controlled and P lines need a pharmacist, and so does any sale with a `prescription_id`
+  (since dispensing, a prescription alone no longer stands in for the pharmacist). A seller
+  with `prescriptions.dispense` is the pharmacist (recorded as
   `sales.pharmacist_approved_by`); anyone else gets 403 `PHARMACIST_REQUIRED` and a
   pharmacist's approval at the till (`POST /approvals` action `pharmacist`, sent as
   `pharmacist_approval_id`, separate from a discount's `approval_id`). Every plan, since it
   is the law; `prescription_id` needs the Prescriptions feature. The till shows POM / P / CD
-  badges (`MedicineClassBadge`). Next pieces, in this order: prescription dispensing,
-  pack/strip/tablet units.
+  badges (`MedicineClassBadge`). Next piece: pack/strip/tablet units.
+- Dispensing prescriptions (1.5.0, migration 043, `backend/src/services/prescriptionDispensing.js`;
+  owner's decisions, to be confirmed by a pharmacist): a sale with `prescription_id` dispenses
+  it. Each line of a product the prescription lists counts towards that item, never more than
+  what is left (400 `OVER_PRESCRIBED`; lines of other products are ordinary lines, a sale with
+  nothing left on it is 400 `NOT_ON_PRESCRIPTION`); no repeats. Status: pending, partial
+  (`prescription_items.quantity_dispensed`), dispensed, cancelled (`POST /prescriptions/:id/cancel`
+  with a reason, `prescriptions.edit`; what was dispensed stays). Optional `valid_until` (a local
+  day): past it the till refuses it (400 `PRESCRIPTION_EXPIRED`) and rows carry `is_expired`.
+  Items can change only while pending (409 `PRESCRIPTION_DISPENSED`). A refund of a dispensing
+  sale gives the quantities back. `GET /prescriptions/:id` gives `quantity_left` per item and
+  `dispensings` (the sales, who sold and who checked); `?status=open` lists pending and partial.
+  The Prescriptions page's "Dispense at the Till" opens `/pos?prescription=<id>`: the till puts
+  what is left into the cart (first expiry first, `fefoBatchesFor` in `src/utils/cart.js`) and
+  sends `prescription_id`. Tests: `backend/test/prescriptionDispensing.test.js`.
 - Batches on hold and recalls (1.5.0, migration 042, `backend/src/services/batchHolds.js`,
   `routes/recalls.js`): `inventory.hold_status = 'quarantined'` (with reason, who, when and the
   holding `recall_id`) takes a batch out of sellable stock everywhere: `SELLABLE_BATCH`

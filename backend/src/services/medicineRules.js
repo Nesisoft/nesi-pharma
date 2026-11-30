@@ -2,12 +2,14 @@
  * Medicine classes in the catalogue and at the till (1.5.0,
  * constants/medicineClasses.js, migration 041).
  *
- * Owner's decision (to be confirmed by a pharmacist): a sale with
- * prescription-only (POM) or controlled items needs a prescription linked to
- * the sale that lists them, or a pharmacist; one with pharmacy medicines (P)
- * needs a pharmacist. A seller with prescriptions.dispense is a pharmacist
- * (their sale records them); anyone else gets a pharmacist's approval at the
- * till (services/approvals.js, action 'pharmacist', their own password).
+ * Owner's decisions (to be confirmed by a pharmacist): a sale with
+ * prescription-only (POM), controlled or pharmacy (P) items needs a
+ * pharmacist, and so does dispensing a prescription
+ * (services/prescriptionDispensing.js: since piece 3 a prescription alone no
+ * longer takes the place of the pharmacist). A seller with
+ * prescriptions.dispense is a pharmacist (their sale records them); anyone
+ * else gets a pharmacist's approval at the till (services/approvals.js,
+ * action 'pharmacist', their own password).
  */
 import { ApiError } from '../utils/helpers.js';
 import { MEDICINE_CLASSES, DEFAULT_MEDICINE_CLASS, STORAGE_CONDITIONS, needsPharmacist, needsPrescriptionOrPharmacist } from '../constants/medicineClasses.js';
@@ -61,19 +63,11 @@ export function classFieldsFrom(body, existing = null) {
   return fields;
 }
 
-/** The products a prescription of the organization lists (a Set of ids); 400 if it isn't one */
-export async function prescribedProducts(trx, req, prescriptionId) {
-  const prescription = await trx('prescriptions').where({ id: String(prescriptionId), organization_id: req.organizationId }).first('id');
-  if (!prescription) throw new ApiError(400, 'PRESCRIPTION_NOT_FOUND', 'That prescription is not one of your pharmacy\'s');
-  const rows = await trx('prescription_items').where('prescription_id', prescription.id).select('product_id');
-  return new Set(rows.map((row) => row.product_id));
-}
-
 /**
  * Of a sale's priced lines (each with batch.medicine_class and
- * batch.controlled_drug), the product names that need a pharmacist: POM and
- * controlled ones the linked prescription doesn't list (`covered`), and P
- * ones. Empty when the sale needs none.
+ * batch.controlled_drug), the product names that need a pharmacist: POM,
+ * controlled and P ones (`covered`: products to leave out, none by default).
+ * Empty when the sale needs none.
  */
 export function linesNeedingPharmacist(lines, covered = new Set()) {
   const names = [];
