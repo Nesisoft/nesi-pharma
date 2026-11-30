@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, Input, Button, Modal, Badge, Table, ExportButton } from '@/components/common';
 import {
@@ -13,7 +13,10 @@ import {
   XCircle,
   AlertTriangle,
   Trash2,
+  Paperclip,
 } from 'lucide-react';
+import { ScanPages, PendingScanPages } from '@/components/features/ScanPages';
+import { uploadAttachment } from '@/services/attachments';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
@@ -76,6 +79,7 @@ export const Prescriptions = () => {
   const { organizationId, hasPermission } = useAuth();
   const navigate = useNavigate();
   const canEdit = hasPermission('prescriptions.edit');
+  const canCreate = hasPermission('prescriptions.create');
   const canUseTill = hasPermission('pos.access');
   const [stats, setStats] = useState(null);
   const [status, setStatus] = useState('open');
@@ -99,6 +103,8 @@ export const Prescriptions = () => {
   const [formData, setFormData] = useState(emptyForm);
   const [prescriptionItems, setPrescriptionItems] = useState([]);
   const [newItem, setNewItem] = useState(emptyItem);
+  // Scanned pages of the new prescription, saved once it is created (1.5.0)
+  const [pendingPages, setPendingPages] = useState([]);
 
   const [cancelReason, setCancelReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -122,6 +128,20 @@ export const Prescriptions = () => {
   // After creating or cancelling a prescription
   const loadPrescriptions = () => Promise.all([prescriptionList.reload(), loadStats()]);
 
+  // Pages added or removed in the details: the list's paperclip follows
+  // (stable, so the pages aren't loaded again on every render)
+  const selectedRef = useRef(null);
+  selectedRef.current = selectedPrescription;
+  const reloadListRef = useRef(prescriptionList.reload);
+  reloadListRef.current = prescriptionList.reload;
+  const onScanCountChange = useCallback((count) => {
+    const current = selectedRef.current;
+    if (current && Number(current.scan_count || 0) !== count) {
+      setSelectedPrescription({ ...current, scan_count: count });
+      reloadListRef.current?.();
+    }
+  }, []);
+
   // Customer search
   useEffect(() => {
     const searchCustomersAsync = async () => {
@@ -142,6 +162,8 @@ export const Prescriptions = () => {
     setCustomerSearch('');
     setNewItem(emptyItem());
     setNewItemProduct(null);
+    pendingPages.forEach((page) => URL.revokeObjectURL(page.url));
+    setPendingPages([]);
   };
 
   const addItemToPrescription = () => {
@@ -183,11 +205,23 @@ export const Prescriptions = () => {
 
     setSaving(true);
     try {
-      await createPrescription({
+      const created = await createPrescription({
         ...formData,
         customer_id: selectedCustomer?.id || null,
         items: prescriptionItems,
       });
+      // Then its scanned pages, in order; a page that fails can be added from its details
+      let unsaved = 0;
+      for (const page of pendingPages) {
+        try {
+          await uploadAttachment({ entityType: 'prescription', entityId: created.id, picture: page.picture, fileName: page.fileName });
+        } catch {
+          unsaved += 1;
+        }
+      }
+      if (unsaved) {
+        toast.error(`Prescription ${created.prescription_number} was created, but ${unsaved} scanned page(s) weren't saved. Add them from its details.`, { duration: 8000 });
+      }
       toast.success('Prescription created');
       setShowCreateModal(false);
       resetForm();
@@ -261,7 +295,16 @@ export const Prescriptions = () => {
     {
       header: 'Rx Number',
       accessor: 'prescription_number',
-      render: (row) => <span className="font-mono text-sm font-medium">{row.prescription_number}</span>,
+      render: (row) => (
+        <span className="inline-flex items-center gap-1 font-mono text-sm font-medium">
+          {row.prescription_number}
+          {Number(row.scan_count) > 0 && (
+            <span title={`${row.scan_count} scanned page(s)`} className="text-slate-400">
+              <Paperclip className="w-3.5 h-3.5" />
+            </span>
+          )}
+        </span>
+      ),
     },
     {
       header: 'Patient',
@@ -660,6 +703,12 @@ export const Prescriptions = () => {
             </div>
           </div>
 
+          {/* The paper prescription: photos or scans of its pages (optional) */}
+          <div>
+            <h4 className="font-medium text-slate-900 dark:text-white mb-2">Scanned Prescription (optional)</h4>
+            <PendingScanPages pages={pendingPages} onChange={setPendingPages} label="Prescription" />
+          </div>
+
           {/* Notes */}
           <div>
             <Input
@@ -725,6 +774,19 @@ export const Prescriptions = () => {
                   {[selectedPrescription.hospital_clinic, selectedPrescription.prescriber_license].filter(Boolean).join(' · ') || '-'}
                 </p>
               </div>
+            </div>
+
+            <div>
+              <h5 className="font-medium text-slate-900 dark:text-white mb-2">Scanned Prescription</h5>
+              <ScanPages
+                entityType="prescription"
+                entityId={selectedPrescription.id}
+                label={`Prescription ${selectedPrescription.prescription_number}`}
+                canAdd={(canCreate || canEdit) && selectedPrescription.status !== 'cancelled'}
+                canRemove={(canCreate || canEdit) && selectedPrescription.status === 'pending'}
+                lockedHint={selectedPrescription.status === 'pending' ? null : 'Kept as the record: pages can be added but not removed once anything is dispensed.'}
+                onCountChange={onScanCountChange}
+              />
             </div>
 
             {selectedPrescription.diagnosis && (

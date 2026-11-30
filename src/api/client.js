@@ -54,9 +54,38 @@ async function request(endpoint, options = {}) {
 }
 
 /**
+ * GET a file (a photo or scan): its Blob. Errors are thrown like request()'s.
+ */
+async function requestBlob(endpoint) {
+	const token = localStorage.getItem("auth_token");
+	const headers = {};
+	if (token) headers.Authorization = `Bearer ${token}`;
+	if (typeof window !== "undefined" && window.electronAPI?.apiClientToken) {
+		headers["X-Client-Token"] = window.electronAPI.apiClientToken;
+	}
+	const response = await fetch(`${API_URL}${endpoint}`, { method: "GET", headers });
+	if (!response.ok) {
+		let data = null;
+		try {
+			data = await response.json();
+		} catch {
+			// not JSON
+		}
+		const error = new Error(data?.error?.message || "Could not load the file");
+		error.code = data?.error?.code || "API_ERROR";
+		error.status = response.status;
+		throw error;
+	}
+	return response.blob();
+}
+
+/**
  * API methods
  */
 export const api = {
+	// A file (a photo or scan) as a Blob
+	getBlob: (endpoint) => requestBlob(endpoint),
+
 	// Generic methods
 	get: (endpoint, params = {}) => {
 		const searchParams = new URLSearchParams();

@@ -53,12 +53,15 @@ const PRESCRIPTION_SORTS = {
   prescription_number: { columns: ['pr.prescription_number', 'pr.id'], order: 'desc' },
 };
 
+// A prescription's scanned pages (attachments not removed, 1.5.0), for rows aliased pr
+const SCAN_COUNT_SQL = "(SELECT COUNT(*) FROM attachments AS a WHERE a.entity_type = 'prescription' AND a.entity_id = pr.id AND a.removed_at IS NULL) AS scan_count";
+
 // GET /api/v1/prescriptions - prescriptions of the user's branch (another
 // branch of the organization for admins, as in reports), newest first.
 // ?search= (number, prescriber, patient name or phone), ?customer_id=,
 // ?period= or ?date_from=&date_to= (date written), ?status= (pending,
 // partial, dispensed, cancelled, comma-separated, or open). Rows carry
-// is_expired (open and past valid_until).
+// is_expired (open and past valid_until) and scan_count (its scanned pages).
 router.get('/', requirePermission('prescriptions.view'), async (req, res, next) => {
   try {
     const list = parseListQuery(req.query, { sorts: PRESCRIPTION_SORTS, defaultSort: 'created_at' });
@@ -83,7 +86,8 @@ router.get('/', requirePermission('prescriptions.view'), async (req, res, next) 
     const { count } = await query.clone().count('* as count').first();
     const prescriptions = await applySort(query, PRESCRIPTION_SORTS, list)
       .select('pr.*', 'c.full_name as customer_name', 'c.phone as customer_phone',
-        db.raw('(SELECT COUNT(*) FROM prescription_items AS pi WHERE pi.prescription_id = pr.id) AS item_count'))
+        db.raw('(SELECT COUNT(*) FROM prescription_items AS pi WHERE pi.prescription_id = pr.id) AS item_count'),
+        db.raw(SCAN_COUNT_SQL))
       .limit(list.limit)
       .offset(list.offset);
 
@@ -157,10 +161,12 @@ router.get('/:id', requirePermission('prescriptions.view'), async (req, res, nex
       .where('s.prescription_id', prescription.id)
       .orderBy('s.sale_date', 'desc')
       .select('s.id', 's.sale_number', 's.sale_date', 's.status', 'seller.full_name as sold_by', 'pharmacist.full_name as checked_by');
+    const { scan_count: scanCount } = await db('prescriptions as pr').where('pr.id', prescription.id).first(db.raw(SCAN_COUNT_SQL));
 
     res.json(successResponse({
       ...prescription,
       is_expired: OPEN_PRESCRIPTION.includes(prescription.status) && isExpired(prescription),
+      scan_count: Number(scanCount) || 0,
       items: items.map((item) => ({
         ...item,
         quantity: Number(item.quantity),

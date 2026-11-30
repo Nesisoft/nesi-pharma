@@ -17,7 +17,9 @@ import {
   screen,
   autoUpdater as nativeAutoUpdater,
   net as electronNet,
+  session,
 } from 'electron';
+import { allowPermission } from './permissions.js';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import net from 'net';
@@ -1419,6 +1421,15 @@ function focusMainWindow() {
  */
 async function bootstrap() {
   console.log('Adurofie PMS Desktop starting...');
+
+  // The camera (video only) and the clipboard for the app's own pages, nothing
+  // else (electron/permissions.js): Electron would otherwise grant every request
+  const devServerOrigin = isDev ? `http://localhost:${FRONTEND_PORT}` : null;
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const allowed = allowPermission(permission, details, { pageUrl: webContents.getURL(), devServerOrigin });
+    if (!allowed) console.log(`Refused a page's request for "${permission}"`);
+    callback(allowed);
+  });
 
   // Setup IPC handlers
   setupIpcHandlers();

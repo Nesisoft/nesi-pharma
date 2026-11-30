@@ -177,6 +177,20 @@ describe('Attachments', () => {
     assert.equal((await readBytes(`/attachments/${logo.body.data.id}/file`, 'cashier')).status, 404, 'the replaced logo is gone');
   });
 
+  it('counts a prescription\'s scanned pages in the list and the details', async () => {
+    const { rx } = await prescription();
+    const read = async () => [
+      (await as('pharmacist', 'GET', `/prescriptions?search=${rx.prescription_number}&status=all`)).body.data.find((row) => row.id === rx.id)?.scan_count,
+      (await as('pharmacist', 'GET', `/prescriptions/${rx.id}`)).body.data.scan_count,
+    ];
+    assert.deepEqual(await read(), [0, 0]);
+    const first = (await upload('pharmacist', { entity_type: 'prescription', entity_id: rx.id }, jpeg())).body.data;
+    await upload('pharmacist', { entity_type: 'prescription', entity_id: rx.id }, jpeg());
+    assert.deepEqual(await read(), [2, 2]);
+    await as('pharmacist', 'DELETE', `/attachments/${first.id}`);
+    assert.deepEqual(await read(), [1, 1], 'removed pages don\'t count');
+  });
+
   it('says so when a file isn\'t on this PC', async () => {
     const { rx } = await prescription();
     const page = jpeg();
