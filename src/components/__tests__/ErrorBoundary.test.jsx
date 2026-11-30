@@ -5,7 +5,7 @@ import { ErrorBoundary, withErrorBoundary } from '../ErrorBoundary';
 
 // Mock the Button component
 vi.mock('@/components/common', () => ({
-  Button: ({ children, onClick, variant, icon }) => (
+  Button: ({ children, onClick, variant }) => (
     <button onClick={onClick} data-variant={variant}>
       {children}
     </button>

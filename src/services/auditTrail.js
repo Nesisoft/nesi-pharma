@@ -92,9 +92,6 @@ export const ENTITY_LABELS = {
 export const logAuditEvent = async (eventData) => {
 	try {
 		const {
-			organizationId,
-			branchId,
-			userId,
 			entityType,
 			entityId,
 			action,

@@ -10,16 +10,20 @@ npm install && npm run backend:install   # root deps + backend/ deps
 npm run electron:dev                     # Vite (5173) + Electron; Electron spawns the backend
 npm run test:run                         # Vitest (frontend services, mocked API)
 cd backend && npm test                   # API tests: node:test, real migrations, in-memory SQLite (Node 22+)
-npm run lint                             # ESLint (Node globals for electron/, backend/, scripts/)
+npm run lint                             # ESLint, 0 errors and 0 warnings (React rules for src/ only)
 npm run build                            # Vite build -> dist/
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 ```
 
-CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs the backend tests, the Vitest
-suite and `npm run build` on every pull request and push to `main`. Lint is not in CI yet,
-and some older files have lint errors: compare a file's error count with `main`
-(`npx eslint -f json`; the `unix` formatter isn't installed, so `-f unix` counts nothing).
+CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs lint, the backend tests, the
+Vitest suite and `npm run build` on every pull request and push to `main`. Lint must stay at
+0 errors and 0 warnings (`npm run lint` is `eslint . --max-warnings 0`). The core
+`no-unused-vars` rule can't see a component used only in JSX (`<Icon />`), so capitalised
+names (variables and arguments) are ignored: never remove a capitalised "unused" name
+without checking the JSX. Unused arguments and caught errors are named `_something`, or a
+`catch {}` drops the binding; an effect meant to run only when some values change carries
+`// eslint-disable-next-line react-hooks/exhaustive-deps -- <why>`.
 CI doesn't run on Windows, so run `cd backend && npm test` on a Windows PC before merging
 changes to backups/restore (they rely on Windows file locking).
 

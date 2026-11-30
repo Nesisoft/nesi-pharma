@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card, Button, Input, Modal, Table, Badge, ExportButton, FeatureUpgradePage } from '@/components/common';
 import { AlertTriangle, Search, Calendar, Trash2, Package, Clock, AlertCircle, Tag, RotateCcw, MoreVertical } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
@@ -64,6 +64,7 @@ export const ExpiryAlerts = () => {
     if (branchId) {
       loadData();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when these change
   }, [branchId, selectedRange, includeZeroStock]);
 
   useEffect(() => {
@@ -71,6 +72,7 @@ export const ExpiryAlerts = () => {
     if (branchId && searchTerm) {
       loadData();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loads again when the search changes
   }, [searchTerm]);
 
   const loadData = async () => {

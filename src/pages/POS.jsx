@@ -106,9 +106,9 @@ export const POS = () => {
 
     // Cash session requirement
     const [showSessionModal, setShowSessionModal] = useState(false);
-    const [currentSession, setCurrentSession] = useState(null);
-    const [requireCashSession, setRequireCashSession] = useState(false);
-    const [sessionCheckComplete, setSessionCheckComplete] = useState(false);
+    const [, setCurrentSession] = useState(null);
+    const [, setRequireCashSession] = useState(false);
+    const [, setSessionCheckComplete] = useState(false);
 
     // Batch selection modal
     const [showBatchModal, setShowBatchModal] = useState(false);
@@ -164,7 +164,7 @@ export const POS = () => {
 
             oscillator.start(audioContext.currentTime);
             oscillator.stop(audioContext.currentTime + 0.1); // 100ms beep
-        } catch (error) {
+        } catch {
             console.log('Audio not supported');
         }
     };
@@ -1141,7 +1141,7 @@ export const POS = () => {
                             )}
                         </div>
 
-                        {paymentSplits.map((split, index) => (
+                        {paymentSplits.map((split) => (
                             <div key={split.id} className="flex items-center gap-2">
                                 <div className="flex-1">
                                     <Select

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card, Button, Input, Select, Modal, Table, Badge, Alert } from '@/components/common';
 import {
   Plus,
@@ -37,7 +37,7 @@ import toast from 'react-hot-toast';
 import { formatCurrency, lineTotal, addAmounts } from '@/utils/money';
 
 export const PurchaseOrders = () => {
-  const { userId, branchId, organizationId, user } = useAuth();
+  const { userId, branchId, organizationId } = useAuth();
   const [statusFilter, setStatusFilter] = useState('all');
   const [statistics, setStatistics] = useState(null);
   // One page of the branch's purchase orders from the server, newest first;
@@ -72,6 +72,7 @@ export const PurchaseOrders = () => {
     if (organizationId && branchId) {
       loadData();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when the branch is known
   }, [organizationId, branchId]);
 
   const loadData = async () => {

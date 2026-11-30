@@ -50,7 +50,7 @@ export const generateDeviceFingerprint = async () => {
 				components.push(`gpu:${renderer}`);
 			}
 		}
-	} catch (e) {
+	} catch {
 		// WebGL not available
 	}
 

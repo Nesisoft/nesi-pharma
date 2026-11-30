@@ -32,8 +32,6 @@ import {
   FEATURES_CHANGED_EVENT,
   clearFeatureCache,
   getFeatureConfig,
-  mergePlanFeatures,
-  sameAppFeatures,
   toAppFeatures,
 } from '@/config/features';
 import { builtinPlan } from '@/config/builtinPlans';

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Download, FileSpreadsheet, FileText, ChevronDown } from 'lucide-react';
-import { saveCSVNative, saveExcelNative, isNativeSaveAvailable, EXCEL_MAX_ROWS } from '@/services/export';
+import { saveCSVNative, saveExcelNative, EXCEL_MAX_ROWS } from '@/services/export';
 import toast from 'react-hot-toast';
 
 /**
@@ -24,7 +24,6 @@ export const ExportButton = ({
   const [isOpen, setIsOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const dropdownRef = useRef(null);
-  const isNative = isNativeSaveAvailable();
 
   // Close dropdown when clicking outside
   useEffect(() => {

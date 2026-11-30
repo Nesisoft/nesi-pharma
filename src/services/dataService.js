@@ -33,8 +33,7 @@ function sanitizeData(data) {
  */
 export function createDataService(config) {
 	const {
-		endpoint, // API endpoint (e.g., '/products')
-		idField = "id", // ID field name
+		endpoint, // ID field name
 	} = config;
 
 	return {

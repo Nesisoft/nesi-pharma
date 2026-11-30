@@ -73,9 +73,7 @@ export const isSupplierNameAvailable = async (
  */
 export const createSupplier = async (
 	organizationId,
-	supplierData,
-	userId = null,
-	branchId = null
+	supplierData
 ) => {
 	try {
 		if (!supplierData.name?.trim()) {
@@ -104,9 +102,7 @@ export const createSupplier = async (
  */
 export const updateSupplier = async (
 	supplierId,
-	supplierData,
-	userId = null,
-	branchId = null
+	supplierData
 ) => {
 	try {
 		if (!supplierId) {
@@ -134,9 +130,7 @@ export const updateSupplier = async (
  * Toggle supplier active status
  */
 export const toggleSupplierStatus = async (
-	supplierId,
-	userId = null,
-	branchId = null
+	supplierId
 ) => {
 	try {
 		const response = await api.put(`/suppliers/${supplierId}/toggle-status`);
@@ -151,9 +145,7 @@ export const toggleSupplierStatus = async (
  * Delete supplier (soft delete)
  */
 export const deleteSupplier = async (
-	supplierId,
-	userId = null,
-	branchId = null
+	supplierId
 ) => {
 	try {
 		if (!supplierId) {
@@ -190,7 +182,7 @@ export const getSupplierPurchaseHistory = async (
 /**
  * Get supplier statistics
  */
-export const getSupplierStats = async (supplierId, branchId) => {
+export const getSupplierStats = async (supplierId) => {
 	try {
 		const response = await api.get(`/suppliers/${supplierId}/stats`);
 		return (
@@ -231,7 +223,7 @@ export const searchSuppliers = async (organizationId, searchTerm) => {
 /**
  * Count active suppliers for an organization
  */
-export const countActiveSuppliers = async (organizationId) => {
+export const countActiveSuppliers = async () => {
 	try {
 		const response = await api.get("/suppliers/count", { is_active: 1 });
 		return response.data?.count || 0;
@@ -244,7 +236,7 @@ export const countActiveSuppliers = async (organizationId) => {
 /**
  * Get supplier performance metrics
  */
-export const getSupplierPerformance = async (supplierId, branchId) => {
+export const getSupplierPerformance = async (supplierId) => {
 	try {
 		const response = await api.get(`/suppliers/${supplierId}/performance`);
 		return (

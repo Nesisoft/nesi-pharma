@@ -1,5 +1,5 @@
-# Runs on every pull request and on pushes to main.
-# Lint is not run yet: the codebase still has ~270 lint problems (docs/ROADMAP.md, section 6).
+# Runs on every pull request and on pushes to main. Lint must stay at 0
+# errors and 0 warnings (npm run lint uses --max-warnings 0).
 name: CI
 
 on:
@@ -15,6 +15,23 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      # ESLint and its plugins are root devDependencies; the backend's own
+      # packages aren't needed to lint its files
+      - run: npm ci --ignore-scripts
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - run: npm run lint
+
   backend:
     name: Backend API tests
     runs-on: ubuntu-latest

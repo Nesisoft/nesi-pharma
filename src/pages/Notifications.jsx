@@ -61,6 +61,7 @@ export const Notifications = () => {
 
   useEffect(() => {
     applyFilter();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- applyFilter reads the filter and the notifications
   }, [filter, notifications]);
 
   const loadNotifications = async () => {

@@ -80,6 +80,7 @@ export const useIdleTimer = (timeoutMinutes = 30) => {
         clearTimeout(warningTimeoutRef.current);
       }
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- re-armed when the user or the timeout changes; resetTimer reads the latest state
   }, [user, timeoutMinutes]);
 
   return null;

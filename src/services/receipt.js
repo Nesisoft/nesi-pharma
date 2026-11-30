@@ -636,7 +636,7 @@ const convertModernColorToRgb = (colorStr) => {
 	);
 	if (lchMatch) {
 		let L = parseFloat(lchMatch[1]);
-		if (lchMatch[1].includes("%")) L = L; // L is already 0-100 in lch
+		// L is already 0-100 in lch, with or without "%"
 		const C = parseFloat(lchMatch[2]);
 		const H = parseFloat(lchMatch[3]);
 		const alpha = parseAlpha(lchMatch[4]);
@@ -681,7 +681,7 @@ const convertModernColorToRgb = (colorStr) => {
 	);
 	if (labMatch) {
 		let L = parseFloat(labMatch[1]);
-		if (labMatch[1].includes("%")) L = L; // L is already 0-100
+		// L is already 0-100, with or without "%"
 		const a = parseFloat(labMatch[2]);
 		const b = parseFloat(labMatch[3]);
 		const alpha = parseAlpha(labMatch[4]);

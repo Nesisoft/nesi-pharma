@@ -104,6 +104,7 @@ export const SupplierInvoices = () => {
     if (organizationId && branchId) {
       loadData();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when the branch is known
   }, [organizationId, branchId]);
 
   const loadData = async () => {

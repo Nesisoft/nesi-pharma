@@ -57,7 +57,7 @@ export const getExpiryAlerts = async (branchId, options = {}) => {
 /**
  * Get expiry summary stats
  */
-export const getExpirySummary = async (branchId) => {
+export const getExpirySummary = async () => {
 	try {
 		const response = await api.get("/alerts/expiry/summary");
 		return (

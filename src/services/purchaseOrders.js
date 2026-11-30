@@ -50,7 +50,7 @@ export const PO_ITEM_STATUS = {
 /**
  * Create a new Purchase Order
  */
-export const createPurchaseOrder = async (poData, items, userId, branchId) => {
+export const createPurchaseOrder = async (poData, items) => {
 	try {
 		const { supplierId, expectedDate, notes } = poData;
 
@@ -132,9 +132,7 @@ export const getPurchaseOrder = async (poId) => {
 export const updatePurchaseOrder = async (
 	poId,
 	updates,
-	items,
-	userId,
-	branchId
+	items
 ) => {
 	try {
 		const response = await api.purchaseOrders.update(poId, {
@@ -161,7 +159,7 @@ export const updatePurchaseOrder = async (
 /**
  * Approve purchase order
  */
-export const approvePurchaseOrder = async (poId, userId, branchId) => {
+export const approvePurchaseOrder = async (poId) => {
 	try {
 		const response = await api.put(`/purchase-orders/${poId}/approve`);
 		return response.data;
@@ -174,7 +172,7 @@ export const approvePurchaseOrder = async (poId, userId, branchId) => {
 /**
  * Mark PO as sent to supplier
  */
-export const markPOAsSent = async (poId, userId, branchId) => {
+export const markPOAsSent = async (poId) => {
 	try {
 		const response = await api.put(`/purchase-orders/${poId}/send`);
 		return response.data;
@@ -187,7 +185,7 @@ export const markPOAsSent = async (poId, userId, branchId) => {
 /**
  * Cancel purchase order
  */
-export const cancelPurchaseOrder = async (poId, reason, userId, branchId) => {
+export const cancelPurchaseOrder = async (poId, reason) => {
 	try {
 		const response = await api.put(`/purchase-orders/${poId}/cancel`, {
 			reason: reason?.trim(),
@@ -202,7 +200,7 @@ export const cancelPurchaseOrder = async (poId, reason, userId, branchId) => {
 /**
  * Get pending POs for receiving (sent or partially received)
  */
-export const getPendingPOsForReceiving = async (organizationId, branchId) => {
+export const getPendingPOsForReceiving = async () => {
 	try {
 		const response = await api.get("/purchase-orders/pending-receiving");
 		return response.data || [];
@@ -264,7 +262,7 @@ export const updatePOStatusFromItems = async (poId) => {
 /**
  * Close a fully received PO
  */
-export const closePurchaseOrder = async (poId, userId, branchId) => {
+export const closePurchaseOrder = async (poId) => {
 	try {
 		const response = await api.put(`/purchase-orders/${poId}/close`);
 		return response.data;

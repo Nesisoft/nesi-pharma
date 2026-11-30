@@ -124,7 +124,7 @@ export async function resetUserPassword(adminUserId, targetUserId) {
 /**
  * Check if user requires password change
  */
-export async function requiresPasswordChange(userId) {
+export async function requiresPasswordChange() {
 	try {
 		const response = await api.auth.me();
 		return mustChangePassword(response.data?.user);

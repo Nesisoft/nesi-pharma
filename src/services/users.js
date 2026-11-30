@@ -80,8 +80,7 @@ export const getUser = async (userId) => {
 export const createUser = async (
 	organizationId,
 	branchId,
-	userData,
-	currentUserId = null
+	userData
 ) => {
 	try {
 		if (!userData.username || !userData.password) {
@@ -113,7 +112,7 @@ export const createUser = async (
 /**
  * Update a user
  */
-export const updateUser = async (userId, userData, currentUserId = null) => {
+export const updateUser = async (userId, userData) => {
 	try {
 		const updates = {};
 

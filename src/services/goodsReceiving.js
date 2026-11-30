@@ -34,13 +34,10 @@ export const GRN_STATUS_COLORS = {
  */
 export const createGoodsReceiptDraft = async (
 	grnData,
-	items,
-	userId,
-	branchId
+	items
 ) => {
 	try {
 		const {
-			organizationId,
 			supplierId,
 			poId,
 			receivedDate,
@@ -80,7 +77,7 @@ export const createGoodsReceiptDraft = async (
 /**
  * Post Goods Receipt (updates inventory)
  */
-export const postGoodsReceipt = async (grnId, userId, branchId) => {
+export const postGoodsReceipt = async (grnId) => {
 	try {
 		const response = await api.put(`/goods-receipts/${grnId}/post`);
 		return response.data;
@@ -162,9 +159,7 @@ export const getGoodsReceipt = async (grnId) => {
 export const updateGoodsReceiptDraft = async (
 	grnId,
 	updates,
-	items,
-	userId,
-	branchId
+	items
 ) => {
 	try {
 		const response = await api.goodsReceipts.update(grnId, {
@@ -199,9 +194,7 @@ export const updateGoodsReceiptDraft = async (
  */
 export const cancelGoodsReceiptDraft = async (
 	grnId,
-	reason,
-	userId,
-	branchId
+	reason
 ) => {
 	try {
 		const response = await api.put(`/goods-receipts/${grnId}/cancel`, {
