@@ -209,13 +209,20 @@ describe('Sales History list', () => {
     const lateLastNight = await sell(item, { at: localAt(1, 23, 30) });
     const earlyToday = await sell(item, { at: localAt(0, 0, 15) });
 
-    // Today's first sale is the one at 00:15, stored on yesterday's UTC date
-    const today = await get('/sales?period=today&sort=sale_date&order=asc&limit=1');
-    assert.deepEqual(numbers(today), [earlyToday.sale_number]);
-    assert.deepEqual(numbers(await get('/sales?period=yesterday')), [lateLastNight.sale_number]);
-
+    // The sale at 00:15 is today's, though stored on yesterday's UTC date; the
+    // one at 23:30 last night is yesterday's. Only these two are looked at:
+    // the other tests' sales are made now, which just after midnight (local)
+    // is before 00:15, and just before it is yesterday
     const yesterday = localDay(1);
-    assert.deepEqual(numbers(await get(`/sales?date_from=${yesterday}&date_to=${yesterday}`)), [lateLastNight.sale_number]);
+    const listed = async (query, sale) => numbers(await get(`/sales?${query}&search=${sale.sale_number}`)).includes(sale.sale_number);
+    for (const [query, inside, outside] of [
+      ['period=today', earlyToday, lateLastNight],
+      ['period=yesterday', lateLastNight, earlyToday],
+      [`date_from=${yesterday}&date_to=${yesterday}`, lateLastNight, earlyToday],
+    ]) {
+      assert.ok(await listed(query, inside), `${query} lists ${inside.sale_number}`);
+      assert.ok(!(await listed(query, outside)), `${query} leaves out ${outside.sale_number}`);
+    }
     await get('/sales?date_from=2026-02-30', { status: 400 });
     await get(`/sales?date_from=${localDay(0)}&date_to=${yesterday}`, { status: 400 });
     await get('/sales?period=fortnight', { status: 400 });
