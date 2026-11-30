@@ -73,8 +73,6 @@ export const processAdjustment = async (adjustmentData) => {
 	try {
 		const {
 			inventoryId,
-			branchId,
-			userId,
 			adjustmentType,
 			quantity,
 			reason,

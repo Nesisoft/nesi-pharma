@@ -77,7 +77,6 @@ router.get('/statistics', requirePermission('supplier_invoices.view'), async (re
     const { period = 'month', branch_id } = req.query;
 
     // Calculate date range
-    const endDate = new Date();
     let startDate = new Date();
     switch (period) {
       case 'today':

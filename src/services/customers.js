@@ -54,9 +54,7 @@ export const getCustomer = async (customerId) => {
  */
 export const createCustomer = async (
 	organizationId,
-	customerData,
-	userId = null,
-	branchId = null
+	customerData
 ) => {
 	try {
 		const response = await api.customers.create(customerData);
@@ -72,9 +70,7 @@ export const createCustomer = async (
  */
 export const updateCustomer = async (
 	customerId,
-	customerData,
-	userId = null,
-	branchId = null
+	customerData
 ) => {
 	try {
 		const response = await api.customers.update(customerId, customerData);
@@ -89,9 +85,7 @@ export const updateCustomer = async (
  * Delete a customer (soft delete by deactivating)
  */
 export const deleteCustomer = async (
-	customerId,
-	userId = null,
-	branchId = null
+	customerId
 ) => {
 	try {
 		await api.customers.delete(customerId);
@@ -105,7 +99,7 @@ export const deleteCustomer = async (
 /**
  * Get customer purchase history
  */
-export const getCustomerPurchaseHistory = async (customerId, branchId) => {
+export const getCustomerPurchaseHistory = async (customerId) => {
 	try {
 		const response = await api.get(`/customers/${customerId}/purchases`);
 		return response.data || [];
@@ -118,7 +112,7 @@ export const getCustomerPurchaseHistory = async (customerId, branchId) => {
 /**
  * Get customer statistics
  */
-export const getCustomerStats = async (customerId, branchId) => {
+export const getCustomerStats = async (customerId) => {
 	try {
 		const response = await api.get(`/customers/${customerId}/stats`);
 		return (

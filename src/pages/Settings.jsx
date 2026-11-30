@@ -207,6 +207,7 @@ export const Settings = () => {
     if (isDesktopApp) {
       loadPrinters();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the loaders are redefined every render: load when these are known
   }, [organizationId, isDesktopApp]);
 
   const loadSettings = async () => {

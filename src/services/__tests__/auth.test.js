@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mockApiResponse, mockApiError, createMockUser } from '../../test/utils';
+import { createMockUser } from '../../test/utils';
 import {
   login,
   logout,

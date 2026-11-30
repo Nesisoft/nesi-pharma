@@ -57,7 +57,7 @@ function logToConsole(level, module, message, data) {
       // Check if data contains an error object
       if (data.err || data.error) {
         const errorObj = data.err || data.error;
-        const { err, error, ...restData } = data;
+        const { err: _err, error: _error, ...restData } = data;
         console[level === 'fatal' ? 'error' : level](
           prefix,
           `color: ${color}; font-weight: bold`,

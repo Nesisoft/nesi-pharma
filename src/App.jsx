@@ -104,26 +104,38 @@ function SetupCheckWrapper({ children }) {
   const [setupStatus, setSetupStatus] = useState(null); // null = loading, 'error', 'UNINITIALIZED', 'READY'
   const [errorMessage, setErrorMessage] = useState('');
 
-  const checkSetupStatus = async () => {
-    setSetupStatus(null);
-    setErrorMessage('');
-
-    try {
-      const status = await getSetupStatus();
-      setSetupStatus(status.status);
-    } catch (error) {
-      console.error('Failed to check setup status:', error);
-      setSetupStatus('error');
-      setErrorMessage(
-        error.message?.includes('fetch') || error.message?.includes('network')
-          ? 'Unable to connect to the server. Please ensure the backend is running.'
-          : error.message || 'Failed to check system status'
-      );
-    }
+  // The backend couldn't say whether this PC is set up
+  const showSetupError = (error) => {
+    console.error('Failed to check setup status:', error);
+    setSetupStatus('error');
+    setErrorMessage(
+      error.message?.includes('fetch') || error.message?.includes('network')
+        ? 'Unable to connect to the server. Please ensure the backend is running.'
+        : error.message || 'Failed to check system status'
+    );
   };
 
+  // Ask again (Try Again, after setup): the loading screen first
+  const checkSetupStatus = () => {
+    setSetupStatus(null);
+    setErrorMessage('');
+    return getSetupStatus().then((status) => setSetupStatus(status.status), showSetupError);
+  };
+
+  // The first time (the state starts as loading): state changes only once it answers
   useEffect(() => {
-    checkSetupStatus();
+    let current = true;
+    getSetupStatus().then(
+      (status) => {
+        if (current) setSetupStatus(status.status);
+      },
+      (error) => {
+        if (current) showSetupError(error);
+      }
+    );
+    return () => {
+      current = false;
+    };
   }, []);
 
   const handleSetupComplete = () => {

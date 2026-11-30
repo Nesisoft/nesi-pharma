@@ -41,6 +41,7 @@ export const HeldCartsDrawer = ({
     if (isOpen && branchId) {
       loadHeldCarts();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadHeldCarts is redefined every render: load when the drawer opens
   }, [isOpen, branchId]);
 
   const loadHeldCarts = async () => {

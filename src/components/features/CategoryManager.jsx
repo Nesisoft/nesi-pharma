@@ -9,14 +9,11 @@
 import React, { useState, useEffect } from 'react';
 import { Button, Input, Modal } from '@/components/common';
 import { Plus, Edit2, Trash2, Tag, X, Check, Loader2 } from 'lucide-react';
-import { api } from '@/api/client';
-import { useAuth } from '@/hooks/useAuth';
 import { useDataService, useIsCachingEnabled } from '@/hooks/useDataAccess';
 import db from '@/services/database/db';
 import toast from 'react-hot-toast';
 
 export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
-  const { organizationId } = useAuth();
   const categoriesService = useDataService('productCategories');
   const cachingEnabled = useIsCachingEnabled();
 
@@ -34,6 +31,7 @@ export const CategoryManager = ({ isOpen, onClose, onCategoriesChanged }) => {
     if (isOpen && categoriesService) {
       loadCategories();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadCategories is redefined every render: load when the dialog opens
   }, [isOpen, categoriesService]);
 
   /**

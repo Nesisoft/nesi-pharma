@@ -56,9 +56,7 @@ export const PAYMENT_METHOD_LABELS = {
 
 export const createSupplierInvoice = async (
 	invoiceData,
-	items,
-	userId,
-	branchId
+	items
 ) => {
 	try {
 		const response = await api.supplierInvoices.create({
@@ -91,9 +89,7 @@ export const createSupplierInvoice = async (
 
 export const createInvoiceFromGRN = async (
 	grnId,
-	invoiceData,
-	userId,
-	branchId
+	invoiceData
 ) => {
 	try {
 		const response = await api.post(
@@ -110,7 +106,7 @@ export const createInvoiceFromGRN = async (
 	}
 };
 
-export const postSupplierInvoice = async (invoiceId, userId, branchId) => {
+export const postSupplierInvoice = async (invoiceId) => {
 	try {
 		const response = await api.post(`/supplier-invoices/${invoiceId}/post`);
 		return response.data;
@@ -120,7 +116,7 @@ export const postSupplierInvoice = async (invoiceId, userId, branchId) => {
 	}
 };
 
-export const recordPayment = async (paymentData, userId, branchId) => {
+export const recordPayment = async (paymentData) => {
 	try {
 		const response = await api.supplierPayments.create({
 			invoice_id: paymentData.invoiceId,
@@ -168,9 +164,7 @@ export const getSupplierInvoice = async (invoiceId) => {
 export const updateSupplierInvoice = async (
 	invoiceId,
 	updates,
-	items,
-	userId,
-	branchId
+	items
 ) => {
 	try {
 		const response = await api.supplierInvoices.update(invoiceId, {
@@ -194,9 +188,7 @@ export const updateSupplierInvoice = async (
 
 export const cancelSupplierInvoice = async (
 	invoiceId,
-	reason,
-	userId,
-	branchId
+	reason
 ) => {
 	try {
 		const response = await api.post(`/supplier-invoices/${invoiceId}/cancel`, {
@@ -211,9 +203,7 @@ export const cancelSupplierInvoice = async (
 
 export const voidSupplierInvoice = async (
 	invoiceId,
-	reason,
-	userId,
-	branchId
+	reason
 ) => {
 	try {
 		const response = await api.put(`/supplier-invoices/${invoiceId}/void`, {

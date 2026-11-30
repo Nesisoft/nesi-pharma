@@ -101,7 +101,7 @@ const storeCreditPaid = (sale) =>
     sumMoney((sale?.payments || []).filter((payment) => isStoreCredit(payment.payment_method)).map((payment) => payment.amount));
 
 export const Sales = () => {
-    const { userId, branchId, organizationId, user } = useAuth();
+    const { userId, branchId, organizationId } = useAuth();
     const { hasSalesRefund, hasCustomers } = useFeatures();
     // Refunds locked: which plan includes them, or that they are switched off
     const refundHint = useUpgradeHint('salesRefund', { active: !hasSalesRefund });

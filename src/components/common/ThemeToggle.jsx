@@ -2,8 +2,8 @@ import React from 'react';
 import { Sun, Moon, Monitor } from 'lucide-react';
 import { useTheme, THEMES } from '@/hooks/useTheme';
 
-export const ThemeToggle = ({ showLabel = false, size = 'md' }) => {
-  const { theme, isDark, setTheme, toggleTheme } = useTheme();
+export const ThemeToggle = ({ size = 'md' }) => {
+  const { isDark, toggleTheme } = useTheme();
 
   const sizeClasses = {
     sm: 'w-8 h-8',

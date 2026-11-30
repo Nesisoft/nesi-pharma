@@ -100,7 +100,6 @@ router.get('/statistics', requirePermission('goods_receipts.view'), async (req, 
     const { period = 'month', branch_id } = req.query;
 
     // Calculate date range
-    const endDate = new Date();
     let startDate = new Date();
     switch (period) {
       case 'today':

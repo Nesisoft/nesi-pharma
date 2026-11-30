@@ -43,7 +43,7 @@ import toast from 'react-hot-toast';
 import { formatCurrency, lineTotal, addAmounts } from '@/utils/money';
 
 export const GoodsReceiving = () => {
-  const { userId, branchId, organizationId, user } = useAuth();
+  const { userId, branchId, organizationId } = useAuth();
   // Scanning barcodes needs the plan's Barcode Scanning (the server refuses barcode lookups without it)
   const { isFeatureEnabled } = useFeatures();
   const canScanBarcodes = isFeatureEnabled('barcodeScanning');
@@ -62,7 +62,7 @@ export const GoodsReceiving = () => {
   const [showModal, setShowModal] = useState(false);
   const [receiveMode, setReceiveMode] = useState('direct'); // 'direct' or 'from_po'
   const [selectedPO, setSelectedPO] = useState(null);
-  const [poItems, setPOItems] = useState([]);
+  const [, setPOItems] = useState([]);
   const [formData, setFormData] = useState({
     supplierId: '',
     poId: '',
@@ -98,6 +98,7 @@ export const GoodsReceiving = () => {
     if (organizationId && branchId) {
       loadData();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when the branch is known
   }, [organizationId, branchId]);
 
   const loadData = async () => {

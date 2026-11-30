@@ -101,8 +101,6 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
 - Enforce `users.*` keys (with "only admins grant admin"), refund/export buttons by
   permission (`pos.apply_discount` is enforced by `POST /sales`; `prescriptions.dispense`
   makes the seller the pharmacist at the till).
-- Lint is not clean yet (old unused variables in a few routes and pages, e.g. `POS.jsx`,
-  `goodsReceipts.js`): fix them when lint goes into CI (release quality, next).
 - Make roles data-driven (roles + role_permissions tables) so owners can clone roles;
   add Branch Manager when multi-branch ships.
 
@@ -137,12 +135,15 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
 - Backend API tests (`backend/test`, `cd backend && npm test`) cover sales, returns, GRN,
   supplier invoices/payments, stock changes, backups and restore, product import,
   document numbers, licence checks, reports and cash sessions. CI
-  (`.github/workflows/ci.yml`) runs them, the Vitest suite and the Vite build on every PR;
-  make those checks required on `main` and add lint once the problems below are fixed.
+  (`.github/workflows/ci.yml`) runs them, lint (clean since 1.5.0: 0 errors, 0 warnings),
+  the Vitest suite and the Vite build on every PR, all required on `main`. Release quality
+  (owner's order): next, Electron fuses (checked with a full installer, a fresh install and
+  an update), then an end-to-end test of the real app on a Windows runner in CI. Code
+  signing: not for now (owner's decision).
 - One shared request/response schema (zod) for frontend and backend + contract tests;
   many query parameters are silently ignored today.
-- 272 real lint problems remain (mostly unused variables); split Settings.jsx (2,476
-  lines), Reports, POS, GoodsReceiving; route-level code splitting.
+- Split Settings.jsx (2,476 lines), Reports, POS, GoodsReceiving; route-level code splitting.
+  The legacy services still take user and branch ids they don't use in some callers.
 
 ## 7. Admin platform and licensing
 

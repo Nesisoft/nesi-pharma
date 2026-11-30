@@ -54,9 +54,7 @@ export const getProduct = async (productId) => {
  */
 export const createProduct = async (
 	organizationId,
-	productData,
-	userId = null,
-	branchId = null
+	productData
 ) => {
 	try {
 		const response = await api.products.create(productData);
@@ -72,9 +70,7 @@ export const createProduct = async (
  */
 export const updateProduct = async (
 	productId,
-	productData,
-	userId = null,
-	branchId = null
+	productData
 ) => {
 	try {
 		const response = await api.products.update(productId, productData);
@@ -89,9 +85,7 @@ export const updateProduct = async (
  * Delete a product (soft delete)
  */
 export const deleteProduct = async (
-	productId,
-	userId = null,
-	branchId = null
+	productId
 ) => {
 	try {
 		await api.products.delete(productId);
@@ -132,9 +126,7 @@ export const bulkImportProducts = async (rows, { dryRun = false, fileName, pcMon
  * Export products to CSV data
  */
 export const exportProductsToCSV = async (
-	organizationId,
-	userId = null,
-	branchId = null
+	
 ) => {
 	try {
 		const response = await api.get("/products/export");

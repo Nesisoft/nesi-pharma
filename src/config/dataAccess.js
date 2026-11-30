@@ -47,7 +47,7 @@ export async function initializeDataAccess(organizationId) {
         const settingsResponse = await api.get('/organizations/' + organizationId);
         const org = settingsResponse.data;
         professionalMode = org?.professional_mode || PROFESSIONAL_MODE.LOCAL;
-      } catch (e) {
+      } catch {
         console.warn('Could not get professional mode setting, defaulting to local');
       }
     }

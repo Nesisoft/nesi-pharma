@@ -118,7 +118,6 @@ router.get('/statistics', requirePermission('purchasing.view', 'reports.view_bas
     const { period = 'month', branch_id } = req.query;
 
     // Calculate date range
-    const endDate = new Date();
     let startDate = new Date();
     switch (period) {
       case 'today':

@@ -56,7 +56,7 @@ export const Suppliers = () => {
   const [showViewModal, setShowViewModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
-  const [supplierStats, setSupplierStats] = useState(null);
+  const [, setSupplierStats] = useState(null);
   const [purchaseHistory, setPurchaseHistory] = useState([]);
   const [supplierPerformance, setSupplierPerformance] = useState(null);
   const [purchaseOrders, setPurchaseOrders] = useState([]);

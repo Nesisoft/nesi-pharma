@@ -169,7 +169,7 @@ export const ValidationRules = {
   custom: (validatorFn, message = 'Invalid value') => (value, formData) => {
     try {
       return validatorFn(value, formData) ? null : message;
-    } catch (error) {
+    } catch {
       return message;
     }
   },

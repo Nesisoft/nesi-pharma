@@ -9,7 +9,6 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import {
   initializeDataAccess,
   getDataAccessConfig,
-  isCachingEnabled,
   onDataAccessChange,
   DATA_ACCESS_MODE,
   PROFESSIONAL_MODE,
@@ -27,25 +26,33 @@ const DataAccessContext = createContext(null);
 export function DataAccessProvider({ children }) {
   const { organizationId, isAuthenticated } = useAuth();
   const [config, setConfig] = useState(getDataAccessConfig());
-  const [isInitialized, setIsInitialized] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  // The organization whose data access was set up, and whose set-up finished
+  // (well or not): loading and initialized are worked out from them
+  const [initializedFor, setInitializedFor] = useState(null);
+  const [settledFor, setSettledFor] = useState(null);
+  const signedIn = Boolean(isAuthenticated && organizationId);
+  const isInitialized = signedIn && initializedFor === organizationId;
+  const isLoading = signedIn && settledFor !== organizationId;
 
   // Initialize data access when authenticated
   useEffect(() => {
-    if (isAuthenticated && organizationId) {
-      setIsLoading(true);
-      initializeDataAccess(organizationId)
-        .then((newConfig) => {
-          setConfig(newConfig);
-          setIsInitialized(true);
-        })
-        .finally(() => {
-          setIsLoading(false);
-        });
-    } else {
-      setIsInitialized(false);
-      setIsLoading(false);
-    }
+    if (!isAuthenticated || !organizationId) return undefined;
+    let current = true;
+    initializeDataAccess(organizationId)
+      .then((newConfig) => {
+        if (!current) return;
+        setConfig(newConfig);
+        setInitializedFor(organizationId);
+      })
+      .catch(() => {
+        // Not initialized; the app keeps working against the API
+      })
+      .finally(() => {
+        if (current) setSettledFor(organizationId);
+      });
+    return () => {
+      current = false;
+    };
   }, [isAuthenticated, organizationId]);
 
   // Listen for config changes
@@ -130,6 +137,7 @@ export function useData(serviceName, fetchFn, dependencies = []) {
     } finally {
       setIsLoading(false);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller's dependencies decide when it loads again
   }, [service, ...dependencies]);
 
   useEffect(() => {
@@ -222,6 +230,7 @@ export function useList(serviceName, params = {}) {
     } finally {
       setIsLoading(false);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loads again when the params' contents change, not their identity
   }, [service, JSON.stringify(params)]);
 
   useEffect(() => {

@@ -17,7 +17,7 @@ export class ErrorBoundary extends React.Component {
     };
   }
 
-  static getDerivedStateFromError(error) {
+  static getDerivedStateFromError() {
     // Update state so the next render will show the fallback UI
     return { hasError: true };
   }
@@ -34,7 +34,7 @@ export class ErrorBoundary extends React.Component {
     }));
 
     // Log to console in development
-    if (process.env.NODE_ENV === 'development') {
+    if (import.meta.env.DEV) {
       console.group('🚨 Error Boundary Details');
       console.error('Error:', error);
       console.error('Error Info:', errorInfo);
@@ -97,7 +97,7 @@ export class ErrorBoundary extends React.Component {
               </p>
 
               {/* Error Message (only in development or if showDetails is true) */}
-              {(process.env.NODE_ENV === 'development' || showDetails) && error && (
+              {(import.meta.env.DEV || showDetails) && error && (
                 <div className="mb-6 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
                   <div className="flex items-start gap-2 mb-2">
                     <Bug className="w-5 h-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />

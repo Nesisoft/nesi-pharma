@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Button, Badge } from '@/components/common';
 import {
   ChevronDown,
@@ -39,7 +39,6 @@ export const PermissionsEditor = ({
   compact = false,
 }) => {
   const [expandedGroups, setExpandedGroups] = useState({});
-  const [selectAll, setSelectAll] = useState(false);
 
   // Get role defaults
   const roleDefaults = useMemo(() => {
@@ -73,26 +72,23 @@ export const PermissionsEditor = ({
     return { added, removed };
   }, [selectedPermissions, roleDefaults, selectedSet]);
 
-  // Initialize expanded state - expand groups that have custom permissions
-  useEffect(() => {
-    if (showDiff && (added.length > 0 || removed.length > 0)) {
-      const groupsWithChanges = {};
-      Object.entries(PERMISSION_GROUPS).forEach(([groupName, permissions]) => {
-        const hasChanges = permissions.some(
-          p => added.includes(p) || removed.includes(p)
-        );
-        if (hasChanges) {
-          groupsWithChanges[groupName] = true;
-        }
-      });
-      setExpandedGroups(prev => ({ ...prev, ...groupsWithChanges }));
-    }
+  // Groups with permissions changed from the role's defaults open by
+  // themselves, until someone closes them (worked out, not set in an effect)
+  const changedGroups = useMemo(() => {
+    if (!showDiff) return new Set();
+    const changed = new Set([...added, ...removed]);
+    return new Set(
+      Object.entries(PERMISSION_GROUPS)
+        .filter(([, permissions]) => permissions.some((p) => changed.has(p)))
+        .map(([groupName]) => groupName)
+    );
   }, [added, removed, showDiff]);
+  const isGroupExpanded = (groupName) => expandedGroups[groupName] ?? changedGroups.has(groupName);
 
   const toggleGroup = (groupName) => {
     setExpandedGroups(prev => ({
       ...prev,
-      [groupName]: !prev[groupName],
+      [groupName]: !(prev[groupName] ?? changedGroups.has(groupName)),
     }));
   };
 
@@ -219,7 +215,7 @@ export const PermissionsEditor = ({
       {/* Permission Groups */}
       <div className={`space-y-2 ${compact ? 'max-h-64 overflow-y-auto' : 'max-h-96 overflow-y-auto'}`}>
         {Object.entries(PERMISSION_GROUPS).map(([groupName, permissions]) => {
-          const isExpanded = expandedGroups[groupName];
+          const isExpanded = isGroupExpanded(groupName);
           const groupSelectedCount = permissions.filter(p => selectedSet.has(p)).length;
           const allSelected = groupSelectedCount === permissions.length;
           const someSelected = groupSelectedCount > 0 && !allSelected;

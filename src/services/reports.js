@@ -91,7 +91,7 @@ export const getExpiringProductsReport = async (branchId, daysThreshold) => {
 /**
  * Out of Stock Report
  */
-export const getOutOfStockReport = async (branchId) => {
+export const getOutOfStockReport = async () => {
 	try {
 		const response = await api.get("/reports/out-of-stock");
 		return response.data || [];
@@ -104,7 +104,7 @@ export const getOutOfStockReport = async (branchId) => {
 /**
  * Inventory Value Report
  */
-export const getInventoryValueReport = async (branchId) => {
+export const getInventoryValueReport = async () => {
 	try {
 		const response = await api.get("/reports/inventory-value");
 		return (
@@ -190,7 +190,7 @@ export const getSalesByCategoryReport = async (branchId, period = "month") => {
 /**
  * Batch-wise Stock Report
  */
-export const getBatchWiseStockReport = async (branchId) => {
+export const getBatchWiseStockReport = async () => {
 	try {
 		const response = await api.get("/reports/batch-stock");
 		return response.data || { batches: [], summary: {} };
@@ -240,7 +240,7 @@ export const getDeadStockReport = async (branchId, daysThreshold = 90) => {
 /**
  * FEFO Recommendations Report
  */
-export const getFEFORecommendations = async (branchId) => {
+export const getFEFORecommendations = async () => {
 	try {
 		const response = await api.get("/reports/fefo-recommendations");
 		return response.data || { products: [], summary: {} };

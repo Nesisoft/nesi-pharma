@@ -42,7 +42,7 @@ router.get('/:key', requirePermission('settings.view'), async (req, res, next) =
     if (setting.setting_type === 'json' && setting.setting_value) {
       try {
         setting.setting_value = JSON.parse(setting.setting_value);
-      } catch (e) {
+      } catch {
         // Keep as string if parsing fails
       }
     }
@@ -65,7 +65,7 @@ router.get('/', requirePermission('settings.view'), async (req, res, next) => {
       if (setting.setting_type === 'json' && setting.setting_value) {
         try {
           setting.setting_value = JSON.parse(setting.setting_value);
-        } catch (e) {
+        } catch {
           // Keep as string if parsing fails
         }
       }

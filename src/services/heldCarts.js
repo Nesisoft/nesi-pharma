@@ -47,7 +47,7 @@ export const holdCart = async (
 /**
  * Get all held carts for a branch
  */
-export const getHeldCarts = async (branchId) => {
+export const getHeldCarts = async () => {
 	const response = await api.heldCarts.list();
 	const carts = response.data || [];
 
@@ -125,7 +125,7 @@ export const updateHeldCartLabel = async (cartId, label, phone = null) => {
 /**
  * Get count of held carts for a branch
  */
-export const getHeldCartsCount = async (branchId) => {
+export const getHeldCartsCount = async () => {
 	const response = await api.heldCarts.list();
 	return response.data?.length || 0;
 };
@@ -133,7 +133,7 @@ export const getHeldCartsCount = async (branchId) => {
 /**
  * Clean up expired held carts
  */
-export const cleanupExpiredCarts = async (branchId) => {
+export const cleanupExpiredCarts = async () => {
 	// Let backend handle cleanup
 	try {
 		const response = await api.post("/held-carts/cleanup");

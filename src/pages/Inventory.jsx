@@ -35,7 +35,7 @@ function inventoryFilter(filter, expiringWithinDays) {
 }
 
 export const Inventory = () => {
-  const { userId, branchId, organizationId, user, hasPermission } = useAuth();
+  const { branchId, organizationId, hasPermission } = useAuth();
   // The server sends batch cost prices only to users who may see stock at cost
   const canSeeCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
   const { hasFefoRecommendations, isFeatureEnabled } = useFeatures();
@@ -228,9 +228,7 @@ export const Inventory = () => {
 
   // Initialize barcode scanner (only active when modal is open)
   const {
-    isScanning,
     scannerEnabled,
-    toggleScanner,
   } = useBarcodeScanner({
     onScan: handleBarcodeScanned,
     minLength: 3,
