@@ -115,7 +115,9 @@ export const createSale = async (saleData) => {
 			product_id: item.id || item.product_id,
 			batch_number: item.batch_number,
 			expiry_date: item.expiry_date,
+			// In the line's unit: one of the product's packs, or its smallest unit
 			quantity: item.quantity,
+			...(item.pack?.id ? { pack_id: item.pack.id } : {}),
 			unit_price: item.price || item.unit_price,
 			discount_amount: item.discount_amount || 0,
 		})),

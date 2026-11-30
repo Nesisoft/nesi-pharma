@@ -123,6 +123,7 @@ export const MONEY_COLUMNS = Object.freeze({
   expenses: ['amount'],
   customer_credits: ['amount'],
   held_carts: ['subtotal'],
+  product_packs: ['selling_price'],
 });
 
 /** A copy of obj with the listed keys turned from pesewas into cedis (toApi) */

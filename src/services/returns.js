@@ -90,14 +90,18 @@ export const getSaleForRefund = async (saleId) => {
 			throw new Error("This sale has already been fully refunded");
 		}
 
-		// Process items to calculate max returnable quantity
+		// Process items to calculate max returnable quantity, in the unit each
+		// line was sold in (whole packs on a line sold in packs; the server
+		// takes quantity_returned in that unit too)
 		const processedItems = (sale.items || []).map((item) => {
-			const quantity = parseFloat(item.quantity) || 0;
-			const quantityRefunded = parseFloat(item.quantity_refunded) || 0;
+			const size = Number(item.pack_size) || 1;
+			const quantity = item.sold_quantity ?? (parseFloat(item.quantity) || 0) / size;
+			const quantityRefunded = item.sold_quantity_refunded ?? (parseFloat(item.quantity_refunded) || 0) / size;
 			const maxReturnable = quantity - quantityRefunded;
 
 			return {
 				...item,
+				product_name: item.pack_name ? `${item.product_name} - ${item.pack_name} of ${size}` : item.product_name,
 				quantity: quantity,
 				quantity_refunded: quantityRefunded,
 				max_returnable: maxReturnable,

@@ -10,6 +10,7 @@ import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_C
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
+import { linePack, packColumns, unitCostOfPack, assertWholePacks } from '../services/productPacks.js';
 
 const router = express.Router();
 
@@ -22,7 +23,9 @@ router.use(requireFeature('goodsReceiving', { readAlso: ['supplierInvoicing'] })
 // them (cedis)
 const receiptToApi = (row) => rowToApi(row, MONEY_COLUMNS.goods_receipts);
 const receiptItemsToApi = (items) => rowsToApi(items, MONEY_COLUMNS.goods_receipt_items);
-// A line's cost: received quantity x unit cost, in pesewas
+// A line's cost: received quantity x unit cost, in pesewas. Both are per the
+// line's pack (pack_size units of the product; 1 when received by the unit,
+// migration 044): the selling price is of one unit, as on the batch.
 const receiptLineTotal = (item) => multiply(fromDbOr0(item.unit_cost), parseFloat(item.received_quantity) || 0);
 
 // A goods receipt counts as invoiced while it has an invoice that isn't
@@ -280,7 +283,8 @@ router.get('/:id', requirePermission('goods_receipts.view'), async (req, res, ne
       .select(
         'gri.*',
         'p.name as product_name',
-        'p.generic_name as product_generic'
+        'p.generic_name as product_generic',
+        'p.unit_of_measure'
       );
 
     res.json(successResponse({
@@ -292,7 +296,9 @@ router.get('/:id', requirePermission('goods_receipts.view'), async (req, res, ne
   }
 });
 
-// Read the received lines of a goods receipt
+// Read the received lines of a goods receipt. received_quantity and
+// unit_cost are per pack when pack_id names one of the product's packs
+// (whole packs only), else per unit; selling_price is always per unit.
 function parseReceiptItems(items) {
   return items.map(item => {
     const quantity = parseNumber(item?.received_quantity);
@@ -351,6 +357,8 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
       await trx('goods_receipts').insert(receipt);
 
       for (const item of receiptItems) {
+        const pack = await linePack(trx, item.product_id, item.pack_id);
+        assertWholePacks(item.received_quantity, pack, `The received quantity of batch ${item.batch_number}`);
         await trx('goods_receipt_items').insert({
           id: generateId(),
           grn_id: receipt.id,
@@ -359,6 +367,7 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
           batch_number: item.batch_number,
           expiry_date: item.expiry_date || null,
           received_quantity: item.received_quantity,
+          ...packColumns(pack),
           unit_cost: toDb(item.unit_cost),
           selling_price: toDb(item.selling_price),
           created_at: now()
@@ -425,10 +434,16 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
       }
 
       for (const item of items) {
-        const quantity = parseNumber(item.received_quantity);
-        if (quantity === null || quantity <= 0) {
+        const received = parseNumber(item.received_quantity);
+        if (received === null || received <= 0) {
           throw new ApiError(400, 'VALIDATION_ERROR', `Received quantity for batch ${item.batch_number} must be above zero`);
         }
+        // Stock counts the smallest unit: a line received in packs adds
+        // pack_size units per pack, each costing the pack's cost / pack_size
+        // to the pesewa (the receipt and its invoice keep the exact pack cost)
+        const packSize = Number(item.pack_size) || 1;
+        const quantity = received * packSize;
+        const unitCost = unitCostOfPack(fromDbOr0(item.unit_cost), packSize);
 
         const existingInventory = await trx('inventory')
           .where('branch_id', receipt.branch_id)
@@ -443,8 +458,8 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
             .where('id', inventoryId)
             .update({
               quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
-              // The receipt's prices, as stored
-              cost_price: toDb(fromDb(item.unit_cost)),
+              // The receipt's prices, of one unit
+              cost_price: toDb(unitCost),
               selling_price: toDb(fromDb(item.selling_price)),
               updated_at: now()
             });
@@ -457,7 +472,7 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
             batch_number: item.batch_number,
             expiry_date: item.expiry_date,
             quantity_in_stock: quantity,
-            cost_price: toDb(fromDb(item.unit_cost)),
+            cost_price: toDb(unitCost),
             selling_price: toDb(fromDb(item.selling_price)),
             supplier_id: receipt.supplier_id,
             date_received: receipt.received_date,
@@ -487,11 +502,12 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
           created_at: now()
         });
 
-        // Update PO item if linked
+        // Update PO item if linked, in the order line's own pack
         if (item.po_item_id) {
           const poItem = await trx('purchase_order_items').where('id', item.po_item_id).first();
           if (poItem) {
-            const newReceived = parseFloat(poItem.received_quantity || 0) + quantity;
+            const orderedIn = Number(poItem.pack_size) || 1;
+            const newReceived = Math.round((parseFloat(poItem.received_quantity || 0) + quantity / orderedIn) * 100) / 100;
             await trx('purchase_order_items')
               .where('id', item.po_item_id)
               .update({
@@ -625,6 +641,10 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
           grn_item_id: item.id,
           description: `${item.product_name} (Batch: ${item.batch_number || 'N/A'})`,
           quantity: item.received_quantity,
+          // Per pack, as received
+          pack_id: item.pack_id || null,
+          pack_name: item.pack_name || null,
+          pack_size: Number(item.pack_size) || 1,
           unit_cost: toDb(fromDb(item.unit_cost)),
           line_total: toDb(lineTotals[index]),
           created_at: now()

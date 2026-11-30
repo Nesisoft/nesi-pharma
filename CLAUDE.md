@@ -485,7 +485,31 @@ changes to backups/restore (they rely on Windows file locking).
   pharmacist's approval at the till (`POST /approvals` action `pharmacist`, sent as
   `pharmacist_approval_id`, separate from a discount's `approval_id`). Every plan, since it
   is the law; `prescription_id` needs the Prescriptions feature. The till shows POM / P / CD
-  badges (`MedicineClassBadge`). Next piece: pack/strip/tablet units.
+  badges (`MedicineClassBadge`).
+- Pack sizes (1.5.0, migration 044; rules shared with the app in
+  `backend/src/constants/packSizes.js`, server side in `backend/src/services/productPacks.js`;
+  owner's decisions): stock is always counted in a product's smallest unit, its
+  `unit_of_measure` (a tablet). `product_packs` are the bigger units it is also sold, received
+  and ordered in (a Strip of 10, a Pack of 100; at most 5, sizes and names different, `packs`
+  in the product's body, `null` removes them). A pack has its own price for every batch
+  (`selling_price`, needs `inventory.edit_prices`) or costs size x the batch's price
+  (`packPrice`); a pack barcode can't be another product's or pack's (400 `BARCODE_IN_USE`),
+  and scanning it sells or receives that pack (`scanned_pack_id` on `GET /products?barcode=`
+  and `/sales/pos-products?barcode=`).
+  - Lines carry `pack_id` (400 `PACK_NOT_FOUND` when it isn't the product's), whole packs
+    only, and keep `pack_name` / `pack_size` (1 for the smallest unit). `sale_items.quantity`
+    stays in the smallest unit (stock, prescriptions, reports, refunds count it) and
+    `unit_price` is the price of one pack; the API adds `sold_quantity` /
+    `sold_quantity_refunded` in packs. Refunds take `quantity_returned` in the line's unit
+    (whole packs). Purchase order, goods receipt and supplier invoice lines count packs and
+    cost per pack; posting a receipt or Add Stock (`POST /inventory` with `pack_id`) puts
+    quantity x size into stock at the pack's cost / size to the pesewa (`unitCostOfPack`),
+    while the receipt and its invoice keep the exact pack cost. A PO line's `received_quantity`
+    stays in its own pack. The selling price on a receipt line or Add Stock is per unit.
+  - The till (`src/utils/cart.js`): a cart line has `pack` and `base_price`; lines of one batch
+    share its stock; `setCartLinePack` changes a line's unit (the cart's unit picker).
+    Receipts name the pack ("Paracetamol - Pack of 100"). Tests:
+    `backend/test/packSizes.test.js`, `src/utils/__tests__/packSizes.test.js`.
 - Dispensing prescriptions (1.5.0, migration 043, `backend/src/services/prescriptionDispensing.js`;
   owner's decisions, to be confirmed by a pharmacist): a sale with `prescription_id` dispenses
   it. Each line of a product the prescription lists counts towards that item, never more than

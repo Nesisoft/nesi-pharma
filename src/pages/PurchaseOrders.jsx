@@ -19,6 +19,7 @@ import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, productLabel } from '@/components/common/pickers';
+import { PackUnitPicker, packFieldsOf } from '@/components/features/PackUnitPicker';
 import {
   createPurchaseOrder,
   getPurchaseOrder,
@@ -128,6 +129,10 @@ export const PurchaseOrders = () => {
         product_id: item.product_id,
         quantity: item.expected_quantity.toString(),
         unit_cost: item.unit_cost.toString(),
+        // The pack it was ordered in (choosing the product again offers all its packs)
+        unit_of_measure: item.unit_of_measure || '',
+        packs: item.pack_id ? [{ id: item.pack_id, name: item.pack_name, size: Number(item.pack_size) }] : [],
+        pack_id: item.pack_id || '',
       })));
       setShowModal(true);
     } catch (error) {
@@ -156,6 +161,11 @@ export const PurchaseOrders = () => {
     setPOItems(newItems);
   };
 
+  // Several fields of a row at once (a new object, so React sees the change)
+  const updateItemFields = (index, fields) => {
+    setPOItems((rows) => rows.map((row, i) => (i === index ? { ...row, ...fields } : row)));
+  };
+
   // Handle form submission
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -179,7 +189,9 @@ export const PurchaseOrders = () => {
     try {
       const items = validItems.map(item => ({
         product_id: item.product_id,
+        // In the row's pack (quantity and cost per pack), or by the unit
         quantity: parseInt(item.quantity),
+        pack_id: item.pack_id || null,
         unit_cost: parseFloat(item.unit_cost) || 0,
       }));
 
@@ -516,7 +528,8 @@ export const PurchaseOrders = () => {
             </label>
             <div className="space-y-3">
               {poItems.map((item, index) => (
-                <div key={index} className="flex gap-3 items-start">
+                <div key={index}>
+                <div className="flex gap-3 items-start">
                   <div className="flex-1">
                     <SearchSelect
                       path="/products"
@@ -524,7 +537,7 @@ export const PurchaseOrders = () => {
                       getOptionLabel={productLabel}
                       placeholder="Search products..."
                       value={item.product_id}
-                      onChange={(e) => updateItemRow(index, 'product_id', e.target.value)}
+                      onChange={(e) => updateItemFields(index, { ...packFieldsOf(e.target.item), product_id: e.target.value, pack_id: '' })}
                       required
                     />
                   </div>
@@ -557,6 +570,19 @@ export const PurchaseOrders = () => {
                     disabled={poItems.length === 1}
                     className="text-red-600"
                   />
+                </div>
+                {/* Ordered in packs or by the unit (pack sizes, 1.5.0) */}
+                {item.packs?.length > 0 && (
+                  <PackUnitPicker
+                    label="Ordered in"
+                    className="mt-1"
+                    product={item}
+                    packId={item.pack_id}
+                    quantity={item.quantity}
+                    withSellingPrice={false}
+                    onChange={(packId) => updateItemFields(index, { pack_id: packId })}
+                  />
+                )}
                 </div>
               ))}
             </div>
@@ -692,7 +718,10 @@ export const PurchaseOrders = () => {
                             <p className="text-xs text-slate-500">{item.product_generic}</p>
                           )}
                         </td>
-                        <td className="text-right px-4 py-2">{item.expected_quantity}</td>
+                        <td className="text-right px-4 py-2">
+                          {item.expected_quantity}
+                          {item.pack_name && <span className="block text-xs text-slate-500">{item.pack_name} of {item.pack_size}</span>}
+                        </td>
                         <td className="text-right px-4 py-2">
                           <span className={item.received_quantity > 0 ? 'text-green-600' : ''}>
                             {item.received_quantity}

@@ -1052,7 +1052,10 @@ export const SupplierInvoices = () => {
                       <tr key={item.id}>
                         <td className="px-4 py-2 font-medium">{item.product_name}</td>
                         <td className="px-4 py-2">{item.description || '-'}</td>
-                        <td className="text-right px-4 py-2">{item.quantity}</td>
+                        <td className="text-right px-4 py-2">
+                          {item.quantity}
+                          {item.pack_name && <span className="block text-xs text-slate-500">{item.pack_name} of {item.pack_size}</span>}
+                        </td>
                         <td className="text-right px-4 py-2">{formatCurrency(item.unit_cost)}</td>
                         <td className="text-right px-4 py-2 font-medium">
                           {formatCurrency(item.line_total)}

@@ -59,12 +59,26 @@ import { controlSettings, discountNeedsApproval } from "../services/controlSetti
 import { useApproval } from "../services/approvals.js";
 import { linesNeedingPharmacist } from "../services/medicineRules.js";
 import { planDispensing, applyDispensing } from "../services/prescriptionDispensing.js";
+import { linePack, packColumns, packsOf, packToApi, assertWholePacks } from "../services/productPacks.js";
+import { packPrice } from "../constants/packSizes.js";
 
 const router = express.Router();
 
-// A sale, its lines and its payments as the API sends them (cedis)
+// A sale, its lines and its payments as the API sends them (cedis). A line's
+// quantity and quantity_refunded count the product's smallest unit;
+// sold_quantity and sold_quantity_refunded count the line's own unit (its
+// pack, pack_name, of pack_size units; migration 044), the unit unit_price is for.
 const saleToApi = (sale) => rowToApi(sale, MONEY_COLUMNS.sales);
-const saleItemsToApi = (items) => rowsToApi(items, MONEY_COLUMNS.sale_items);
+const saleItemsToApi = (items) =>
+	rowsToApi(items, MONEY_COLUMNS.sale_items).map((item) => {
+		const size = Number(item.pack_size) || 1;
+		return {
+			...item,
+			pack_size: size,
+			sold_quantity: (Number(item.quantity) || 0) / size,
+			sold_quantity_refunded: (Number(item.quantity_refunded) || 0) / size,
+		};
+	});
 // What each line cost the pharmacy, only for users who may see stock at cost
 // (inventory.view_cost_prices or reports.view_financial): a cashier opening
 // their own sale must not read the pharmacy's margins
@@ -146,12 +160,11 @@ router.get("/", requirePermission("sales.view", "sales.view_all"), async (req, r
 			.limit(list.limit)
 			.offset(list.offset);
 
-		// Units sold per sale
+		// Units sold per sale (a pack counts once)
 		const itemCounts = new Map(
 			(
 				await db("sale_items")
-					.select("sale_id")
-					.sum("quantity as item_count")
+					.select("sale_id", db.raw("SUM(quantity / COALESCE(pack_size, 1)) AS item_count"))
 					.whereIn("sale_id", sales.map((sale) => sale.id))
 					.groupBy("sale_id")
 			).map((row) => [row.sale_id, parseInt(row.item_count) || 0])
@@ -272,7 +285,13 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 		} else if (barcode) {
 			productIds = (
 				await sellableProducts()
-					.where((q) => q.where("p.barcode", barcode).orWhereIn("p.id", db("product_barcodes").select("product_id").where("barcode", barcode)))
+					.where((q) =>
+						q
+							.where("p.barcode", barcode)
+							.orWhereIn("p.id", db("product_barcodes").select("product_id").where("barcode", barcode))
+							// A pack's own barcode sells that pack (scanned_pack_id below)
+							.orWhereIn("p.id", db("product_packs").select("product_id").where("barcode", barcode))
+					)
 					.orderByRaw(byName)
 					.limit(1)
 					.select("p.id")
@@ -390,6 +409,15 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 			}
 		}
 
+		// Their pack sizes (migration 044): the till sells a line by the unit or
+		// by a pack, priced by the pack's own price or size x the batch's price
+		const packs = await packsOf(db, productIds);
+		for (const product of productMap.values()) {
+			product.packs = (packs.get(product.id) || []).map(packToApi);
+			const scanned = barcode && product.barcode !== barcode ? product.packs.find((pack) => pack.barcode === barcode) : null;
+			if (scanned) product.scanned_pack_id = scanned.id;
+		}
+
 		// In the order chosen above
 		res.json(successResponse(productIds.map((id) => productMap.get(id)).filter(Boolean)));
 	} catch (error) {
@@ -446,7 +474,8 @@ router.get("/:id/receipt", requirePermission(...SALE_READ_PERMISSIONS), async (r
 				"p.name as product_name",
 				"p.generic_name",
 				"p.dosage_form",
-				"p.strength"
+				"p.strength",
+				"p.unit_of_measure"
 			);
 
 		// Get payments
@@ -479,7 +508,7 @@ router.get("/:id", requirePermission(...SALE_READ_PERMISSIONS), async (req, res,
 		const items = await db("sale_items as si")
 			.join("products as p", "si.product_id", "p.id")
 			.where("si.sale_id", sale.id)
-			.select("si.*", "p.name as product_name", "p.generic_name");
+			.select("si.*", "p.name as product_name", "p.generic_name", "p.unit_of_measure");
 
 		// Get payments
 		const payments = await db("sale_payments").where("sale_id", sale.id);
@@ -491,7 +520,9 @@ router.get("/:id", requirePermission(...SALE_READ_PERMISSIONS), async (req, res,
 });
 
 // Read the lines of a sale request. Prices come from the batches, so only what
-// was picked (product, batch, quantity) and any line discount are used.
+// was picked (product, batch, quantity, pack) and any line discount are used.
+// quantity counts the line's unit: packs when pack_id names one of the
+// product's packs (whole packs only), else the product's smallest unit.
 function parseSaleItems(items) {
 	return items.map((item) => {
 		if (!item?.product_id || !item?.batch_number) {
@@ -513,6 +544,7 @@ function parseSaleItems(items) {
 			product_id: item.product_id,
 			batch_number: String(item.batch_number),
 			quantity,
+			pack_id: item.pack_id || null,
 			// In pesewas
 			discount_amount: toPesewas(discount),
 		};
@@ -754,7 +786,13 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					);
 				}
 
-				const unitPrice = fromDbOr0(batch.selling_price);
+				// Sold by the unit, or by one of the product's packs (migration
+				// 044): a pack's own price, else size x the batch's price.
+				// quantity from here on counts the smallest unit (stock,
+				// prescriptions, reports); soldQuantity the line's own unit.
+				const pack = await linePack(trx, line.product_id, line.pack_id);
+				assertWholePacks(line.quantity, pack, `The quantity of ${batch.product_name}`);
+				const unitPrice = packPrice(fromDbOr0(batch.selling_price), pack);
 				const lineTotal = multiply(unitPrice, line.quantity);
 				if (line.discount_amount > lineTotal) {
 					throw new ApiError(
@@ -765,6 +803,9 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				}
 				pricedLines.push({
 					...line,
+					pack,
+					soldQuantity: line.quantity,
+					quantity: line.quantity * (pack ? pack.size : 1),
 					batch,
 					unitPrice,
 					lineTotal,
@@ -900,7 +941,8 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				status: "completed",
 				refund_total: toDb(0),
 				net_amount: toDb(total),
-				net_item_count: pricedLines.reduce((sum, line) => sum + line.quantity, 0),
+				// Units as sold (a pack counts once)
+				net_item_count: pricedLines.reduce((sum, line) => sum + line.soldQuantity, 0),
 				idempotency_key: idempotencyKey,
 				cash_session_id: cashSessionId,
 				created_by: req.user.id,
@@ -945,8 +987,11 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 					product_id: line.product_id,
 					batch_number: line.batch_number,
 					expiry_date: line.batch.expiry_date,
+					// The smallest unit; unit_price is the price of one of the
+					// line's own unit (a pack, pack_size of them)
 					quantity: line.quantity,
-					// The batch cost as stored
+					...packColumns(line.pack),
+					// The batch cost of one smallest unit, as stored
 					cost_price: toDb(fromDb(line.batch.cost_price)),
 					unit_price: toDb(line.unitPrice),
 					discount_amount: toDb(line.discount_amount),

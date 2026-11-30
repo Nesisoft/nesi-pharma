@@ -21,6 +21,7 @@ import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, findProductByBarcode } from '@/components/common/pickers';
+import { PackUnitPicker, packFieldsOf } from '@/components/features/PackUnitPicker';
 import {
   createGoodsReceiptDraft,
   postGoodsReceipt,
@@ -151,18 +152,19 @@ export const GoodsReceiving = () => {
       return;
     }
 
-    // Find first empty row or add new row
+    // Find first empty row or add new row. A pack's own barcode receives that pack.
+    const productFields = { product_id: product.id, ...packFieldsOf(product), pack_id: product.scanned_pack_id || '' };
     const emptyIndex = grnItems.findIndex(item => !item.product_id);
     if (emptyIndex >= 0) {
-      updateGRNItemRow(emptyIndex, 'product_id', product.id);
+      updateGRNItemFields(emptyIndex, productFields);
     } else {
       setGRNItems([...grnItems, {
-        product_id: product.id,
         batch_number: '',
         expiry_date: '',
         quantity: '',
         unit_cost: '',
         selling_price: '',
+        ...productFields,
       }]);
     }
     setBarcodeInput('');
@@ -233,7 +235,7 @@ export const GoodsReceiving = () => {
         supplierId: po.supplier_id,
       });
 
-      // Pre-fill GRN items from PO items
+      // Pre-fill GRN items from PO items, in the pack they were ordered in
       setGRNItems(items.map(item => ({
         product_id: item.product_id,
         po_item_id: item.id,
@@ -242,6 +244,9 @@ export const GoodsReceiving = () => {
         quantity: item.remaining_quantity.toString(),
         unit_cost: item.unit_cost.toString(),
         selling_price: '',
+        unit_of_measure: item.unit_of_measure || '',
+        packs: item.pack_id ? [{ id: item.pack_id, name: item.pack_name, size: Number(item.pack_size) }] : [],
+        pack_id: item.pack_id || '',
       })));
     } catch (error) {
       console.error('Error loading PO items:', error);
@@ -274,6 +279,11 @@ export const GoodsReceiving = () => {
     const newItems = [...grnItems];
     newItems[index][field] = value;
     setGRNItems(newItems);
+  };
+
+  // Several fields of a row at once (a new object, so React sees the change)
+  const updateGRNItemFields = (index, fields) => {
+    setGRNItems((rows) => rows.map((row, i) => (i === index ? { ...row, ...fields } : row)));
   };
 
   // Handle form submission
@@ -324,7 +334,9 @@ export const GoodsReceiving = () => {
         po_item_id: item.po_item_id || null,
         batch_number: item.batch_number.trim(),
         expiry_date: item.expiry_date || null,
+        // In the row's pack (quantity and cost per pack), or by the unit
         quantity: parseInt(item.quantity),
+        pack_id: item.pack_id || null,
         unit_cost: parseFloat(item.unit_cost),
         selling_price: parseFloat(item.selling_price),
       }));
@@ -780,7 +792,7 @@ export const GoodsReceiving = () => {
                         params={ACTIVE_BY_NAME}
                         placeholder="Search..."
                         value={item.product_id}
-                        onChange={(e) => updateGRNItemRow(index, 'product_id', e.target.value)}
+                        onChange={(e) => updateGRNItemFields(index, { ...packFieldsOf(e.target.item), product_id: e.target.value, pack_id: '' })}
                         disabled={Boolean(receiveMode === 'from_po' && item.po_item_id)}
                         clearable={false}
                       />
@@ -834,6 +846,15 @@ export const GoodsReceiving = () => {
                         required
                       />
                     </div>
+                    {/* Received in packs or by the unit (pack sizes, 1.5.0) */}
+                    {item.packs?.length > 0 && (
+                      <PackUnitPicker
+                        product={item}
+                        packId={item.pack_id}
+                        quantity={item.quantity}
+                        onChange={(packId) => updateGRNItemFields(index, { pack_id: packId })}
+                      />
+                    )}
                     {(receiveMode === 'direct' || !item.po_item_id) && (
                       <div className="col-span-12 md:col-span-1 flex items-end justify-end">
                         <Button
@@ -1008,7 +1029,14 @@ export const GoodsReceiving = () => {
                             ? new Date(item.expiry_date).toLocaleDateString()
                             : '-'}
                         </td>
-                        <td className="text-right px-4 py-2">{item.received_quantity}</td>
+                        <td className="text-right px-4 py-2">
+                          {item.received_quantity}
+                          {item.pack_name && (
+                            <span className="block text-xs text-slate-500">
+                              {item.pack_name} of {item.pack_size} = {Number(item.received_quantity) * Number(item.pack_size)} {item.unit_of_measure || 'units'}
+                            </span>
+                          )}
+                        </td>
                         <td className="text-right px-4 py-2">
                           {formatCurrency(item.unit_cost)}
                         </td>

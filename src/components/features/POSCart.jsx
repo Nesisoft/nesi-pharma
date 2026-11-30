@@ -1,13 +1,15 @@
 import React from 'react';
 import { Trash2, Plus, Minus, Pause, ShoppingCart } from 'lucide-react';
 import { Button, Badge } from '@/components/common';
-import { getCartTotals } from '@/utils/cart';
+import { getCartTotals, cartLineKey } from '@/utils/cart';
 import { formatCurrency } from '@/utils/money';
+import { unitOptions } from '@/utils/packSizes';
 import { MedicineClassBadge } from './MedicineClassBadge';
 
 export const POSCart = ({
   items,
   onUpdateQuantity,
+  onChangePack,
   onRemoveItem,
   onCheckout,
   onHoldCart,
@@ -53,14 +55,14 @@ export const POSCart = ({
           <div className="space-y-3 mb-6 max-h-96 overflow-y-auto">
             {items.map((item, index) => (
               <div
-                key={`${item.id}-${item.batch_number || index}`}
+                key={cartLineKey(item.id, item, item.pack?.id) || index}
                 className="flex items-start space-x-3 pb-3 border-b border-slate-100 dark:border-slate-700"
               >
                 <div className="flex-1">
                   <p className="font-medium text-slate-900 dark:text-white text-sm">
                     {item.name} <MedicineClassBadge product={item} />
                   </p>
-                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>{formatCurrency(item.price)} each</span>
                     {item.batch_number && (
                       <span className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-700 rounded text-slate-600 dark:text-slate-300">
@@ -68,6 +70,20 @@ export const POSCart = ({
                       </span>
                     )}
                   </div>
+                  {/* Sold by the unit or by one of the product's packs (pack sizes, 1.5.0) */}
+                  {onChangePack && item.packs?.length > 0 && (
+                    <select
+                      aria-label={`Unit for ${item.name}`}
+                      data-testid="cart-line-unit"
+                      value={item.pack?.id || ''}
+                      onChange={(e) => onChangePack(index, e.target.value)}
+                      className="mt-1 text-xs rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 px-1.5 py-0.5"
+                    >
+                      {unitOptions(item).map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <div className="flex items-center space-x-2">
                   <button

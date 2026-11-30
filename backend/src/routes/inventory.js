@@ -16,6 +16,7 @@ import { productStockLevels, byUrgency } from '../services/stockLevels.js';
 import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { parseMoney, formatPlain } from '../constants/money.js';
 import { fromDb, fromDbOr0, toDb, toApi, rowToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
+import { linePack, unitCostOfPack, assertWholePacks } from '../services/productPacks.js';
 
 const BATCH_OF_ANOTHER_BRANCH = 'This stock batch belongs to another branch: change it there.';
 
@@ -508,7 +509,10 @@ router.post('/adjust', requireFeature('stockAdjustments'), requirePermission('in
   }
 });
 
-// POST /api/v1/inventory - Create new inventory record (Add Stock)
+// POST /api/v1/inventory - Create new inventory record (Add Stock). With
+// pack_id (one of the product's packs, migration 044) the quantity and the
+// cost price are per pack: stock gets quantity x size units, each costing the
+// pack's cost / size to the pesewa. The selling price is of one unit.
 router.post('/', requirePermission('inventory.add_stock'), async (req, res, next) => {
   try {
     const {
@@ -533,7 +537,7 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
     // Whole pesewas only: a price such as 1.005 would block the till (the
     // sale total the app sends would not match the server's). Both prices
     // are optional for an existing batch, which keeps its own.
-    const costPrice = readPrice(cost_price, 'The cost price');
+    const packCost = readPrice(cost_price, 'The cost price');
     const sellingPrice = readPrice(selling_price, 'The selling price', { allowZero: false });
 
     // The user's own branch; another one only for an admin (services/branchWrites.js)
@@ -549,6 +553,12 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
       if (!product) {
         throw new ApiError(404, 'NOT_FOUND', 'Product not found');
       }
+
+      // Received in packs or by the unit; stock counts the unit
+      const pack = await linePack(trx, product_id, req.body.pack_id);
+      assertWholePacks(quantity, pack, 'The quantity');
+      const units = quantity * (pack ? pack.size : 1);
+      const costPrice = packCost === null ? null : unitCostOfPack(packCost, pack ? pack.size : 1);
 
       // Check if batch already exists
       const existing = await trx('inventory')
@@ -572,7 +582,7 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
         await trx('inventory')
           .where('id', inventoryId)
           .update({
-            quantity_in_stock: trx.raw('quantity_in_stock + ?', [quantity]),
+            quantity_in_stock: trx.raw('quantity_in_stock + ?', [units]),
             cost_price: costPrice === null ? existing.cost_price : toDb(costPrice),
             selling_price: sellingPrice === null ? existing.selling_price : toDb(sellingPrice),
             updated_at: now()
@@ -588,7 +598,7 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
           product_id,
           batch_number,
           expiry_date: expiry_date || null,
-          quantity_in_stock: quantity,
+          quantity_in_stock: units,
           cost_price: toDb(costPrice ?? 0),
           selling_price: toDb(sellingPrice),
           supplier_id: supplier_id || null,
@@ -608,8 +618,8 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
         product_id,
         batch_number,
         movement_type: 'in',
-        quantity,
-        previous_quantity: parseFloat(newQuantity) - quantity,
+        quantity: units,
+        previous_quantity: parseFloat(newQuantity) - units,
         new_quantity: newQuantity,
         reference_type: 'purchase',
         reason: 'Stock received',
@@ -624,9 +634,9 @@ router.post('/', requirePermission('inventory.add_stock'), async (req, res, next
         entityType: 'inventory',
         entityId: inventoryId,
         action: 'receive',
-        description: `Received stock for ${product.name} (${batch_number}): ${quantity} units`,
+        description: `Received stock for ${product.name} (${batch_number}): ${pack ? `${quantity} ${pack.name} of ${pack.size} = ` : ''}${units} units`,
         // Audit entries keep cedis
-        newValues: { batch_number, quantity, cost_price: toApi(costPrice), selling_price: toApi(sellingPrice) },
+        newValues: { batch_number, quantity: units, ...(pack ? { pack_name: pack.name, pack_size: pack.size, packs: quantity, pack_cost: toApi(packCost) } : {}), cost_price: toApi(costPrice), selling_price: toApi(sellingPrice) },
         ipAddress: req.ip || req.connection?.remoteAddress,
         userAgent: req.headers['user-agent']
       });

@@ -16,6 +16,7 @@ import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, productLabel, findProductByBarcode } from '@/components/common/pickers';
+import { PackUnitPicker, packFieldsOf } from '@/components/features/PackUnitPicker';
 
 import toast from 'react-hot-toast';
 import { formatCurrency } from '@/utils/money';
@@ -82,6 +83,10 @@ export const Inventory = () => {
   const [counts, setCounts] = useState({ lowStock: 0, expiring: 0 });
   const [barcodeInput, setBarcodeInput] = useState('');
 
+  // Add Stock in packs or by the unit (pack sizes, 1.5.0): the chosen
+  // product's packs and the one chosen ('' = its smallest unit)
+  const [addStockUnit, setAddStockUnit] = useState({ product: packFieldsOf(null), packId: '' });
+
   // Inventory form validation
   const inventoryValidation = useFormValidation(
     {
@@ -111,7 +116,9 @@ export const Inventory = () => {
           product_id: formValues.product_id,
           batch_number: formValues.batch_number,
           expiry_date: formValues.expiry_date,
+          // Quantity and cost per pack when received in a pack; the selling price is per unit
           quantity: parseInt(formValues.quantity),
+          ...(addStockUnit.packId ? { pack_id: addStockUnit.packId } : {}),
           cost_price: parseFloat(formValues.cost_price),
           selling_price: parseFloat(formValues.selling_price),
           supplier_id: formValues.supplier_id || null,
@@ -127,6 +134,7 @@ export const Inventory = () => {
 
         setShowModal(false);
         inventoryValidation.resetForm();
+        setAddStockUnit({ product: packFieldsOf(null), packId: '' });
         setBarcodeInput('');
         loadInventory();
         loadFEFORecommendations();
@@ -206,6 +214,8 @@ export const Inventory = () => {
       const product = await findProductByBarcode(barcode);
       if (product) {
         inventoryValidation.setFieldValue('product_id', product.id);
+        // A pack's own barcode adds stock in that pack
+        setAddStockUnit({ product: packFieldsOf(product), packId: product.scanned_pack_id || '' });
         toast.success(`Product found: ${product.name}`, { icon: '✓', duration: 2000 });
       } else {
         toast.error(`No product found for barcode: ${barcode}`);
@@ -681,6 +691,7 @@ export const Inventory = () => {
           setShowModal(false);
           inventoryValidation.resetForm();
           setBarcodeInput('');
+          setAddStockUnit({ product: packFieldsOf(null), packId: '' });
         }}
         title="Add Stock"
         size="lg"
@@ -727,10 +738,22 @@ export const Inventory = () => {
             getOptionLabel={productLabel}
             placeholder="Search products or scan a barcode..."
             value={inventoryValidation.values.product_id}
-            onChange={inventoryValidation.handleChange}
+            onChange={(e) => {
+              inventoryValidation.handleChange(e);
+              setAddStockUnit({ product: packFieldsOf(e.target.item), packId: '' });
+            }}
             error={inventoryValidation.touched.product_id ? inventoryValidation.errors.product_id : undefined}
             required
           />
+          {addStockUnit.product.packs.length > 0 && (
+            <PackUnitPicker
+              className=""
+              product={addStockUnit.product}
+              packId={addStockUnit.packId}
+              quantity={inventoryValidation.values.quantity}
+              onChange={(packId) => setAddStockUnit((current) => ({ ...current, packId }))}
+            />
+          )}
 
           <div className="grid grid-cols-2 gap-4">
             <Input
@@ -766,7 +789,7 @@ export const Inventory = () => {
 
           <div className="grid grid-cols-2 gap-4">
             <Input
-              label="Cost Price (per unit)"
+              label={addStockUnit.packId ? 'Cost Price (per pack)' : 'Cost Price (per unit)'}
               type="number"
               step="0.01"
               {...inventoryValidation.getFieldProps('cost_price')}
@@ -808,6 +831,7 @@ export const Inventory = () => {
                 setShowModal(false);
                 inventoryValidation.resetForm();
                 setBarcodeInput('');
+                setAddStockUnit({ product: packFieldsOf(null), packId: '' });
               }}
             >
               Cancel

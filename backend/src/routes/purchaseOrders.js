@@ -10,6 +10,7 @@ import { fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../u
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
+import { linePack, packColumns, assertWholePacks } from '../services/productPacks.js';
 
 const router = express.Router();
 
@@ -22,7 +23,9 @@ router.use(requireFeature('purchaseOrders', { readAlso: ['goodsReceiving'] }));
  * The order lines from the request: each needs a product, a quantity above
  * zero and a unit cost of zero or more (rounded to the pesewa, as goods
  * receipts and supplier invoices do). Throws a 400 otherwise: a missing unit
- * cost used to fail with a database error.
+ * cost used to fail with a database error. With pack_id (one of the
+ * product's packs, migration 044) the quantity and unit cost are per pack:
+ * received_quantity is kept in the same pack.
  */
 function readOrderItems(items) {
   if (!Array.isArray(items) || items.length === 0) {
@@ -35,8 +38,25 @@ function readOrderItems(items) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'Each item needs a product, a quantity above zero and a unit cost of zero or more');
     }
     // Unit cost in pesewas
-    return { product_id: item.product_id, expected_quantity: quantity, unit_cost: toPesewas(unitCost) };
+    return { product_id: item.product_id, pack_id: item.pack_id || null, expected_quantity: quantity, unit_cost: toPesewas(unitCost) };
   });
+}
+
+/** An order line's row (inside the transaction: its pack is checked) */
+async function orderItemRow(trx, poId, item) {
+  const pack = await linePack(trx, item.product_id, item.pack_id);
+  assertWholePacks(item.expected_quantity, pack, 'The quantity ordered');
+  return {
+    id: generateId(),
+    po_id: poId,
+    product_id: item.product_id,
+    ...packColumns(pack),
+    expected_quantity: item.expected_quantity,
+    received_quantity: 0,
+    unit_cost: toDb(item.unit_cost),
+    status: 'pending',
+    created_at: now()
+  };
 }
 
 /** The estimated cost of the order, line by line to the pesewa, in pesewas */
@@ -214,6 +234,8 @@ router.get('/:id/items-for-receiving', requirePermission('purchasing.view', 'goo
         'poi.*',
         'p.name as product_name',
         'p.generic_name',
+        'p.unit_of_measure',
+        // In the line's own pack (pack_id, pack_name, pack_size)
         db.raw('(poi.expected_quantity - poi.received_quantity) as remaining_quantity')
       );
 
@@ -241,7 +263,7 @@ router.get('/:id', requirePermission('purchasing.view'), async (req, res, next) 
     const items = await db('purchase_order_items as poi')
       .join('products as p', 'poi.product_id', 'p.id')
       .where('poi.po_id', order.id)
-      .select('poi.*', 'p.name as product_name', 'p.generic_name');
+      .select('poi.*', 'p.name as product_name', 'p.generic_name', 'p.unit_of_measure');
 
     res.json(successResponse({ ...orderToApi(order), items: orderItemsToApi(items) }));
   } catch (error) {
@@ -287,16 +309,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
 
       // Insert items
       for (const item of items) {
-        await trx('purchase_order_items').insert({
-          id: generateId(),
-          po_id: order.id,
-          product_id: item.product_id,
-          expected_quantity: item.expected_quantity,
-          received_quantity: 0,
-          unit_cost: toDb(item.unit_cost),
-          status: 'pending',
-          created_at: now()
-        });
+        await trx('purchase_order_items').insert(await orderItemRow(trx, order.id, item));
       }
 
       // Audit log for PO creation
@@ -353,16 +366,7 @@ router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next
         updates.total_estimated_cost = toDb(orderTotal(items));
         await trx('purchase_order_items').where('po_id', id).delete();
         for (const item of items) {
-          await trx('purchase_order_items').insert({
-            id: generateId(),
-            po_id: id,
-            product_id: item.product_id,
-            expected_quantity: item.expected_quantity,
-            received_quantity: 0,
-            unit_cost: toDb(item.unit_cost),
-            status: 'pending',
-            created_at: now()
-          });
+          await trx('purchase_order_items').insert(await orderItemRow(trx, id, item));
         }
       }
       await trx('purchase_orders').where('id', id).update(updates);
