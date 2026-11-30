@@ -48,8 +48,8 @@ export default defineConfig([
     },
   },
   {
-    // Node.js code: Electron main/preload, the backend and build scripts
-    files: ['electron/**/*.js', 'backend/**/*.js', 'scripts/**/*.js', '*.config.js'],
+    // Node.js code: Electron main/preload, the backend, build scripts and the real-app test
+    files: ['electron/**/*.js', 'backend/**/*.js', 'scripts/**/*.js', 'e2e/**/*.{js,cjs}', '*.config.js'],
     languageOptions: {
       globals: globals.node,
     },

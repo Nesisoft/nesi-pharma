@@ -139,8 +139,11 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
   the Vitest suite and the Vite build on every PR. They can't be made required on `main`:
   GitHub allows branch protection on a private repository only on a paid plan (GitHub Team),
   so merging waits for all of them by hand. Release quality (owner's order): Electron fuses
-  shipped in 1.5.0; next, an end-to-end test of the real app on a Windows runner in CI. Code
-  signing: not for now (owner's decision).
+  shipped in 1.5.0, and the real-app test (`e2e/real-app.js`) runs the packaged app on a
+  Windows runner for every pull request that changes code: setup wizard, sign-in, a sale at
+  the till, every page, close and restart, on the free plan (paid plans need the licence
+  signing key, so they run on the release PC). Code signing: not for now (owner's decision).
+  Next for the real-app test: refunds, a prescription sale, and a restore from backup.
 - One shared request/response schema (zod) for frontend and backend + contract tests;
   many query parameters are silently ignored today.
 - Split Settings.jsx (2,476 lines), Reports, POS, GoodsReceiving; route-level code splitting.

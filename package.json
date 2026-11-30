@@ -18,6 +18,7 @@
         "test": "vitest",
         "test:run": "vitest run",
         "test:coverage": "vitest run --coverage",
+    "test:e2e": "node e2e/real-app.js",
         "electron:dev": "concurrently \"npm run dev\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
         "electron:build": "npm run build && electron-builder",
         "electron:build:win": "npm run build && electron-builder --win",
@@ -62,6 +63,7 @@
         "zustand": "^5.0.9"
     },
     "devDependencies": {
+        "@electron/fuses": "^1.8.0",
         "@electron/rebuild": "^4.2.1",
         "@eslint/js": "^9.39.1",
         "@tailwindcss/cli": "^4.1.18",
@@ -84,6 +86,7 @@
         "globals": "^16.5.0",
         "jsdom": "^29.0.1",
         "marked": "^17.0.1",
+        "puppeteer-core": "^24.43.1",
         "vite": "^7.2.4",
         "vitest": "^4.1.0",
         "wait-on": "^8.0.1"
