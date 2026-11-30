@@ -63,10 +63,10 @@ idle logout; dedicated 1024x768 / 1366x768 POS layout; accessible Dialog (Esc, f
 trap, no loss on stray click); dark-mode contrast pass.
 
 Photos and scans (attachments; owner's decisions 2026-11-30): the file store beside the
-data and its own backup track shipped (migration 045). Next, in order: prescription scans
-(capture by file or webcam with a camera-only permission rule in Electron, a viewer, pages on
-the prescription form and details, "View scan" at the till); then the receipt logo (screen,
-printed and PDF receipts) and product photos (Products form, till cards). Later: supplier
+data with its own backup track (migration 045), and prescription scans (a file or the
+webcam, the viewer, pages on the prescription, "View Scan" at the till) shipped. Next: the
+receipt logo (screen, printed and PDF receipts) and product photos (Products form, till
+cards). Later: supplier
 invoices and delivery notes, expense receipts (needs PDF viewing), NHIS and insurance cards,
 licence documents with expiry reminders, recall and disposal evidence.
 

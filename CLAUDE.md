@@ -740,6 +740,24 @@ changes to backups/restore (they rely on Windows file locking).
     (`POST /backups/attachments/bring-back`). `scripts/verify-package.js` checks a photo
     comes back with a first-run restore. Tests: `backend/test/attachments.test.js`,
     `attachmentBackups.test.js`.
+    - In the app: `src/services/attachments.js` (list, upload as base64, remove, and
+      `attachmentUrl`: the picture fetched with the sign-in as an object URL, cached;
+      `api.getBlob`), `src/utils/images.js` (shrinking on a canvas: a scan 1600 px JPEG, a
+      photo 800 px, the logo 512 px PNG, a 240 px preview; turned; `preparePicture`).
+      `PhotoCaptureDialog` (a file or the webcam; several cameras: a picker, the one used
+      last kept in localStorage, since PCs often have virtual cameras that send no picture),
+      `ImageViewer` (pages, fit or actual size, turn), `AttachmentImage` ("Not on this PC"
+      for a file missing after a restore) and `ScanPages` / `PendingScanPages`. The photo
+      dialogs and the viewer render into document.body (a portal): the common `Modal` has a
+      CSS transform, so a fixed dialog inside it would be clipped.
+    - Prescription scans: pages on the New Prescription form (saved after it is created) and
+      in its details (add; remove only while pending), a paperclip in the list
+      (`scan_count` on `GET /prescriptions` and `/:id`), and "View Scan" on the till's
+      prescription chip while dispensing.
+    - The camera: `electron/permissions.js` is the app's only permission rule
+      (`setPermissionRequestHandler` in main.js): the camera (video only) and clipboard
+      writes for the app's own page; everything else is refused (Electron grants every
+      request without a rule). A new browser permission the app needs goes there.
   - Tests needing a real file: `startTestServer({ dbFile, dataDir })` (the knex test profile
     uses `TEST_DB_PATH`); see `backend/test/backupFixtures.js`. `database.js` refuses to
     load under `node --test` unless NODE_ENV is "test", so import `test/harness.js` first.

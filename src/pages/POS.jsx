@@ -4,7 +4,7 @@ import { Card, Input, Button, Modal, Select, Badge } from '@/components/common';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, customerLabel, customerDetail } from '@/components/common/pickers';
 import { POSCart, Receipt, HeldCartsDrawer, OpenCashSessionModal, BatchSelectionModal } from '@/components/features';
-import { Search, Scan, CreditCard, Banknote, ScanLine, Volume2, VolumeX, Printer, X, CheckCircle, User, Phone, Plus, Trash2, Split, Download, Loader2 } from 'lucide-react';
+import { Search, Scan, CreditCard, Banknote, ScanLine, Volume2, VolumeX, Printer, X, CheckCircle, User, Phone, Plus, Trash2, Split, Download, Loader2, Paperclip } from 'lucide-react';
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
@@ -19,6 +19,8 @@ import { createSale, STORE_CREDIT } from '@/services/sales';
 import { SupervisorApproval } from '@/components/common/SupervisorApproval';
 import { needsApproval, needsPharmacist } from '@/services/approvals';
 import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
+import { ImageViewer } from '@/components/features/ImageViewer';
+import { listAttachments } from '@/services/attachments';
 import { addCartLine, addCartBatches, setCartLineQuantity, setCartLinePack, removeCartLine, mergeCartLines, getCartTotals, fefoBatchesFor } from '@/utils/cart';
 import { packLabel, packPriceCedis, stockInPacks } from '@/utils/packSizes';
 import { getPrescription, canDispense } from '@/services/prescriptions';
@@ -463,11 +465,27 @@ export const POS = () => {
                 prescription_number: prescription.prescription_number,
                 patient: prescription.customer_name || prescription.patient_name || null,
                 customer_id: prescription.customer_id || null,
+                scan_count: Number(prescription.scan_count) || 0,
             });
             toast.success(`Prescription ${prescription.prescription_number} is in the cart`);
             if (short.length) toast.error(`Not enough sellable stock: ${short.join(', ')}`, { duration: 8000 });
         } catch (error) {
             toast.error(error.message || 'Failed to load the prescription');
+        }
+    };
+
+    // The prescription's scanned pages, opened from the chip (1.5.0)
+    const [scanPages, setScanPages] = useState(null);
+    const openPrescriptionScan = async () => {
+        try {
+            const pages = await listAttachments('prescription', salePrescription.id);
+            if (!pages.length) {
+                toast.error('This prescription has no scan any more');
+                return;
+            }
+            setScanPages(pages);
+        } catch (error) {
+            toast.error(error.message || 'Could not open the scan');
         }
     };
 
@@ -940,6 +958,12 @@ export const POS = () => {
                             <p className="text-blue-700 dark:text-blue-200">
                                 A pharmacist checks it{hasPermission('prescriptions.dispense') ? ': you, at this sale' : ' at payment'}. Only what is left on the prescription can be sold against it.
                             </p>
+                            {/* The paper prescription, to check against what is sold */}
+                            {salePrescription.scan_count > 0 && (
+                                <Button size="sm" variant="secondary" icon={Paperclip} className="mt-2" onClick={openPrescriptionScan}>
+                                    View Scan{salePrescription.scan_count > 1 ? ` (${salePrescription.scan_count} pages)` : ''}
+                                </Button>
+                            )}
                         </div>
                         <Button size="sm" variant="ghost" icon={X} onClick={() => setSalePrescription(null)} title="Sell without the prescription" />
                     </div>
@@ -1423,6 +1447,11 @@ export const POS = () => {
                 product={selectedProductForBatch}
                 onSelectBatch={handleBatchSelect}
             />
+
+            {/* The prescription being dispensed, as written */}
+            {scanPages && salePrescription && (
+                <ImageViewer pages={scanPages} title={`Prescription ${salePrescription.prescription_number}`} onClose={() => setScanPages(null)} />
+            )}
         </div>
     );
 };
