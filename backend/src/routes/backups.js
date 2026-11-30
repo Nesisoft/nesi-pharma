@@ -26,6 +26,7 @@ import {
   setBackupPassword,
   changeBackupPassword,
   newRecoveryKey,
+  bringBackAttachmentsNow,
 } from '../services/backups.js';
 
 const router = express.Router();
@@ -174,6 +175,33 @@ router.post('/restore', async (req, res, next) => {
       ownRequests: 1,
       backupPassword: backupPassword || null,
     });
+    res.json(successResponse(result));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+/**
+ * POST /api/v1/backups/attachments/bring-back { folder?, backup_password? }
+ * Bring back the photos and scans the data names that aren't on this PC:
+ * from `folder` (an extra folder, or another PC's data folder), else this
+ * PC's extra folder and where the last restore came from. backup_password:
+ * of the PC that made encrypted copies (never logged). Answers
+ * { restored, missing, code?, message? }.
+ */
+router.post('/attachments/bring-back', async (req, res, next) => {
+  try {
+    await assertLicensed();
+    const result = await bringBackAttachmentsNow({ folder: req.body?.folder || null, secret: req.body?.backup_password || null });
+    if (result.restored > 0) {
+      await createAuditLog(db, {
+        ...auditContext(req),
+        entityType: 'backup',
+        action: 'attachments_brought_back',
+        description: `${result.restored} photo(s) and scan(s) brought back from a backup folder`,
+        newValues: { restored: result.restored, missing: result.missing },
+      });
+    }
     res.json(successResponse(result));
   } catch (error) {
     handleRouteError(error, res, next);

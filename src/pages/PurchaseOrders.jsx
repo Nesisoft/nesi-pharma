@@ -19,7 +19,8 @@ import { useServerList } from '@/hooks/useServerList';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, productLabel } from '@/components/common/pickers';
-import { PackUnitPicker, packFieldsOf } from '@/components/features/PackUnitPicker';
+import { PackUnitPicker } from '@/components/features/PackUnitPicker';
+import { packFieldsOf } from '@/utils/packSizes';
 import {
   createPurchaseOrder,
   getPurchaseOrder,

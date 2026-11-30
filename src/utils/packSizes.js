@@ -48,6 +48,33 @@ export function stockInPacks(quantity, product) {
   return parts.join(' + ');
 }
 
+/** What a form row keeps of a chosen product to offer its packs (PackUnitPicker) */
+export const packFieldsOf = (product) => ({
+  unit_of_measure: product?.unit_of_measure || '',
+  packs: product?.packs || [],
+});
+
+let nextPackRowKey = 0;
+/** A new row of the pack sizes editor ({ key, id, name, size, selling_price, barcode }, text fields) */
+export const packRow = (pack = {}) => ({
+  key: `pack-${(nextPackRowKey += 1)}`,
+  id: pack.id || null,
+  name: pack.name || '',
+  size: pack.size ? String(pack.size) : '',
+  selling_price: pack.selling_price === null || pack.selling_price === undefined ? '' : String(pack.selling_price),
+  barcode: pack.barcode || '',
+});
+
+/** The editor's rows as the products API takes them (`packs`) */
+export const packsForApi = (rows) =>
+  rows.map((row) => ({
+    ...(row.id ? { id: row.id } : {}),
+    name: row.name.trim(),
+    size: Number(row.size),
+    selling_price: row.selling_price === '' ? null : row.selling_price,
+    barcode: row.barcode.trim() || null,
+  }));
+
 /** The options of a unit picker: the smallest unit ('') and each pack (its id) */
 export const unitOptions = (product) => [
   { value: '', label: unitNameOf(product) },

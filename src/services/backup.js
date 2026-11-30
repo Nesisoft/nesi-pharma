@@ -78,6 +78,43 @@ export async function restoreSetupBackup(path, username, password, backupPasswor
 	return response.data;
 }
 
+/**
+ * Bring back the photos and scans the data names that aren't on this PC
+ * (1.5.0, attachments): from `folder` (an extra folder or another PC's data
+ * folder), else this PC's extra folder and where the last restore came from.
+ * backupPassword: of the PC that made the encrypted copies.
+ * Answers { restored, missing, code?, message? }.
+ */
+export async function bringBackAttachments({ folder = null, backupPassword = null } = {}) {
+	const response = await api.post(
+		"/backups/attachments/bring-back",
+		withBackupPassword(folder ? { folder } : {}, backupPassword)
+	);
+	return response.data;
+}
+
+/**
+ * What Settings > Backup says about the photos and scans (status.attachments):
+ * { stored, copies, missing } lines, each null when there is nothing to say
+ */
+export function describeAttachments(attachments, mirrorFolder) {
+	if (!attachments) return { stored: null, copies: null, missing: null };
+	const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+	const stored = attachments.files > 0
+		? `${plural(attachments.files, "photo or scan file", "photo and scan files")} on this PC (${formatBytes(attachments.bytes)}), kept beside the data.`
+		: null;
+	let copies = null;
+	if (mirrorFolder && attachments.files > 0) {
+		copies = attachments.notInExtraFolder > 0
+			? `${plural(attachments.notInExtraFolder, "file isn't", "files aren't")} in ${mirrorFolder} yet: new photos are copied there with the backups.`
+			: `All of them are copied, encrypted, to ${mirrorFolder}.`;
+	}
+	const missing = attachments.missingOnThisPc > 0
+		? `${plural(attachments.missingOnThisPc, "photo or scan isn't", "photos and scans aren't")} on this PC. Bring them back from the backup folder (a USB drive, or the old PC's data folder).`
+		: null;
+	return { stored, copies, missing };
+}
+
 /** Set the backup password the first time: { recovery_key }, shown once */
 export async function setBackupPassword(password) {
 	const response = await api.post("/backups/password", { password });

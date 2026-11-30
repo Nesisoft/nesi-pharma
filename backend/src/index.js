@@ -47,6 +47,7 @@ import alertsRoutes from "./routes/alerts.js";
 import notificationsRoutes from "./routes/notifications.js";
 import feedbackRoutes from "./routes/feedback.js";
 import backupsRoutes from "./routes/backups.js";
+import attachmentsRoutes from "./routes/attachments.js";
 import { maintenanceGate } from "./middleware/maintenance.js";
 import {
 	startBackupScheduler,
@@ -205,6 +206,7 @@ app.use("/api/v1/supplier-payments", supplierPaymentsRoutes);
 app.use("/api/v1/sales", salesRoutes);
 app.use("/api/v1/returns", returnsRoutes);
 app.use("/api/v1/prescriptions", prescriptionsRoutes);
+app.use("/api/v1/attachments", attachmentsRoutes);
 app.use("/api/v1/cash-sessions", cashSessionsRoutes);
 app.use("/api/v1/held-carts", heldCartsRoutes);
 app.use("/api/v1/audit-logs", auditLogsRoutes);

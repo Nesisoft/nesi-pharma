@@ -109,6 +109,7 @@ export async function startTestServer({
     products: '../src/routes/products.js',
     licenses: '../src/routes/licenses.js',
     backups: '../src/routes/backups.js',
+    attachments: '../src/routes/attachments.js',
     'system-settings': '../src/routes/systemSettings.js',
     organizations: '../src/routes/organizations.js',
     settings: '../src/routes/settings.js',
