@@ -14,6 +14,7 @@ import { assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branch
 import { cashSessionRequired } from '../services/runtimeSettings.js';
 import { controlSettings, refundNeedsApproval } from '../services/controlSettings.js';
 import { useApproval } from '../services/approvals.js';
+import { undoDispensing } from '../services/prescriptionDispensing.js';
 import { storeCreditPaidOnSale, creditOfRefund, refundCreditCustomer, addRefundCredit } from '../services/storeCredit.js';
 
 const router = express.Router();
@@ -296,6 +297,11 @@ router.post('/', requireFeature('salesRefund'), requirePermission('sales.process
       await trx('returns').insert(returnRecord);
 
       const returnItems = [];
+      // A sale that dispensed a prescription gives the refunded quantities back to it
+      if (sale.prescription_id) {
+        await undoDispensing(trx, sale.prescription_id, returnLines.map((line) => ({ product_id: line.saleItem.product_id, quantity: line.quantity })));
+      }
+
       for (const line of returnLines) {
         const { saleItem, quantity } = line;
 

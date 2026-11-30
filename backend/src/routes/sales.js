@@ -57,7 +57,8 @@ import { cashSessionRequired } from "../services/runtimeSettings.js";
 import { assertPlanIncludes } from "../middleware/features.js";
 import { controlSettings, discountNeedsApproval } from "../services/controlSettings.js";
 import { useApproval } from "../services/approvals.js";
-import { prescribedProducts, linesNeedingPharmacist } from "../services/medicineRules.js";
+import { linesNeedingPharmacist } from "../services/medicineRules.js";
+import { planDispensing, applyDispensing } from "../services/prescriptionDispensing.js";
 
 const router = express.Router();
 
@@ -811,13 +812,14 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				});
 			}
 
-			// Prescription-only, controlled and pharmacy medicines (owner's
-			// decision, services/medicineRules.js): a prescription that lists
-			// them, or a pharmacist. A seller who is one counts as the pharmacist.
+			// Prescription-only, controlled and pharmacy medicines need a
+			// pharmacist, and so does dispensing a prescription (owner's
+			// decisions: services/medicineRules.js, prescriptionDispensing.js).
+			// A seller who is one counts as the pharmacist.
 			let pharmacistApprovedBy = null;
-			const covered = prescription_id ? await prescribedProducts(trx, req, prescription_id) : new Set();
-			const needPharmacist = linesNeedingPharmacist(pricedLines, covered);
-			if (needPharmacist.length > 0) {
+			const dispensing = prescription_id ? await planDispensing(trx, req, prescription_id, pricedLines) : null;
+			const needPharmacist = linesNeedingPharmacist(pricedLines);
+			if (needPharmacist.length > 0 || dispensing) {
 				pharmacistApprovedBy = hasPermission(req, "prescriptions.dispense")
 					? req.user.id
 					: await useApproval(trx, req, {
@@ -827,7 +829,9 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 							usedFor: saleId,
 							requiredCode: "PHARMACIST_REQUIRED",
 							invalidCode: "PHARMACIST_APPROVAL_INVALID",
-							requiredMessage: `${needPharmacist.join(", ")} ${needPharmacist.length === 1 ? "needs" : "need"} a pharmacist (or a prescription that lists ${needPharmacist.length === 1 ? "it" : "them"}).`,
+							requiredMessage: dispensing
+								? `Dispensing prescription ${dispensing.prescription.prescription_number} needs a pharmacist's check.`
+								: `${needPharmacist.join(", ")} ${needPharmacist.length === 1 ? "needs" : "need"} a pharmacist.`,
 						});
 			}
 
@@ -905,6 +909,8 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 			};
 
 			await trx("sales").insert(sale);
+			// What the sale dispensed of its prescription
+			if (dispensing) await applyDispensing(trx, req, dispensing, sale);
 
 			// What each line was paid: the total split over the lines by value
 			// (largest remainder), so refunds, reports and receipts all read the

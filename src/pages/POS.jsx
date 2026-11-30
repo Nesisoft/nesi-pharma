@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Card, Input, Button, Modal, Select, Badge } from '@/components/common';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, customerLabel, customerDetail } from '@/components/common/pickers';
@@ -19,7 +19,8 @@ import { createSale, STORE_CREDIT } from '@/services/sales';
 import { SupervisorApproval } from '@/components/common/SupervisorApproval';
 import { needsApproval, needsPharmacist } from '@/services/approvals';
 import { MedicineClassBadge } from '@/components/features/MedicineClassBadge';
-import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals } from '@/utils/cart';
+import { addCartLine, addCartBatches, setCartLineQuantity, removeCartLine, mergeCartLines, getCartTotals, fefoBatchesFor } from '@/utils/cart';
+import { getPrescription, canDispense } from '@/services/prescriptions';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
 import { formatCurrency } from '@/utils/money';
@@ -108,6 +109,13 @@ export const POS = () => {
     // Batch selection modal
     const [showBatchModal, setShowBatchModal] = useState(false);
     const [selectedProductForBatch, setSelectedProductForBatch] = useState(null);
+
+    // Dispensing a prescription (1.5.0): the Prescriptions page opens the till
+    // with ?prescription=<id>. What is left of it goes into the cart (first
+    // expiry first) and the sale carries it, so a pharmacist checks it.
+    const [searchParams, setSearchParams] = useSearchParams();
+    const prescriptionParam = searchParams.get('prescription');
+    const [salePrescription, setSalePrescription] = useState(null);
 
     // Barcode scanner handler. The scanner hook always calls the latest version of this
     // function, and the cart itself only changes through setCartItems(prev => ...).
@@ -301,6 +309,9 @@ export const POS = () => {
         try {
             await holdCart(branchId, user.id, cartItems, holdCartLabel, holdCartPhone);
             toast.success(`Cart held${holdCartLabel ? ` for ${holdCartLabel}` : ''}`);
+            // A held cart doesn't keep the prescription: dispense it from the Prescriptions page again
+            if (salePrescription) toast(`Prescription ${salePrescription.prescription_number} was taken off the cart`);
+            setSalePrescription(null);
             setCartItems([]);
             setCartDiscount(0);
             setCartDiscountType('amount');
@@ -395,6 +406,76 @@ export const POS = () => {
         // Single batch or no batch info - use FEFO batch or product directly
         addItemWithBatch(product, getFEFOBatch(product), 1);
     };
+
+    // Put what is left of a prescription into the cart (it replaces the cart:
+    // the till opens empty from the Prescriptions page)
+    const loadPrescriptionIntoCart = async (prescriptionId) => {
+        try {
+            const prescription = await getPrescription(prescriptionId);
+            if (!prescription) {
+                toast.error('That prescription no longer exists');
+                return;
+            }
+            if (!canDispense(prescription)) {
+                toast.error(prescription.is_expired
+                    ? `Prescription ${prescription.prescription_number} is past its valid-until date`
+                    : `Prescription ${prescription.prescription_number} is ${prescription.status}: nothing to dispense`);
+                return;
+            }
+            // Items of the same product add up
+            const left = new Map();
+            for (const item of prescription.items.filter((row) => row.quantity_left > 0)) {
+                left.set(item.product_id, { name: item.product_name, quantity: (left.get(item.product_id)?.quantity || 0) + item.quantity_left });
+            }
+            const response = await api.get('/sales/pos-products', { ids: [...left.keys()].join(',') });
+            const found = new Map((response?.data || []).map((product) => [product.id, product]));
+            let cart = [];
+            const short = [];
+            for (const [productId, { name, quantity }] of left) {
+                const product = found.get(productId);
+                const picked = product ? fefoBatchesFor(product, quantity) : { batches: [], short: quantity };
+                if (product && picked.batches.length) cart = addCartBatches(cart, product, picked.batches).items;
+                if (picked.short > 0) short.push(`${name} (${picked.short} short)`);
+            }
+            setCartItems(cart);
+            setSalePrescription({
+                id: prescription.id,
+                prescription_number: prescription.prescription_number,
+                patient: prescription.customer_name || prescription.patient_name || null,
+                customer_id: prescription.customer_id || null,
+            });
+            toast.success(`Prescription ${prescription.prescription_number} is in the cart`);
+            if (short.length) toast.error(`Not enough sellable stock: ${short.join(', ')}`, { duration: 8000 });
+        } catch (error) {
+            toast.error(error.message || 'Failed to load the prescription');
+        }
+    };
+
+    // The prescription being loaded (StrictMode runs the effect twice in development)
+    const loadingPrescriptionRef = useRef(null);
+    useEffect(() => {
+        if (!prescriptionParam) {
+            loadingPrescriptionRef.current = null;
+            return;
+        }
+        if (!branchId || loadingPrescriptionRef.current === prescriptionParam) return;
+        loadingPrescriptionRef.current = prescriptionParam;
+        // Once only: a refresh or going back must not add it again
+        setSearchParams({}, { replace: true });
+        loadPrescriptionIntoCart(prescriptionParam);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- runs for each prescription opened
+    }, [prescriptionParam, branchId]);
+
+    // The prescription's patient becomes the sale's customer (with the plan's Customers feature)
+    useEffect(() => {
+        const customerId = salePrescription?.customer_id;
+        if (!customerId || !customersEnabled) return undefined;
+        let current = true;
+        api.get(`/customers/${customerId}`)
+            .then((response) => { if (current && response?.data) setSaleCustomer(response.data); })
+            .catch(() => {});
+        return () => { current = false; };
+    }, [salePrescription?.customer_id, customersEnabled]);
 
     const updateQuantity = (index, newQuantity) => {
         const { status } = setCartLineQuantity(cartItems, index, newQuantity);
@@ -543,6 +624,7 @@ export const POS = () => {
                 idempotencyKey: checkoutKeyRef.current,
                 approvalId: approvalIdsRef.current.discount,
                 pharmacistApprovalId: approvalIdsRef.current.pharmacist,
+                prescriptionId: salePrescription?.id,
             });
             approvalIdsRef.current = {};
 
@@ -563,6 +645,7 @@ export const POS = () => {
             setAmountTendered('');
             setPaymentSplits([]);
             setSaleCustomer(null);
+            setSalePrescription(null);
             loadProducts();
         } catch (error) {
             console.error('Error processing payment:', error);
@@ -815,6 +898,20 @@ export const POS = () => {
 
                 {/* Cart Section */}
                 <div>
+                {salePrescription && (
+                    <div className="mb-3 p-3 rounded-lg border border-blue-200 bg-blue-50 dark:bg-blue-900/30 dark:border-blue-800 flex items-start justify-between gap-2" data-testid="sale-prescription">
+                        <div className="text-sm">
+                            <p className="font-medium text-blue-900 dark:text-blue-100">
+                                Dispensing prescription {salePrescription.prescription_number}
+                                {salePrescription.patient ? ` for ${salePrescription.patient}` : ''}
+                            </p>
+                            <p className="text-blue-700 dark:text-blue-200">
+                                A pharmacist checks it{hasPermission('prescriptions.dispense') ? ': you, at this sale' : ' at payment'}. Only what is left on the prescription can be sold against it.
+                            </p>
+                        </div>
+                        <Button size="sm" variant="ghost" icon={X} onClick={() => setSalePrescription(null)} title="Sell without the prescription" />
+                    </div>
+                )}
                 <POSCart
                     items={cartItems}
                     onUpdateQuantity={updateQuantity}

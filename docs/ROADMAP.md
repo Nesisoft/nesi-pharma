@@ -87,9 +87,11 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
 
 ## 4. Roles and access (remaining)
 
-- Enforce `users.*` keys (with "only admins grant admin"), `prescriptions.dispense`
-  (endpoint missing), refund/export buttons by permission (`pos.apply_discount` is
-  enforced by `POST /sales`).
+- Enforce `users.*` keys (with "only admins grant admin"), refund/export buttons by
+  permission (`pos.apply_discount` is enforced by `POST /sales`; `prescriptions.dispense`
+  makes the seller the pharmacist at the till).
+- Lint is not clean yet (old unused variables in a few routes and pages, e.g. `POS.jsx`,
+  `goodsReceipts.js`): fix them when lint goes into CI (release quality, next).
 - Make roles data-driven (roles + role_permissions tables) so owners can clone roles;
   add Branch Manager when multi-branch ships.
 

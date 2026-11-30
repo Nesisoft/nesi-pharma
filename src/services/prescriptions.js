@@ -1,8 +1,8 @@
 /**
- * Prescription Service - API-Only Mode
- *
- * All prescription operations go through the backend API.
- * No IndexedDB caching or fallback.
+ * Prescriptions (backend/src/routes/prescriptions.js). The list is read with
+ * useServerList('/prescriptions'); dispensing happens at the till, as a sale
+ * with the prescription (services/sales.js createSale prescriptionId), so a
+ * pharmacist checks it (1.5.0, owner's decision).
  */
 
 import { api } from "../api/client";
@@ -10,33 +10,16 @@ import { createLogger } from "../utils/logger";
 
 const log = createLogger("prescriptions");
 
-/**
- * Get all prescriptions for an organization
- */
-export const getPrescriptions = async (
-	organizationId,
-	branchId,
-	options = {}
-) => {
-	try {
-		const { searchTerm, status, customerId } = options;
+/** Statuses a prescription can still be dispensed in */
+export const OPEN_PRESCRIPTION_STATUSES = ["pending", "partial"];
 
-		const response = await api.prescriptions.list({
-			branch_id: branchId,
-			search: searchTerm,
-			status: status !== "all" ? status : undefined,
-			customer_id: customerId,
-		});
-
-		return response.data || [];
-	} catch (error) {
-		log.error("Error getting prescriptions:", error);
-		throw error;
-	}
-};
+/** Can the till dispense this prescription (open and not past its valid-until date)? */
+export const canDispense = (prescription) =>
+	Boolean(prescription) && OPEN_PRESCRIPTION_STATUSES.includes(prescription.status) && !prescription.is_expired;
 
 /**
- * Get a single prescription with items
+ * A prescription with its items (quantity, quantity_dispensed, quantity_left)
+ * and the sales that dispensed it (dispensings); null when there is none
  */
 export const getPrescription = async (prescriptionId) => {
 	try {
@@ -51,30 +34,34 @@ export const getPrescription = async (prescriptionId) => {
 	}
 };
 
-/**
- * Create a new prescription
- */
-export const createPrescription = async (
-	organizationId,
-	branchId,
-	prescriptionData
-) => {
-	try {
-		const response = await api.prescriptions.create({
-			customer_id: prescriptionData.customer_id || null,
-			patient_name: prescriptionData.patient_name || null,
-			patient_phone: prescriptionData.patient_phone || null,
-			prescriber_name: prescriptionData.prescriber_name,
-			prescriber_license: prescriptionData.prescriber_license || null,
-			prescriber_phone: prescriptionData.prescriber_phone || null,
-			hospital_clinic: prescriptionData.hospital_clinic || null,
-			prescription_date:
-				prescriptionData.prescription_date || new Date().toISOString(),
-			diagnosis: prescriptionData.diagnosis || null,
-			notes: prescriptionData.notes || null,
-			items: prescriptionData.items || [],
-		});
+/** The fields the server keeps, from the New Prescription form */
+export const prescriptionBody = (prescriptionData) => ({
+	branch_id: prescriptionData.branch_id || undefined,
+	customer_id: prescriptionData.customer_id || null,
+	patient_name: prescriptionData.patient_name || null,
+	patient_phone: prescriptionData.patient_phone || null,
+	prescriber_name: prescriptionData.prescriber_name,
+	prescriber_license: prescriptionData.prescriber_license || null,
+	prescriber_phone: prescriptionData.prescriber_phone || null,
+	hospital_clinic: prescriptionData.hospital_clinic || null,
+	prescription_date: prescriptionData.prescription_date || null,
+	valid_until: prescriptionData.valid_until || null,
+	diagnosis: prescriptionData.diagnosis || null,
+	notes: prescriptionData.notes || null,
+	items: (prescriptionData.items || []).map((item) => ({
+		product_id: item.product_id,
+		quantity: Number(item.quantity ?? item.quantity_prescribed),
+		dosage: item.dosage || null,
+		frequency: item.frequency || null,
+		duration: item.duration || null,
+		notes: item.notes || item.instructions || null,
+	})),
+});
 
+/** Create a prescription (status pending) */
+export const createPrescription = async (prescriptionData) => {
+	try {
+		const response = await api.prescriptions.create(prescriptionBody(prescriptionData));
 		return response.data;
 	} catch (error) {
 		log.error("Error creating prescription:", error);
@@ -83,18 +70,11 @@ export const createPrescription = async (
 };
 
 /**
- * Update prescription
+ * Change a prescription's details (and its items while nothing has been
+ * dispensed: 409 PRESCRIPTION_DISPENSED after)
  */
-export const updatePrescription = async (prescriptionId, prescriptionData) => {
+export const updatePrescription = async (prescriptionId, updates) => {
 	try {
-		const updates = { ...prescriptionData };
-		delete updates.id;
-		delete updates.organization_id;
-		delete updates.branch_id;
-		delete updates.prescription_number;
-		delete updates.created_at;
-		delete updates.items;
-
 		const response = await api.prescriptions.update(prescriptionId, updates);
 		return response.data;
 	} catch (error) {
@@ -103,88 +83,10 @@ export const updatePrescription = async (prescriptionId, prescriptionData) => {
 	}
 };
 
-/**
- * Add item to prescription
- */
-export const addPrescriptionItem = async (prescriptionId, itemData) => {
-	try {
-		const response = await api.post(`/prescriptions/${prescriptionId}/items`, {
-			product_id: itemData.product_id,
-			quantity_prescribed: itemData.quantity_prescribed,
-			dosage: itemData.dosage || null,
-			frequency: itemData.frequency || null,
-			duration: itemData.duration || null,
-			instructions: itemData.instructions || null,
-		});
-
-		return response.data;
-	} catch (error) {
-		log.error("Error adding prescription item:", error);
-		throw error;
-	}
-};
-
-/**
- * Update prescription item
- */
-export const updatePrescriptionItem = async (itemId, itemData) => {
-	try {
-		const response = await api.put(`/prescription-items/${itemId}`, itemData);
-		return response.data;
-	} catch (error) {
-		log.error("Error updating prescription item:", error);
-		throw error;
-	}
-};
-
-/**
- * Remove item from prescription
- */
-export const removePrescriptionItem = async (itemId) => {
-	try {
-		await api.delete(`/prescription-items/${itemId}`);
-		return true;
-	} catch (error) {
-		log.error("Error removing prescription item:", error);
-		throw error;
-	}
-};
-
-/**
- * Dispense prescription items and create linked sale
- */
-export const dispensePrescription = async (
-	prescriptionId,
-	branchId,
-	itemsToDispense,
-	userId = null
-) => {
-	try {
-		const response = await api.post(
-			`/prescriptions/${prescriptionId}/dispense`,
-			{
-				items: itemsToDispense.map((item) => ({
-					item_id: item.item_id,
-					quantity: item.quantity,
-				})),
-			}
-		);
-
-		return response.data;
-	} catch (error) {
-		log.error("Error dispensing prescription:", error);
-		throw error;
-	}
-};
-
-/**
- * Cancel prescription
- */
+/** Cancel a pending or part-dispensed prescription (what was dispensed stays) */
 export const cancelPrescription = async (prescriptionId, reason) => {
 	try {
-		const response = await api.put(`/prescriptions/${prescriptionId}/cancel`, {
-			reason,
-		});
+		const response = await api.post(`/prescriptions/${prescriptionId}/cancel`, { reason });
 		return response.data;
 	} catch (error) {
 		log.error("Error cancelling prescription:", error);
@@ -193,53 +95,25 @@ export const cancelPrescription = async (prescriptionId, reason) => {
 };
 
 /**
- * Get prescription statistics
+ * The page's cards: { total, pending, partial, dispensed, cancelled, open,
+ * expired, todayCount } for the user's branch
  */
-export const getPrescriptionStats = async (organizationId, branchId) => {
+export const getPrescriptionStats = async () => {
 	try {
-		const response = await api.get("/prescriptions/stats", {
-			branch_id: branchId,
-		});
-
-		return (
-			response.data || {
-				total: 0,
-				pending: 0,
-				partial: 0,
-				dispensed: 0,
-				cancelled: 0,
-				todayCount: 0,
-			}
-		);
+		const response = await api.get("/prescriptions/stats");
+		return response.data;
 	} catch (error) {
 		log.error("Error getting prescription stats:", error);
 		throw error;
 	}
 };
 
-/**
- * Get sales linked to a prescription
- */
-export const getPrescriptionSales = async (prescriptionId) => {
-	try {
-		const response = await api.get(`/prescriptions/${prescriptionId}/sales`);
-		return response.data || [];
-	} catch (error) {
-		log.error("Error getting prescription sales:", error);
-		throw error;
-	}
-};
-
 export default {
-	getPrescriptions,
 	getPrescription,
 	createPrescription,
 	updatePrescription,
-	addPrescriptionItem,
-	updatePrescriptionItem,
-	removePrescriptionItem,
-	dispensePrescription,
 	cancelPrescription,
 	getPrescriptionStats,
-	getPrescriptionSales,
+	prescriptionBody,
+	canDispense,
 };

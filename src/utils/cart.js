@@ -71,6 +71,28 @@ export function addCartBatches(items, product, batches) {
 }
 
 /**
+ * The batches that cover `quantity` of a product, first expiry first (the
+ * order the till's product list gives them), each with the `quantity` to take
+ * from it; `short` is what its batches can't cover. Used to put what is left
+ * of a prescription into the cart.
+ *
+ * @returns {{ batches: Array, short: number }}
+ */
+export function fefoBatchesFor(product, quantity) {
+    const batches = [];
+    let left = Number(quantity) || 0;
+    for (const batch of product?.batches || []) {
+        if (left <= 0) break;
+        const take = Math.min(left, Number(batch.stock) || 0);
+        if (take > 0) {
+            batches.push({ ...batch, quantity: take });
+            left -= take;
+        }
+    }
+    return { batches, short: Math.max(0, left) };
+}
+
+/**
  * Set the quantity of the line at `index`. A quantity below 1 removes the line.
  *
  * @returns {{ items: Array, status: 'updated' | 'removed' | 'insufficient_stock' }}
