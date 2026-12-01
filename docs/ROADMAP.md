@@ -73,6 +73,11 @@ Pack sizes shipped in 1.5.0 (selling, receiving and ordering in packs, migration
 Follow-ups: pack sizes in the CSV import; returns to suppliers, stock takes and the Inventory
 list in packs (they count the smallest unit); choosing a pack in the batch picker.
 
+Pharmacist's review: the medicine classes and the till's pharmacist rule, batch holds and
+recalls, and dispensing prescriptions follow the owner's decisions and shipped in 1.5.0
+without a pharmacist checking them (owner's decision, 2026-12-01). Have a pharmacist review
+them, and change what they say needs changing.
+
 Later: NHIS and private insurance claims,
 customer credit accounts and loyalty, wholesale price levels, X/Z shift reports, VAT/NHIL/
 GETFund tax categories (GRA e-VAT for registered outlets), dosage labels, SMS/WhatsApp

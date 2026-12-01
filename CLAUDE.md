@@ -505,8 +505,8 @@ breaks the test.
     the totals; its pay-out stays. Tests: `backend/test/payables.test.js`.
 - Medicine classes (1.5.0, migration 041; rules in `backend/src/constants/medicineClasses.js`,
   shared with the app through `src/utils/medicineClasses.js`, and
-  `backend/src/services/medicineRules.js`; owner's decisions, to be confirmed by a pharmacist
-  before release): each product is POM (prescription-only, class A), P (pharmacy medicine,
+  `backend/src/services/medicineRules.js`; owner's decisions, released in 1.5.0 without a
+  pharmacist's review, like recalls and dispensing; see the roadmap): each product is POM (prescription-only, class A), P (pharmacy medicine,
   class B) or OTC (class C), plus `controlled_drug` (treated like POM), with manufacturer,
   Ghana FDA registration number and storage. `requires_prescription` is kept equal to
   "class is POM" (older screens sending only it set or clear POM). `POST /sales`: POM,
@@ -543,7 +543,7 @@ breaks the test.
     Receipts name the pack ("Paracetamol - Pack of 100"). Tests:
     `backend/test/packSizes.test.js`, `src/utils/__tests__/packSizes.test.js`.
 - Dispensing prescriptions (1.5.0, migration 043, `backend/src/services/prescriptionDispensing.js`;
-  owner's decisions, to be confirmed by a pharmacist): a sale with `prescription_id` dispenses
+  owner's decisions, not yet reviewed by a pharmacist): a sale with `prescription_id` dispenses
   it. Each line of a product the prescription lists counts towards that item, never more than
   what is left (400 `OVER_PRESCRIBED`; lines of other products are ordinary lines, a sale with
   nothing left on it is 400 `NOT_ON_PRESCRIPTION`); no repeats. Status: pending, partial
