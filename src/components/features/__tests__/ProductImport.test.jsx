@@ -87,6 +87,8 @@ describe('ProductImport', () => {
     );
     expect(screen.getByText(/New categories: Analgesics/)).toBeInTheDocument();
     expect(screen.getByText(/Opening stock value at cost: GHS 300.00/)).toBeInTheDocument();
+    // No pack sizes in this file: nothing said about them
+    expect(screen.queryByText(/pack size/)).not.toBeInTheDocument();
     expect(importButton()).toHaveTextContent('Import 2 products and 1 batch');
     expect(importButton()).not.toBeDisabled();
 
@@ -97,6 +99,19 @@ describe('ProductImport', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(onImported).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('says how many pack sizes the new products get, and sends the pack columns as they are', async () => {
+    bulkImportProducts.mockResolvedValueOnce(plan({ summary: { ...plan().summary, packsToCreate: 2, packPricesToSet: 1 } }));
+    renderImport();
+
+    chooseFile('name,unit,pack1_name,pack1_size,pack2_name,pack2_size,pack2_price\nParacetamol 500mg,tablet,Strip,10,Pack,100,45.00\n');
+
+    expect(await screen.findByText(/2 pack sizes for the new products/)).toBeInTheDocument();
+    expect(bulkImportProducts).toHaveBeenCalledWith(
+      [{ row: 2, name: 'Paracetamol 500mg', unit_of_measure: 'tablet', pack1_name: 'Strip', pack1_size: '10', pack2_name: 'Pack', pack2_size: '100', pack2_price: '45.00' }],
+      expect.objectContaining({ dryRun: true })
+    );
   });
 
   it('lists the problems by row and keeps Import disabled', async () => {

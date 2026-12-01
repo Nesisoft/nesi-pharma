@@ -24,7 +24,7 @@ describe('Product import (POST /products/bulk)', () => {
 
   // Each test starts without products, stock or categories
   beforeEach(async () => {
-    for (const table of ['stock_movements', 'inventory', 'product_barcodes', 'products', 'product_categories', 'audit_logs']) {
+    for (const table of ['stock_movements', 'inventory', 'product_packs', 'product_barcodes', 'products', 'product_categories', 'audit_logs']) {
       await t.db(table).delete();
     }
     for (const role of ['admin', 'pharmacist', 'cashier']) {
@@ -304,6 +304,119 @@ describe('Product import (POST /products/bulk)', () => {
 
       const existing = await importRows([stockRow({ category: '' })], { as: 'pharmacist' });
       assert.equal(existing.status, 201, JSON.stringify(existing.body));
+    });
+  });
+
+  describe('pack sizes (pack1_name ... pack5_barcode)', () => {
+    const withPacks = (fields = {}) =>
+      stockRow({
+        unit_of_measure: 'Tablet',
+        pack1_name: 'Strip',
+        pack1_size: '10',
+        pack2_name: 'Pack',
+        pack2_size: '100',
+        pack2_price: '40.00',
+        pack2_barcode: '600 1234 000017',
+        ...fields,
+      });
+    const errorsOf = async (rows) => {
+      const { status, body } = await importRows(rows, { dryRun: true });
+      assert.equal(status, 200, JSON.stringify(body));
+      return body.data.errors.map((error) => error.message);
+    };
+
+    it('saves a new product\'s packs, priced and scannable like the product form\'s', async () => {
+      const check = await importRows([withPacks()], { dryRun: true });
+      assert.deepEqual(check.body.data.errors, []);
+      assert.equal(check.body.data.summary.packsToCreate, 2);
+      assert.equal(check.body.data.summary.packPricesToSet, 1);
+
+      const { status, body } = await importRows([withPacks()]);
+      assert.equal(status, 201, JSON.stringify(body));
+      const product = await t.db('products').where('name', 'Paracetamol 500mg').first();
+      const read = (await t.request('GET', `/products/${product.id}`, { as: 'admin' })).body.data;
+      assert.deepEqual(read.packs.map((pack) => [pack.name, pack.size, pack.selling_price, pack.barcode]), [
+        ['Strip', 10, null, null],
+        ['Pack', 100, 40, '6001234000017'],
+      ]);
+      // Whole pesewas in the database
+      assert.equal((await t.db('product_packs').where('name', 'Pack').first()).selling_price, 4000);
+      // The pack's barcode sells or receives one pack
+      const scanned = (await t.request('GET', '/products?barcode=6001234000017', { as: 'admin' })).body.data;
+      assert.equal(scanned[0].scanned_pack_id, read.packs[1].id);
+      // Stock is still counted in tablets
+      assert.equal(Number((await t.db('inventory').where('product_id', product.id).first()).quantity_in_stock), 100);
+      const audit = await t.db('audit_logs').where('action', 'import').first();
+      assert.equal(JSON.parse(audit.new_values).packsCreated, 2);
+    });
+
+    it('explains pack mistakes, and imports nothing', async () => {
+      for (const [fields, message] of [
+        [{ pack1_size: '' }, /Pack 1 needs a size/],
+        [{ pack1_name: '' }, /Pack 1 needs a name/],
+        [{ pack1_size: '2.5' }, /Pack 1 size "2.5" must be a whole number/],
+        [{ pack1_size: '1' }, /from 2/],
+        [{ pack1_name: 'tablet' }, /same name as the product's unit/],
+        [{ pack1_size: '100' }, /each pack size must be different/],
+        [{ pack2_price: '0' }, /Pack 2 price must be above 0/],
+        [{ pack2_price: 'forty' }, /Pack 2 price "forty" is not a number/],
+        [{ pack2_barcode: '6.00123E+12' }, /Pack 2 barcode 6.00123E\+12 was changed by Excel/],
+        [{ pack2_barcode: '6001234567890' }, /barcode 6001234567890 of the Pack is already used by "Paracetamol 500mg" in row 2/],
+      ]) {
+        const errors = await errorsOf([{ ...withPacks(fields), row: 2 }]);
+        assert.ok(errors.some((error) => message.test(error)), `${JSON.stringify(fields)}: ${JSON.stringify(errors)}`);
+      }
+      assert.equal(await t.count('product_packs'), 0);
+    });
+
+    it('refuses a pack barcode another product or pack has, in Products or in the file', async () => {
+      await importRows([withPacks()]);
+      const other = (fields) => ({ ...withPacks({ name: 'Ibuprofen 400mg', barcode: '6009999999999', batch_number: 'IBU-1', ...fields }), row: 3 });
+      // The existing product's own barcode, and its Pack's barcode
+      assert.match((await errorsOf([other({ pack2_barcode: '6001234567890' })])).join(' '), /already used by "Paracetamol 500mg" in Products/);
+      assert.match((await errorsOf([other({})])).join(' '), /already used by the Pack of "Paracetamol 500mg" in Products/);
+      // A new product whose own barcode is an existing pack's
+      assert.match((await errorsOf([other({ barcode: '6001234000017', pack2_barcode: '' })])).join(' '), /already used by the Pack of "Paracetamol 500mg"/);
+      // Two new products' packs in one file
+      const twice = await errorsOf([
+        { ...withPacks({ name: 'Aspirin 75mg', barcode: '', batch_number: 'ASP-1', pack2_barcode: 'SAME-1' }), row: 2 },
+        { ...withPacks({ name: 'Zinc 20mg', barcode: '', batch_number: 'ZN-1', pack2_barcode: 'SAME-1' }), row: 3 },
+      ]);
+      assert.match(twice.join(' '), /SAME-1 of the Pack is already used by the Pack of "Aspirin 75mg" in row 2/);
+    });
+
+    it('leaves an existing product\'s packs as they are, and says so', async () => {
+      await importRows([withPacks()]);
+      const { status, body } = await importRows([{ ...withPacks({ batch_number: 'PCM-002', pack1_name: 'Card' }), row: 2 }]);
+      assert.equal(status, 201, JSON.stringify(body));
+      assert.match(body.data.warnings.map((warning) => warning.message).join(' '), /pack sizes in this row are not saved for "Paracetamol 500mg"/);
+      assert.deepEqual((await t.db('product_packs').orderBy('size')).map((pack) => pack.name), ['Strip', 'Pack']);
+      assert.equal(await t.count('inventory'), 2);
+    });
+
+    it('uses the first row\'s packs when rows of one new product differ', async () => {
+      const { body } = await importRows([
+        { ...withPacks(), row: 2 },
+        { ...withPacks({ batch_number: 'PCM-002', pack1_name: 'Card' }), row: 3 },
+        // The same packs again, or none: nothing to say
+        { ...withPacks({ batch_number: 'PCM-003' }), row: 4 },
+        { ...stockRow({ batch_number: 'PCM-004' }), row: 5 },
+      ]);
+      const warnings = body.data.warnings.filter((warning) => /pack sizes/.test(warning.message));
+      assert.deepEqual(warnings.map((warning) => warning.row), [3]);
+      assert.match(warnings[0].message, /the pack sizes from row 2 are used/);
+      assert.deepEqual((await t.db('product_packs').orderBy('size')).map((pack) => pack.name), ['Strip', 'Pack']);
+    });
+
+    it('needs the Change Selling Prices permission to give a pack its own price', async () => {
+      await t.setPermission('pharmacist', 'inventory.edit_prices', 0);
+      // (Pharmacists can't create categories: no category)
+      const priced = await importRows([withPacks({ category: '' })], { as: 'pharmacist', dryRun: true });
+      assert.equal(priced.status, 403, JSON.stringify(priced.body));
+      assert.match(priced.body.error.message, /Change Selling Prices/);
+      const unpriced = await importRows([withPacks({ category: '', pack2_price: '' })], { as: 'pharmacist' });
+      assert.equal(unpriced.status, 201, JSON.stringify(unpriced.body));
+      assert.equal(await t.count('product_packs'), 2);
     });
   });
 

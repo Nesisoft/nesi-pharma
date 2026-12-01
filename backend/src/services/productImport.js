@@ -17,9 +17,14 @@
  * - A batch that is already in stock at this branch is skipped, so importing
  *   the same file twice never doubles the stock.
  * - Missing categories are created only for users who may manage categories.
+ * - Pack sizes (pack1_name, pack1_size, pack1_price, pack1_barcode, ... up to
+ *   pack5_; owner's decision 2026-12-01) are saved for new products, checked
+ *   like the product form's (constants/packSizes.js); a pack's barcode can't be
+ *   another product's or pack's. Existing products keep their packs.
  */
 import { generateId, now, roundMoney, createAuditLog } from '../utils/helpers.js';
 import { toPesewas } from '../constants/money.js';
+import { MAX_PACKS, packsProblem } from '../constants/packSizes.js';
 import { toDb } from '../utils/moneyDb.js';
 import { stockSettings } from './stockSettings.js';
 
@@ -208,6 +213,49 @@ function looksLikeExcelNumber(barcode) {
   return /^\d+(\.\d+)?e\+\d+$/i.test(barcode);
 }
 
+// "600 1234 567890" as printed under the bars: the scanner reads it without spaces
+function readBarcode(raw) {
+  const barcode = text(raw);
+  return /^\d[\d ]*\d$/.test(barcode) ? barcode.replace(/ /g, '') : barcode;
+}
+
+/**
+ * The pack sizes of a row (pack1_name ... pack5_barcode), with what is wrong
+ * with them: { packs: [{ name, size, selling_price (pesewas or null),
+ * barcode }], errors }
+ */
+export function readImportPacks(source, unitName) {
+  const packs = [];
+  const errors = [];
+  for (let n = 1; n <= MAX_PACKS; n += 1) {
+    const name = text(source[`pack${n}_name`]);
+    const sizeText = text(source[`pack${n}_size`]).replace(/\s+/g, '');
+    const priceText = text(source[`pack${n}_price`]);
+    const barcode = readBarcode(source[`pack${n}_barcode`]);
+    if (!name && !sizeText && !priceText && !barcode) continue;
+    const before = errors.length;
+    if (!name) errors.push(`Pack ${n} needs a name, such as Strip (pack${n}_name)`);
+    if (!sizeText) errors.push(`Pack ${n} needs a size: how many of the unit one holds, such as 10 (pack${n}_size)`);
+    else if (!/^\d+$/.test(sizeText)) errors.push(`Pack ${n} size "${sizeText}" must be a whole number, such as 10`);
+    const price = parseMoney(priceText);
+    if (price.error) errors.push(`Pack ${n} price "${priceText}" ${price.error}`);
+    else if (price.value === 0) errors.push(`Pack ${n} price must be above 0, or empty for size x the batch's price`);
+    if (barcode.length > TEXT_LIMITS.barcode) errors.push(`Pack ${n} barcode is longer than ${TEXT_LIMITS.barcode} characters`);
+    else if (looksLikeExcelNumber(barcode)) {
+      errors.push(`Pack ${n} barcode ${barcode} was changed by Excel. Format the pack barcode columns as Text in Excel, type the barcodes again and save the CSV`);
+    }
+    if (errors.length > before) continue;
+    packs.push({ name, size: Number(sizeText), selling_price: price.value === null ? null : toPesewas(price.value), barcode: barcode || null });
+  }
+  if (!errors.length && packs.length) {
+    const problem = packsProblem(packs, unitName || '');
+    if (problem) errors.push(problem);
+  }
+  return { packs, errors };
+}
+
+const packsKey = (packs) => JSON.stringify((packs || []).map((pack) => [pack.name.toLowerCase(), pack.size, pack.selling_price, pack.barcode]));
+
 function nameKey(product) {
   return [product.name, product.strength, product.dosage_form].map((part) => text(part).toLowerCase()).join('|');
 }
@@ -239,10 +287,7 @@ export function readRow(raw, index, { today = localToday(), monthFirst = false, 
     product[key] = value || null;
   }
   if (!product.name) errors.push('Product name is required');
-  // "600 1234 567890" as printed under the bars: the scanner reads it without spaces
-  if (product.barcode && /^\d[\d ]*\d$/.test(product.barcode)) {
-    product.barcode = product.barcode.replace(/ /g, '');
-  }
+  if (product.barcode) product.barcode = readBarcode(product.barcode);
   if (product.barcode && looksLikeExcelNumber(product.barcode)) {
     errors.push(
       `Barcode ${product.barcode} was changed by Excel. Format the barcode column as Text in Excel, type the barcodes again and save the CSV`
@@ -262,6 +307,11 @@ export function readRow(raw, index, { today = localToday(), monthFirst = false, 
   const prescription = parseYesNo(source.requires_prescription);
   if (prescription.error) errors.push(`Prescription only ${prescription.error}`);
   product.requires_prescription = prescription.value ?? false;
+
+  // Pack sizes (Strip of 10, Pack of 100)
+  const packs = readImportPacks(source, product.unit_of_measure);
+  errors.push(...packs.errors);
+  product.packs = packs.packs;
 
   // Opening stock: only when there is a quantity
   const quantity = parseQuantity(source.quantity);
@@ -378,6 +428,8 @@ export async function planImport(db, rawRows, { organizationId, branchId, canCre
 
   const barcodeNotSaved = (barcode, name) =>
     `Barcode ${barcode} is not saved for "${name}" (existing products aren't changed by an import). Add it under Products if the till should scan it`;
+  const packsNotSaved = (name) =>
+    `The pack sizes in this row are not saved for "${name}" (existing products aren't changed by an import). Add them under Products`;
 
   for (const row of rows) {
     if (row.errors.length) continue;
@@ -413,6 +465,7 @@ export async function planImport(db, rawRows, { organizationId, branchId, canCre
       if (existing && product.barcode && existingByBarcode.get(product.barcode) !== existing) {
         row.warnings.push(barcodeNotSaved(product.barcode, existing.name));
       }
+      if (existing && product.packs.length) row.warnings.push(packsNotSaved(existing.name));
 
       // Category
       let category = null;
@@ -443,6 +496,13 @@ export async function planImport(db, rawRows, { organizationId, branchId, canCre
       if (rowDiffers(group.product, product)) {
         row.warnings.push(`Same product as row ${group.rows[0].row}; the product details from row ${group.rows[0].row} are used`);
       }
+      if (product.packs.length && packsKey(product.packs) !== packsKey(group.product.packs)) {
+        row.warnings.push(
+          group.existing
+            ? packsNotSaved(group.existing.name)
+            : `Same product as row ${group.rows[0].row}; the pack sizes from row ${group.rows[0].row} are used`
+        );
+      }
       // A barcode first given on a later row of the product
       if (product.barcode && product.barcode !== group.product.barcode) {
         if (group.existing) {
@@ -469,6 +529,35 @@ export async function planImport(db, rawRows, { organizationId, branchId, canCre
         continue;
       }
       group.batches.set(batchKey, row);
+    }
+  }
+
+  // Pack barcodes of new products: not another product's or pack's, in
+  // Products or in this file; nor may a new product take a pack's barcode
+  const newGroups = groups.filter((group) => !group.existing);
+  if (newGroups.some((group) => group.product.packs.length || group.product.barcode)) {
+    const existingPacks = await db('product_packs as pk')
+      .join('products as p', 'pk.product_id', 'p.id')
+      .where('p.organization_id', organizationId)
+      .whereNull('p.deleted_at')
+      .whereNotNull('pk.barcode')
+      .select('pk.barcode', 'pk.name', 'p.name as product_name');
+    const users = new Map();
+    for (const [barcode, product] of existingByBarcode) users.set(barcode, `"${product.name}" in Products`);
+    for (const pack of existingPacks) users.set(text(pack.barcode), `the ${pack.name} of "${pack.product_name}" in Products`);
+    for (const group of newGroups) {
+      if (group.product.barcode && !users.has(group.product.barcode)) users.set(group.product.barcode, `"${group.product.name}" in row ${group.rows[0].row}`);
+    }
+    for (const group of newGroups) {
+      const first = group.rows[0];
+      const packUser = group.product.barcode && existingPacks.find((pack) => text(pack.barcode) === group.product.barcode);
+      if (packUser) first.errors.push(`Barcode ${group.product.barcode} is already used by the ${packUser.name} of "${packUser.product_name}" in Products`);
+      for (const pack of group.product.packs) {
+        if (!pack.barcode) continue;
+        const user = users.get(pack.barcode);
+        if (user) first.errors.push(`The barcode ${pack.barcode} of the ${pack.name} is already used by ${user}`);
+        else users.set(pack.barcode, `the ${pack.name} of "${group.product.name}" in row ${first.row}`);
+      }
     }
   }
 
@@ -524,6 +613,8 @@ export async function planImport(db, rawRows, { organizationId, branchId, canCre
     rows: rows.length,
     productsToCreate: groups.filter((group) => !group.existing).length,
     productsExisting: groups.filter((group) => group.existing).length,
+    packsToCreate: newGroups.reduce((total, group) => total + group.product.packs.length, 0),
+    packPricesToSet: newGroups.reduce((total, group) => total + group.product.packs.filter((pack) => pack.selling_price !== null).length, 0),
     batchesToAdd: batches.length,
     batchesSkipped: groups.reduce((total, group) => total + [...group.batches.values()].filter((row) => row.stock.skip).length, 0),
     categoriesToCreate: [...newCategories.values()].map((category) => category.name),
@@ -570,6 +661,7 @@ export async function applyImport(trx, plan, { organizationId, branchId, userId,
 
   const products = [];
   const barcodes = [];
+  const packs = [];
   for (const group of plan.groups) {
     if (group.existing) {
       group.productId = group.existing.id;
@@ -600,9 +692,23 @@ export async function applyImport(trx, plan, { organizationId, branchId, userId,
     if (product.barcode) {
       barcodes.push({ id: generateId(), product_id: group.productId, barcode: product.barcode, is_primary: 1, created_at: timestamp });
     }
+    for (const pack of product.packs) {
+      packs.push({
+        id: generateId(),
+        product_id: group.productId,
+        name: pack.name,
+        size: pack.size,
+        barcode: pack.barcode,
+        // Whole pesewas (readImportPacks); null: size x the batch's price
+        selling_price: pack.selling_price === null ? null : toDb(pack.selling_price),
+        created_at: timestamp,
+        updated_at: timestamp,
+      });
+    }
   }
   await insertChunked(trx, 'products', products);
   await insertChunked(trx, 'product_barcodes', barcodes);
+  await insertChunked(trx, 'product_packs', packs);
 
   const batches = [];
   const movements = [];
@@ -655,6 +761,7 @@ export async function applyImport(trx, plan, { organizationId, branchId, userId,
       fileName: fileName || null,
       productsCreated: summary.productsToCreate,
       productsExisting: summary.productsExisting,
+      packsCreated: summary.packsToCreate,
       batchesAdded: summary.batchesToAdd,
       batchesSkipped: summary.batchesSkipped,
       categoriesCreated: summary.categoriesToCreate,

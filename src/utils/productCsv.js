@@ -6,6 +6,19 @@
  * "Check file" step and the import apply exactly the same rules.
  */
 
+// Pack sizes (owner's decision): pack1_name, pack1_size, pack1_price,
+// pack1_barcode, ... up to MAX_PACKS packs; the template shows TEMPLATE_PACKS
+export const MAX_IMPORT_PACKS = 5;
+const TEMPLATE_PACKS = 2;
+const PACK_FIELDS = [
+	{ field: "name", help: "A bigger unit it is sold in, e.g. Strip" },
+	{ field: "size", help: "How many of the unit one holds, e.g. 10" },
+	{ field: "price", help: "Its own price; empty: size x the batch's selling price" },
+	{ field: "barcode", help: "Its own barcode (scanning it sells one pack)" },
+];
+const packColumns = (n) =>
+	PACK_FIELDS.map(({ field, help }) => ({ key: `pack${n}_${field}`, header: `pack${n}_${field}`, pack: n, help: n === 1 ? help : undefined }));
+
 // The columns of the import file, in template order
 export const IMPORT_COLUMNS = [
 	{ key: "name", header: "name", required: true, help: "Product name, e.g. Paracetamol 500mg" },
@@ -24,6 +37,7 @@ export const IMPORT_COLUMNS = [
 	{ key: "expiry_date", header: "expiry_date", stock: true, help: "Day first: 31/03/2027, or 03/2027 for the end of March" },
 	{ key: "cost_price", header: "cost_price", stock: true, help: "Per unit, e.g. 3.00" },
 	{ key: "selling_price", header: "selling_price", stock: true, help: "Per unit, e.g. 5.50" },
+	...Array.from({ length: TEMPLATE_PACKS }, (_, i) => packColumns(i + 1)).flat(),
 ];
 
 // Other ways people label the same columns (compared after normalizeHeader)
@@ -52,6 +66,14 @@ for (const column of IMPORT_COLUMNS) {
 }
 for (const [key, aliases] of Object.entries(ALIASES)) {
 	for (const alias of aliases) HEADER_TO_KEY.set(normalizeHeader(alias), key);
+}
+// Every pack's columns, also written "Pack 1 Name" or "pack 1 size"
+for (let n = 1; n <= MAX_IMPORT_PACKS; n += 1) {
+	for (const { field } of PACK_FIELDS) {
+		const key = `pack${n}_${field}`;
+		HEADER_TO_KEY.set(key, key);
+		HEADER_TO_KEY.set(`pack_${n}_${field}`, key);
+	}
 }
 
 /**
@@ -121,7 +143,7 @@ function csvCell(value) {
 
 /**
  * The downloadable sample file: the columns, and rows showing a product with
- * two batches and one without stock
+ * two batches sold by the tablet, the strip and the pack, and one without stock
  */
 export function buildTemplateCsv() {
 	const year = new Date().getFullYear() + 2;
@@ -131,12 +153,16 @@ export function buildTemplateCsv() {
 			dosage_form: "Tablet", strength: "500mg", unit_of_measure: "tablet", barcode: "6001234567890",
 			requires_prescription: "no", reorder_level: "100", description: "",
 			quantity: "500", batch_number: "PCM2401", expiry_date: `31/03/${year}`, cost_price: "0.20", selling_price: "0.50",
+			pack1_name: "Strip", pack1_size: "10", pack1_price: "", pack1_barcode: "",
+			pack2_name: "Pack", pack2_size: "100", pack2_price: "45.00", pack2_barcode: "6001234567906",
 		},
 		{
 			name: "Paracetamol 500mg", generic_name: "Paracetamol", brand: "Example Pharma", category: "Analgesics",
 			dosage_form: "Tablet", strength: "500mg", unit_of_measure: "tablet", barcode: "6001234567890",
 			requires_prescription: "no", reorder_level: "100", description: "",
 			quantity: "300", batch_number: "PCM2409", expiry_date: `30/09/${year + 1}`, cost_price: "0.22", selling_price: "0.50",
+			pack1_name: "Strip", pack1_size: "10", pack1_price: "", pack1_barcode: "",
+			pack2_name: "Pack", pack2_size: "100", pack2_price: "45.00", pack2_barcode: "6001234567906",
 		},
 		{
 			name: "Amoxicillin 250mg", generic_name: "Amoxicillin", brand: "Sample Labs", category: "Antibiotics",

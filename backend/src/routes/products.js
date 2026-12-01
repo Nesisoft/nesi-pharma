@@ -223,6 +223,14 @@ router.post('/bulk', requirePermission('products.create'), async (req, res, next
       const plan = await planImport(database, rows, context);
       // The new products must fit in the plan's product limit (also on "Check file")
       await assertWithinLimit(database, req.organizationId, 'products', plan.summary.productsToCreate);
+      // A pack's own price, like on the product form (services/productPacks.js savePacks)
+      if (plan.summary.packPricesToSet && !(await hasPermission(req, 'inventory.edit_prices'))) {
+        throw new ApiError(
+          403,
+          'FORBIDDEN',
+          'Setting the price of a pack needs the "Change Selling Prices" permission. Leave the pack price columns empty, or ask an administrator to import the file.'
+        );
+      }
       if (plan.batches.length && !(await hasPermission(req, 'inventory.add_stock'))) {
         throw new ApiError(
           403,

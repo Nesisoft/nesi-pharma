@@ -247,6 +247,11 @@ export const ProductImport = ({ isOpen, onClose, onImported }) => {
                 Add opening stock by filling {stockColumns}. A product with several batches gets one row per batch.
               </li>
               <li>
+                Sold in strips or packs too? Fill pack1_name and pack1_size (e.g. Strip and 10), and if you like
+                pack1_price and pack1_barcode; pack2_ to pack5_ for more. Stock is still counted in the unit. Pack sizes
+                are saved for new products only.
+              </li>
+              <li>
                 Write expiry dates day first (31/03/2027, or 03/2027 for the end of March). In Excel, format the barcode and
                 expiry_date columns as Text before typing, so Excel doesn't change them.
               </li>
@@ -334,6 +339,7 @@ export const ProductImport = ({ isOpen, onClose, onImported }) => {
               {summary.categoriesToCreate.length > 0 && (
                 <>New categories: {summary.categoriesToCreate.join(', ')}. </>
               )}
+              {summary.packsToCreate > 0 && <>{plural(summary.packsToCreate, 'pack size')} for the new products. </>}
               {summary.batchesSkipped > 0 && <>{plural(summary.batchesSkipped, 'batch', 'batches')} already in stock (not added again). </>}
               {canSeeCosts && summary.batchesToAdd > 0 && <>Opening stock value at cost: {formatCurrency(summary.stockValueAtCost)}.</>}
             </p>
