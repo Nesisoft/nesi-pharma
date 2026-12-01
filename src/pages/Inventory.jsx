@@ -17,7 +17,7 @@ import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, productLabel, findProductByBarcode } from '@/components/common/pickers';
 import { PackUnitPicker } from '@/components/features/PackUnitPicker';
-import { packFieldsOf } from '@/utils/packSizes';
+import { packFieldsOf, stockInPacks } from '@/utils/packSizes';
 
 import toast from 'react-hot-toast';
 import { formatCurrency } from '@/utils/money';
@@ -358,6 +358,9 @@ export const Inventory = () => {
               <span className="font-medium">{row.quantity_in_stock}</span>
               <Badge variant={status.variant} size="sm">{status.label}</Badge>
             </div>
+            {row.packs?.length > 0 && Number(row.quantity_in_stock) > 0 && (
+              <p className="text-xs text-slate-500 mt-0.5">{stockInPacks(row.quantity_in_stock, row)}</p>
+            )}
             {row.product_stock !== undefined && row.product_stock !== row.quantity_in_stock && (
               <p className="text-xs text-slate-500 mt-0.5">{row.product_stock} sellable in all batches</p>
             )}

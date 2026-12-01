@@ -16,7 +16,7 @@ import { productStockLevels, byUrgency } from '../services/stockLevels.js';
 import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { parseMoney, formatPlain } from '../constants/money.js';
 import { fromDb, fromDbOr0, toDb, toApi, rowToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
-import { linePack, unitCostOfPack, assertWholePacks } from '../services/productPacks.js';
+import { linePack, unitCostOfPack, assertWholePacks, withPacks } from '../services/productPacks.js';
 
 const BATCH_OF_ANOTHER_BRANCH = 'This stock batch belongs to another branch: change it there.';
 
@@ -138,7 +138,8 @@ function filteredBatches(req, scope, { status, search, productsFirst = false, wi
 // name, generic name, barcode, batch number), ?status=low|out|expiring|expired,
 // ?expiring_within_days=, ?product_id=, ?sort=product_name|expiry_date|
 // quantity_in_stock|created_at. Cost prices only with
-// inventory.view_cost_prices or reports.view_financial.
+// inventory.view_cost_prices or reports.view_financial. Each batch carries its
+// product's unit_of_measure and packs, so its stock can be shown in packs.
 router.get('/', requirePermission('inventory.view'), async (req, res, next) => {
   try {
     const list = parseListQuery(req.query, { sorts: INVENTORY_SORTS, defaultSort: 'product_name' });
@@ -171,6 +172,7 @@ router.get('/', requirePermission('inventory.view'), async (req, res, next) => {
         'p.name as product_name',
         'p.generic_name',
         'p.reorder_level',
+        'p.unit_of_measure',
         'p.is_active as product_is_active',
         'p.deleted_at as product_deleted_at'
       )
@@ -204,7 +206,7 @@ router.get('/', requirePermission('inventory.view'), async (req, res, next) => {
       return showCost ? line : withoutCost(line);
     });
 
-    res.json(paginatedResponse(inventory, Number(count) || 0, list.page, list.limit));
+    res.json(paginatedResponse(await withPacks(db, inventory, 'product_id'), Number(count) || 0, list.page, list.limit));
   } catch (error) {
     handleRouteError(error, res, next);
   }

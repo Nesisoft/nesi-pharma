@@ -291,4 +291,71 @@ describe('Pack sizes', () => {
       /MONEY_NOT_PESEWAS/
     );
   });
+
+  it('lists stock and stock take lines with their product\'s packs', async () => {
+    const stock = await tablets();
+    const listed = (await as('technician', 'GET', `/inventory?search=${encodeURIComponent(stock.product.name)}`)).body.data;
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].unit_of_measure, 'Tablet');
+    assert.deepEqual(listed[0].packs.map((row) => [row.name, row.size]), [['Strip', 10], ['Pack', 100]]);
+
+    const started = await as('admin', 'POST', '/stock-takes', {});
+    assert.equal(started.status, 201, JSON.stringify(started.body));
+    const take = started.body.data;
+    try {
+      const lines = (await as('admin', 'GET', `/stock-takes/${take.id}/lines?search=${encodeURIComponent(stock.product.name)}`)).body.data;
+      assert.equal(lines.length, 1);
+      assert.equal(lines[0].unit_of_measure, 'Tablet');
+      assert.deepEqual(lines[0].packs.map((row) => row.name), ['Strip', 'Pack']);
+      // The count is still sent in the smallest unit (2 Packs + 3 Strips + 4 = 234)
+      const counted = await as('admin', 'PUT', `/stock-takes/${take.id}/lines/${lines[0].id}`, { counted_quantity: 234 });
+      assert.equal(counted.status, 200, JSON.stringify(counted.body));
+      assert.equal(counted.body.data.counted_quantity, 234);
+    } finally {
+      assert.equal((await as('admin', 'POST', `/stock-takes/${take.id}/cancel`, { notes: 'Test over' })).status, 200);
+    }
+  });
+
+  it('returns packs to a supplier: units out of stock, the credit per pack', async () => {
+    const stock = await tablets();
+    // A second batch: 50 tablets at 0.20
+    const second = await t.createBatch(stock.product, { quantity: 50, selling_price: 0.25, cost_price: 0.2 });
+    const returned = (items) => as('admin', 'POST', '/supplier-returns', { supplier_id: supplier.id, reason: 'Short expiry', items });
+
+    // Not whole packs, a pack of another product, more than the batch holds
+    const other = await tablets();
+    for (const [items, code] of [
+      [[{ inventory_id: stock.batch.id, quantity: 1.5, pack_id: stock.pack.id }], 'VALIDATION_ERROR'],
+      [[{ inventory_id: stock.batch.id, quantity: 1, pack_id: other.pack.id }], 'PACK_NOT_FOUND'],
+      [[{ inventory_id: stock.batch.id, quantity: 3, pack_id: stock.pack.id }], 'NOT_ENOUGH_STOCK'],
+    ]) {
+      const refused = await returned(items);
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.code, code);
+    }
+    assert.equal(Number((await t.db('inventory').where('id', stock.batch.id).first()).quantity_in_stock), 250);
+
+    // 1 Pack at the batch's cost x 100 (17.00), 3 Strips at an agreed 1.50 each, 4 tablets at the batch's cost
+    const created = await returned([
+      { inventory_id: stock.batch.id, quantity: 1, pack_id: stock.pack.id },
+      { inventory_id: second.id, quantity: 3, pack_id: stock.strip.id, unit_cost: 1.5 },
+    ]);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.data.total_credit, 21.5);
+    assert.equal(Number((await t.db('inventory').where('id', stock.batch.id).first()).quantity_in_stock), 150);
+    assert.equal(Number((await t.db('inventory').where('id', second.id).first()).quantity_in_stock), 20);
+    const movements = await t.db('stock_movements').where('reference_id', created.body.data.id).orderBy('quantity', 'desc');
+    assert.deepEqual(movements.map((row) => [Number(row.quantity), Number(row.new_quantity)]), [[100, 150], [30, 20]]);
+
+    const detail = (await as('admin', 'GET', `/supplier-returns/${created.body.data.id}`)).body.data;
+    const lines = detail.items.map((item) => [item.pack_name, item.pack_size, Number(item.quantity), item.unit_cost, item.line_total]).sort((a, b) => b[1] - a[1]);
+    assert.deepEqual(lines, [['Pack', 100, 1, 17, 17], ['Strip', 10, 3, 1.5, 4.5]]);
+
+    // In the smallest unit, as before
+    const units = await returned([{ inventory_id: stock.batch.id, quantity: 4 }]);
+    assert.equal(units.status, 201, JSON.stringify(units.body));
+    assert.equal(units.body.data.total_credit, 0.68);
+    const unitLine = (await as('admin', 'GET', `/supplier-returns/${units.body.data.id}`)).body.data.items[0];
+    assert.deepEqual([unitLine.pack_id, unitLine.pack_size, Number(unitLine.quantity)], [null, 1, 4]);
+  });
 });

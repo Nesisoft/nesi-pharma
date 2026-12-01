@@ -495,7 +495,9 @@ breaks the test.
   - Returns to suppliers (`routes/supplierReturns.js`, SR- per organization, plan feature
     supplierInvoicing, `supplier_returns.view` / `.manage`): batches of that supplier (or
     with none recorded) leave stock (movements out / return referencing the return) at an
-    agreed unit cost (default the batch's cost); the total is credit. Owner's decision: the
+    agreed unit cost (default the batch's cost); the total is credit. A line can count a pack
+    (`pack_id`, migration 046): whole packs at a cost per pack (default the batch's cost x the
+    pack's size), quantity x size leaving stock, like the purchasing lines. Owner's decision: the
     credit waits until someone applies it to one of the supplier's open invoices
     (`apply_to_invoice_id` when recording, or `POST /supplier-returns/:id/apply`, also with
     `supplier_payments.create`): a `supplier_payments` row with payment_method
@@ -545,8 +547,18 @@ breaks the test.
     stays in its own pack. The selling price on a receipt line or Add Stock is per unit.
   - The till (`src/utils/cart.js`): a cart line has `pack` and `base_price`; lines of one batch
     share its stock; `setCartLinePack` changes a line's unit (the cart's unit picker).
-    Receipts name the pack ("Paracetamol - Pack of 100"). Tests:
-    `backend/test/packSizes.test.js`, `src/utils/__tests__/packSizes.test.js`.
+    Receipts name the pack ("Paracetamol - Pack of 100"). The till's batch picker
+    (`BatchSelectionModal`) sells each chosen batch in a unit too (`pack` on each batch it
+    hands `addCartBatches`).
+  - Counting and returning in packs (owner's decisions, 2026-12-01): `GET /inventory` and
+    `GET /stock-takes/:id/lines` carry each product's `unit_of_measure` and `packs`
+    (`withPacks`). Inventory shows a batch's stock in packs (`stockInPacks`). A stock take line
+    of a product with packs is counted in one box per pack, biggest first, plus loose units
+    (`PackCountInput` in `src/pages/StockTake.jsx`, `packCountTexts` /
+    `quantityFromPackCounts`); the app sends the total in the smallest unit, so the server's
+    count is unchanged. Returns to suppliers count packs (above). Tests:
+    `backend/test/packSizes.test.js`, `src/utils/__tests__/packSizes.test.js`,
+    `StockTakePackCount.test.jsx`, `BatchSelectionModal.test.jsx`.
 - Dispensing prescriptions (1.5.0, migration 043, `backend/src/services/prescriptionDispensing.js`;
   owner's decisions, not yet reviewed by a pharmacist): a sale with `prescription_id` dispenses
   it. Each line of a product the prescription lists counts towards that item, never more than

@@ -11,6 +11,11 @@
  *
  * Only batches of that supplier (or with no supplier recorded) can go back
  * to them. Returns can't be undone: the stock has left.
+ *
+ * Packs (migration 046): a line can count one of the product's packs
+ * (pack_id), like the purchasing lines: its quantity is whole packs and its
+ * unit cost is per pack (default the batch's cost x the pack's size); the
+ * return takes quantity x size of the smallest unit out of stock.
  */
 import express from 'express';
 import db from '../config/database.js';
@@ -26,6 +31,7 @@ import { parseMoney, multiply, sum, formatPlain } from '../constants/money.js';
 import { fromDb, fromDbOr0, toDb, rowToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { roundQuantity } from '../services/stockMovements.js';
 import { applySupplierCredit } from '../services/payables.js';
+import { linePack, packColumns, assertWholePacks } from '../services/productPacks.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -130,7 +136,8 @@ router.get('/:id', requirePermission(...VIEW), async (req, res, next) => {
 
 // POST /api/v1/supplier-returns - { supplier_id, branch_id (admins),
 // return_date, reason, supplier_credit_note_number, notes,
-// items: [{ inventory_id, quantity, unit_cost (cedis, default the batch's cost) }],
+// items: [{ inventory_id, quantity, unit_cost (cedis, default the batch's cost),
+// pack_id (quantity and unit_cost per pack) }],
 // apply_to_invoice_id }
 router.post('/', requirePermission('supplier_returns.manage'), async (req, res, next) => {
   try {
@@ -147,7 +154,12 @@ router.post('/', requirePermission('supplier_returns.manage'), async (req, res, 
     const lines = body.items.map((item) => {
       const unit = item?.unit_cost === undefined || item?.unit_cost === null || item?.unit_cost === '' ? null : parseMoney(item.unit_cost, { label: 'The unit cost' });
       if (unit?.error) throw new ApiError(400, 'VALIDATION_ERROR', unit.error);
-      return { inventoryId: queryText(item?.inventory_id), quantity: quantityOf(item?.quantity), unitCost: unit ? unit.value : null };
+      return {
+        inventoryId: queryText(item?.inventory_id),
+        quantity: quantityOf(item?.quantity),
+        unitCost: unit ? unit.value : null,
+        packId: queryText(item?.pack_id) || null,
+      };
     });
     if (lines.some((line) => !line.inventoryId)) throw new ApiError(400, 'VALIDATION_ERROR', 'Each line needs a batch');
     if (new Set(lines.map((line) => line.inventoryId)).size !== lines.length) throw new ApiError(400, 'VALIDATION_ERROR', 'A batch is listed twice');
@@ -174,12 +186,16 @@ router.post('/', requirePermission('supplier_returns.manage'), async (req, res, 
         if (batch.supplier_id && batch.supplier_id !== supplier.id) {
           throw new ApiError(400, 'OTHER_SUPPLIER', `${batch.product_name} batch ${batch.batch_number} came from another supplier`);
         }
-        const unitCost = line.unitCost ?? fromDbOr0(batch.cost_price);
+        const pack = await linePack(trx, batch.product_id, line.packId);
+        assertWholePacks(line.quantity, pack, `The quantity of ${batch.product_name}`);
+        // What leaves stock, in the smallest unit; the cost of one of the line's units
+        const units = pack ? roundQuantity(line.quantity * pack.size) : line.quantity;
+        const unitCost = line.unitCost ?? multiply(fromDbOr0(batch.cost_price), pack ? pack.size : 1);
         // Guarded update: never more than is in stock
         const changed = await trx('inventory')
           .where('id', batch.id)
-          .where('quantity_in_stock', '>=', line.quantity)
-          .update({ quantity_in_stock: trx.raw('quantity_in_stock - ?', [line.quantity]), updated_at: now() });
+          .where('quantity_in_stock', '>=', units)
+          .update({ quantity_in_stock: trx.raw('quantity_in_stock - ?', [units]), updated_at: now() });
         if (changed === 0) {
           throw new ApiError(400, 'NOT_ENOUGH_STOCK', `Only ${Number(batch.quantity_in_stock)} of ${batch.product_name} batch ${batch.batch_number} are in stock`);
         }
@@ -190,8 +206,8 @@ router.post('/', requirePermission('supplier_returns.manage'), async (req, res, 
           product_id: batch.product_id,
           batch_number: batch.batch_number,
           movement_type: 'out',
-          quantity: line.quantity,
-          previous_quantity: roundQuantity(Number(newQuantity) + line.quantity),
+          quantity: units,
+          previous_quantity: roundQuantity(Number(newQuantity) + units),
           new_quantity: newQuantity,
           reference_type: 'return',
           reference_id: returnId,
@@ -209,6 +225,7 @@ router.post('/', requirePermission('supplier_returns.manage'), async (req, res, 
           quantity: line.quantity,
           unit_cost: toDb(unitCost),
           line_total: toDb(multiply(unitCost, line.quantity)),
+          ...packColumns(pack),
           productName: batch.product_name,
         });
       }
@@ -239,7 +256,7 @@ router.post('/', requirePermission('supplier_returns.manage'), async (req, res, 
         entityId: returnId,
         action: 'create',
         description: `Returned ${items.length} ${items.length === 1 ? 'batch' : 'batches'} to ${supplier.name} (${number}): ${formatPlain(totalCredit)} credit`,
-        newValues: { return_number: number, supplier: supplier.name, total_credit: totalCredit / 100, reason, lines: items.map((item) => ({ product: item.productName, batch: item.batch_number, quantity: item.quantity })) },
+        newValues: { return_number: number, supplier: supplier.name, total_credit: totalCredit / 100, reason, lines: items.map((item) => ({ product: item.productName, batch: item.batch_number, quantity: item.quantity, ...(item.pack_id ? { pack: `${item.pack_name} (${item.pack_size})` } : {}) })) },
         ipAddress: req.ip,
         userAgent: req.headers['user-agent'],
       });

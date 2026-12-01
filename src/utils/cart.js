@@ -102,8 +102,8 @@ export function setCartLinePack(items, index, pack) {
 }
 
 /**
- * Add several batches of one product (each with its own `quantity`, as returned by the
- * batch selection modal) in one update.
+ * Add several batches of one product (each with its own `quantity` and `pack`, null
+ * for the smallest unit, as returned by the batch selection modal) in one update.
  *
  * @returns {{ items: Array, added: Array, rejected: Array }} the batches that were added
  *   and the ones refused for lack of stock
@@ -112,7 +112,7 @@ export function addCartBatches(items, product, batches) {
     const added = [];
     const rejected = [];
     const result = batches.reduce((cart, batch) => {
-        const { items: next, status } = addCartLine(cart, product, batch, batch.quantity || 1);
+        const { items: next, status } = addCartLine(cart, product, batch, batch.quantity || 1, batch.pack || null);
         (status === 'insufficient_stock' ? rejected : added).push(batch);
         return next;
     }, items);

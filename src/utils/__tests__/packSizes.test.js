@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { packPriceCedis, stockInPacks, packsProblem, unitOptions, lineUnitLabel, packBreakdown } from '../packSizes';
+import {
+  packPriceCedis,
+  stockInPacks,
+  packsProblem,
+  unitOptions,
+  lineUnitLabel,
+  packBreakdown,
+  changeInPacks,
+  packsBiggestFirst,
+  packCountTexts,
+  quantityFromPackCounts,
+} from '../packSizes';
 
 const product = {
   unit_of_measure: 'Tablet',
@@ -30,6 +41,35 @@ describe('pack sizes in the app', () => {
     expect(packsProblem(product.packs, 'Tablet')).toBeNull();
     expect(packsProblem([{ name: 'Tablet', size: 10 }], 'tablet')).toMatch(/same name as the product's unit/);
     expect(packsProblem([{ name: 'Strip', size: 1 }], 'Tablet')).toMatch(/from 2/);
+  });
+
+  it('shows a change of stock in packs, with its sign', () => {
+    expect(changeInPacks(-12, product)).toBe('-1 Strip + 2 Tablet');
+    expect(changeInPacks(105, product)).toBe('+1 Pack + 5 Tablet');
+    expect(changeInPacks(0, product)).toBeNull();
+    expect(changeInPacks(null, product)).toBeNull();
+    expect(changeInPacks(5, { unit_of_measure: 'Tablet', packs: [] })).toBeNull();
+  });
+
+  it('counts in packs plus loose units, biggest pack first, totalled in the smallest unit', () => {
+    expect(packsBiggestFirst(product).map((pack) => pack.name)).toEqual(['Pack', 'Strip']);
+    // Not counted: every box empty
+    expect(packCountTexts(null, product)).toEqual({ b: '', a: '', rest: '' });
+    expect(quantityFromPackCounts({ b: '', a: '', rest: '' }, product)).toBeNull();
+    // A count saved before shows split into packs
+    expect(packCountTexts(253, product)).toEqual({ b: '2', a: '5', rest: '3' });
+    expect(packCountTexts(0, product)).toEqual({ b: '', a: '', rest: '0' });
+    expect(packCountTexts(12.5, product)).toEqual({ b: '', a: '1', rest: '2.5' });
+    // 3 Packs + 2 Strips + 5 = 325; an empty box counts 0
+    expect(quantityFromPackCounts({ b: '3', a: '2', rest: '5' }, product)).toBe(325);
+    expect(quantityFromPackCounts({ b: '1', a: '', rest: '' }, product)).toBe(100);
+    expect(quantityFromPackCounts({ b: '', a: '', rest: '0' }, product)).toBe(0);
+    expect(quantityFromPackCounts({ b: ' 2 ', a: '0', rest: '0.25' }, product)).toBe(200.25);
+    // Packs are whole; nothing negative or text
+    expect(quantityFromPackCounts({ b: '1.5', a: '', rest: '' }, product)).toBeUndefined();
+    expect(quantityFromPackCounts({ b: '', a: '-1', rest: '' }, product)).toBeUndefined();
+    expect(quantityFromPackCounts({ b: '', a: '', rest: 'ten' }, product)).toBeUndefined();
+    expect(quantityFromPackCounts({ b: '', a: '', rest: '1.234' }, product)).toBeUndefined();
   });
 
   it('offers the smallest unit and each pack', () => {
