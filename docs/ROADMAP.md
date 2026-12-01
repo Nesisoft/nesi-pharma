@@ -146,10 +146,12 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
   GitHub allows branch protection on a private repository only on a paid plan (GitHub Team),
   so merging waits for all of them by hand. Release quality (owner's order): Electron fuses
   shipped in 1.5.0, and the real-app test (`e2e/real-app.js`) runs the packaged app on a
-  Windows runner for every pull request that changes code: setup wizard, sign-in, a sale at
-  the till, every page, close and restart, on the free plan (paid plans need the licence
-  signing key, so they run on the release PC). Code signing: not for now (owner's decision).
-  Next for the real-app test: refunds, a prescription sale, and a restore from backup.
+  Windows runner for every pull request that changes code, each feature on the plan that has
+  it (Free, Standard, Professional, Enterprise; a throwaway signing key per CI run): setup
+  wizard, sign-in, import, sales by name and barcode, a refund, a prescription dispensed, a
+  return to a supplier, every page on every plan, close and restart, and a restore from
+  backup. Code signing: not for now (owner's decision). Next for the real-app test: a supervisor
+  approval and a pharmacist approval at the till (two users), and cash-up.
 - One shared request/response schema (zod) for frontend and backend + contract tests;
   many query parameters are silently ignored today.
 - Split Settings.jsx (2,476 lines), Reports, POS, GoodsReceiving; route-level code splitting.

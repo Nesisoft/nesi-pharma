@@ -3,26 +3,32 @@
  * same files the installer puts on a pharmacy's PC, fuses and all) started
  * the way a pharmacy starts it, and driven through its own screens.
  *
- *   npm run test:e2e [-- <unpacked app folder>] [--plan=professional]
- *   (default: release/win-unpacked, the free plan)
+ *   npm run test:e2e [-- <unpacked app folder>] [--plans=standard,professional]
+ *   (default: release/win-unpacked, every plan)
  *
+ * Each feature is tested on the plan that has it (owner's decision): the app
+ * starts on the free plan, then gets each paid plan's test licence in turn,
+ * on the same data, as a pharmacy that upgrades.
  * 1. The fuses are as built, and a changed app.asar is refused.
- * 2. A fresh install: the first-run wizard sets up a pharmacy and its admin.
- * 3. Sign in; opening stock goes in through the product import (as a CSV).
- * 4. A cash sale at the till (POS): search, add, pay, receipt.
- * 5. Every main page opens without the error page; on a paid plan, the pages
- *    of its features open unlocked.
+ * 2. Free: the first-run wizard sets up a pharmacy and its admin; sign in;
+ *    opening stock through the product import (with a pack size); a cash
+ *    sale at the till by name; every main page opens, the plan's locked pages
+ *    showing their upgrade page.
+ * 3. Standard: the same page tour; a sale by barcode; a backup.
+ * 4. Professional: the page tour; a refund on the Sales page; a prescription
+ *    dispensed at the till.
+ * 5. Enterprise: the page tour (nothing locked); stock returned to a supplier
+ *    on the Accounts Payable page.
  * 6. Closed as Windows closes it, then started again: the same pharmacy (not
- *    the wizard), its sale and stock still there.
+ *    the wizard), its sales, stock and plan.
+ * 7. The Standard backup restored: the sales, stock and plan of that moment.
  * No page may throw an uncaught error at any point.
  *
- * --plan=<code> (basic, standard, professional, enterprise): the pharmacy
- * gets that plan from a test licence, signed on this PC with the licence
- * signing key (as scripts/verify-package.js signs its own) for this test
- * copy's PC id, for 2 hours. The key never leaves the PC and never goes to CI,
- * so CI tests the free plan. A paid plan adds: the plan shows as the licence,
- * the till adds a product by its barcode, and a backup is made (and one at
- * closing).
+ * The test licences are signed for this test copy's PC id, for 2 hours, as the
+ * licence server signs them: on the release PC with the licence signing key
+ * (as scripts/verify-package.js signs its own), in CI with a throwaway key
+ * that only that run's build trusts (e2e/ci-test-licence-key.js). Without a
+ * key, a run outside CI tests the free plan only and says so.
  *
  * Safe on any PC: the app runs on a new data folder in the temp folder
  * (ADUROFIE_USER_DATA_DIR, which also turns its updater off), so it never
@@ -47,7 +53,6 @@ import puppeteer from 'puppeteer-core';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const APP_DIR = path.resolve(args.find((arg) => !arg.startsWith('--')) || path.join(ROOT, 'release', 'win-unpacked'));
-const PLAN_CODE = (args.find((arg) => arg.startsWith('--plan='))?.slice(7) || 'free').toUpperCase();
 const EXE = path.join(APP_DIR, 'Adurofie PMS.exe');
 const OUT = path.join(ROOT, 'e2e-results');
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'adurofie-e2e-'));
@@ -60,7 +65,7 @@ const ADMIN = {
   password: `E2e-${crypto.randomBytes(9).toString('base64url')}!7`,
 };
 const PHARMACY = 'E2E Test Pharmacy';
-const PRODUCT = { name: 'E2E Paracetamol 500mg', barcode: '9900000000017', stock: 100, price: '10.00' };
+const PRODUCT = { name: 'E2E Paracetamol 500mg', barcode: '9900000000017', batch: 'E2E-1', stock: 100, price: '10.00' };
 
 // The pages of the side menu (src/router.jsx); a plan without a feature shows
 // its upgrade page, which is fine: only the error page fails
@@ -72,19 +77,37 @@ const ERROR_PAGE = /Unexpected Application Error|Something went wrong|Oops/i;
 // A feature the plan doesn't include: its upgrade prompt, or the backend's refusal shown
 const LOCKED = /See plans|isn't included in this pharmacy's plan/i;
 
-// A paid plan's features (the plans the app ships with) and the pages it
-// leaves locked: the Enterprise-only suppliers and purchasing pages
-const PLAN = PLAN_CODE === 'FREE'
-  ? null
-  : JSON.parse(fs.readFileSync(path.join(ROOT, 'backend', 'src', 'constants', 'plansSnapshot.json'), 'utf8'))
-    .data.plans.find((plan) => plan.code === PLAN_CODE);
-if (PLAN_CODE !== 'FREE' && !PLAN) throw new Error(`Unknown plan ${PLAN_CODE}`);
-const LOCKED_ON_PLAN = {
+// The plans the app ships with (backend/src/constants/plansSnapshot.json), in
+// the order a pharmacy upgrades; FREE is the admin platform's BASIC plan
+const SNAPSHOT_PLANS = JSON.parse(fs.readFileSync(path.join(ROOT, 'backend', 'src', 'constants', 'plansSnapshot.json'), 'utf8')).data.plans;
+const PAID_PLANS = ['STANDARD', 'PROFESSIONAL', 'ENTERPRISE'];
+const planNamed = (code) => {
+  const plan = SNAPSHOT_PLANS.find((row) => row.code === code);
+  if (!plan) throw new Error(`Unknown plan ${code}`);
+  return plan;
+};
+const plansArg = args.find((arg) => arg.startsWith('--plans='))?.slice(8);
+const WANTED = plansArg ? plansArg.split(',').map((code) => code.trim().toUpperCase()).filter((code) => code && code !== 'FREE') : PAID_PLANS;
+for (const code of WANTED) {
+  if (!PAID_PLANS.includes(code)) throw new Error(`Unknown plan ${code}: use ${PAID_PLANS.join(', ').toLowerCase()}`);
+}
+// The pages each plan leaves locked, each showing its upgrade page (or a
+// locked part's hint): the test fails on a page locked that shouldn't be, and
+// on one that should be but shows no upgrade page
+const LOCKED_PAGES = {
+  FREE: ['/', '/inventory', '/customers', '/prescriptions', '/suppliers', '/purchase-orders', '/goods-receiving',
+    '/supplier-invoices', '/accounts-payable', '/expenses', '/cash-reconciliation', '/expiry-alerts', '/low-stock-alerts',
+    '/reports', '/audit-trail'],
+  STANDARD: ['/', '/inventory', '/customers', '/prescriptions', '/suppliers', '/purchase-orders', '/goods-receiving',
+    '/supplier-invoices', '/accounts-payable', '/expenses', '/reports', '/audit-trail'],
   PROFESSIONAL: ['/suppliers', '/purchase-orders', '/goods-receiving', '/supplier-invoices', '/accounts-payable'],
   ENTERPRISE: [],
 };
 const SIGNING_KEY_FILE =
   process.env.ADUROFIE_LICENCE_SIGNING_KEY_FILE || path.join(os.homedir(), '.adurofie', 'licence-signing-key.pem');
+const HAS_SIGNING_KEY = fs.existsSync(SIGNING_KEY_FILE);
+// The paid plans this run tests (none without a key, outside CI)
+const PLANS = HAS_SIGNING_KEY || process.env.CI ? WANTED : [];
 // Every name the app looks up fails (loopback addresses still work): no
 // licence server, no update server, nothing on the internet
 const OFFLINE = '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1';
@@ -115,7 +138,9 @@ async function screenshot(name) {
   if (!page) return;
   shotCount += 1;
   const file = path.join(OUT, `${String(shotCount).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`);
-  await page.screenshot({ path: file }).catch(() => {});
+  // A window that isn't being drawn (screen locked, minimized) has no frame
+  // to capture: give up after 10 seconds rather than hold the test
+  await Promise.race([page.screenshot({ path: file }), sleep(10000)]).catch(() => {});
 }
 
 // A named step: PASS, or FAIL with a screenshot and the reason; the test stops
@@ -204,9 +229,9 @@ function watch(target) {
  * platform: server/src/utils/licenceToken.ts; scripts/verify-package.js signs
  * the same way), for this test copy's PC id and for 2 hours
  */
-function signTestLicence({ licenseKey, deviceId }) {
+function signTestLicence(plan, { licenseKey, deviceId }) {
   if (!fs.existsSync(SIGNING_KEY_FILE)) {
-    throw new Error(`--plan needs the licence signing key on this PC (${SIGNING_KEY_FILE}); CI tests the free plan`);
+    throw new Error(`The paid plans need a licence signing key (${SIGNING_KEY_FILE}): the release PC's, or in CI the one e2e/ci-test-licence-key.js makes`);
   }
   const privateKey = crypto.createPrivateKey(fs.readFileSync(SIGNING_KEY_FILE, 'utf8'));
   const publicDer = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
@@ -218,9 +243,9 @@ function signTestLicence({ licenseKey, deviceId }) {
     khash: crypto.createHash('sha256').update(licenseKey.trim().toUpperCase()).digest('hex'),
     aid: 'e2e-test',
     dev: deviceId,
-    plan: PLAN.code,
-    tier: PLAN.code,
-    features: { ...PLAN.features, ...PLAN.limits },
+    plan: plan.code,
+    tier: plan.code,
+    features: { ...plan.features, ...plan.limits },
     exp: null,
     iat: now.toISOString(),
     until: new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString(),
@@ -231,10 +256,46 @@ function signTestLicence({ licenseKey, deviceId }) {
 }
 
 const bodyText = () => page.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
+// The page is driven through its DOM and polled on a timer, never through
+// puppeteer's locators or animation frames: Windows stops drawing a window
+// while the screen is locked or the window is minimized (CI's desktop is
+// always drawn, a PC left alone is not), and frame-based waits stop with it
 const waitForText = (pattern, timeout = 30000) =>
-  page.waitForFunction((source, flags) => new RegExp(source, flags).test(document.body.innerText), { timeout }, pattern.source, pattern.flags);
-const fill = (placeholder, value) => page.locator(`input[placeholder="${placeholder}"]`).fill(value);
-const clickButton = (text) => page.locator(`button::-p-text(${text})`).click();
+  page.waitForFunction((source, flags) => new RegExp(source, flags).test(document.body.innerText), { timeout, polling: 250 }, pattern.source, pattern.flags);
+
+// The first element matching (CSS or puppeteer's ::-p-text / ::-p-xpath),
+// once it is there and not disabled
+async function element(selector, timeout = 30000) {
+  const deadline = Date.now() + timeout;
+  const handle = await page.waitForSelector(selector, { timeout });
+  while (await handle.evaluate((node) => Boolean(node.disabled))) {
+    if (Date.now() > deadline) throw new Error(`${selector} stayed disabled`);
+    await sleep(200);
+  }
+  return handle;
+}
+async function clickOn(selector, timeout) {
+  const handle = await element(selector, timeout);
+  await handle.evaluate((node) => {
+    node.scrollIntoView({ block: 'center' });
+    node.click();
+  });
+  await handle.dispose();
+}
+// Type into an input as a person does: React sees the new value
+async function typeInto(selector, value, timeout) {
+  const handle = await element(selector, timeout);
+  await handle.evaluate((node, text) => {
+    node.focus();
+    const prototype = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(node, text);
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+  }, value);
+  await handle.dispose();
+}
+const fill = (placeholder, value) => typeInto(`input[placeholder="${placeholder}"]`, value);
+const clickButton = (text) => clickOn(`button::-p-text(${text})`);
 // The stored licence's plan (GET /licenses/current keeps it in lower case)
 const planOf = (licence) => String(licence?.plan_code || '').toUpperCase();
 // Open a page from the menu's routes; resolves once it has replaced the page
@@ -291,8 +352,8 @@ async function signIn() {
   await waitForText(/sign in/i, 60000);
   await fill('Enter your username', ADMIN.username);
   await fill('Enter your password', ADMIN.password);
-  await page.locator('button[type="submit"]').click();
-  await page.waitForFunction(() => Boolean(localStorage.getItem('auth_token')) && !/#\/login/.test(window.location.hash), { timeout: 30000 });
+  await clickOn('button[type="submit"]');
+  await page.waitForFunction(() => Boolean(localStorage.getItem('auth_token')) && !/#\/login/.test(window.location.hash), { timeout: 30000, polling: 250 });
   await sleep(2000);
 }
 
@@ -321,11 +382,135 @@ function copyLogs(label) {
   }
 }
 
+// What the pharmacy should hold now (sales made, units of PRODUCT in stock),
+// kept as the test goes, and checked against the backend
+const expected = { sales: 0, stock: 0 };
+let productId = null;
+let firstSale = null;
+// The Standard phase's backup, restored at the end: { path, sales, stock, plan }
+let backup = null;
+
+const planTitle = (code) => (code === 'FREE' ? 'Free' : planNamed(code).name || code);
+
+async function expectCounts() {
+  const sales = await api('GET', '/sales?limit=100');
+  const [product] = await api('GET', `/sales/pos-products?search=${encodeURIComponent(PRODUCT.name)}`);
+  productId = product?.id || productId;
+  if (sales?.length !== expected.sales || Number(product?.stock) !== expected.stock) {
+    throw new Error(`${sales?.length} sales and ${product?.stock} in stock, not ${expected.sales} and ${expected.stock}`);
+  }
+}
+
+// A cash sale of one PRODUCT at the till: by barcode (scanned or typed, then
+// Enter: straight into the cart) or found by name
+async function tillSale({ byBarcode }) {
+  await go('/pos');
+  if (byBarcode) {
+    await fill('Search by name, barcode...', PRODUCT.barcode);
+    await page.keyboard.press('Enter');
+  } else {
+    await fill('Search by name, barcode...', 'E2E Paracetamol');
+    await clickOn(`h4::-p-text(${PRODUCT.name})`);
+  }
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('button')].some((button) => /Proceed to Payment/.test(button.innerText) && !button.disabled),
+    { timeout: 15000, polling: 250 }
+  );
+  await clickButton('Proceed to Payment');
+  // The payment dialog's Amount Tendered (the cart's discount box, on plans
+  // with discounts, has the same placeholder)
+  await typeInto('::-p-xpath(//label[contains(., "Amount Tendered")]/following::input[1])', '20');
+  await clickButton('Complete Sale');
+  await waitForText(/Sale completed successfully|Receipt/i, 30000);
+  await screenshot(`sale-${byBarcode ? 'by-barcode' : 'by-name'}`);
+  await page.keyboard.press('Escape');
+}
+
+// Every main page on this plan: none shows the error page, and exactly the
+// plan's locked pages show an upgrade page (or a locked part's hint)
+async function pageTour(code) {
+  await step(`${planTitle(code)}: all ${ROUTES.length} main pages open, ${LOCKED_PAGES[code].length} locked`, async () => {
+    await page.keyboard.press('Escape');
+    const broken = [];
+    const locked = [];
+    const lockedText = {};
+    for (const route of ROUTES) {
+      await go(route);
+      // Without toasts: one can still show from the page before
+      const text = await page.evaluate(() => {
+        let all = document.body.innerText;
+        for (const toast of document.querySelectorAll('[role="status"]')) all = all.replace(toast.innerText, '');
+        return all.replace(/\s+/g, ' ');
+      });
+      if (ERROR_PAGE.test(text)) {
+        broken.push(route);
+        await screenshot(`error-page-${route}`);
+      }
+      // What the page shows (a refusal in the console can belong to the page before)
+      const match = LOCKED.exec(text);
+      if (match) {
+        locked.push(route);
+        lockedText[route] = text.slice(Math.max(0, match.index - 100), match.index + 60);
+      }
+    }
+    if (broken.length) throw new Error(`the error page on ${broken.join(', ')}`);
+    const want = LOCKED_PAGES[code];
+    const missing = want.filter((route) => !locked.includes(route));
+    const unexpected = locked.filter((route) => !want.includes(route));
+    for (const route of [...missing, ...unexpected]) {
+      await go(route);
+      await screenshot(`${code.toLowerCase()}-${route}`);
+    }
+    const problems = [];
+    if (missing.length) problems.push(`no upgrade page on ${missing.join(', ')}`);
+    if (unexpected.length) problems.push(`locked: ${unexpected.map((route) => `${route} ("...${lockedText[route]}...")`).join(', ')}`);
+    if (problems.length) throw new Error(problems.join('; '));
+    return locked.length ? `locked: ${locked.join(', ')}` : 'none locked';
+  });
+}
+
+// A paid plan's test licence, stored as activation stores one (an upgrade:
+// the same licence key, a new signed copy for the plan)
+async function usePlan(code) {
+  const plan = planNamed(code);
+  await step(`the ${planTitle(code)} test licence is stored`, async () => {
+    const { deviceId } = await api('GET', '/licenses/device');
+    const licenseKey = 'E2E0-TEST-0000-0000-0001';
+    await api('POST', '/licenses/store', {
+      license_key: licenseKey,
+      licence_token: signTestLicence(plan, { licenseKey, deviceId }),
+    });
+    // The screens read the plan's features when they load
+    await page.reload();
+    await sleep(4000);
+    const current = await api('GET', '/licenses/current');
+    if (planOf(current) !== code) throw new Error(`the licence's plan is ${current?.plan_code}`);
+    return `plan ${planOf(current)}, for this test copy's PC only, 2 hours`;
+  });
+}
+
+async function licenceServerOutOfReach() {
+  await step('the licence server is out of reach (the test licence is never checked there)', async () => {
+    const before = planOf(await api('GET', '/licenses/current'));
+    const checked = await api('POST', '/licenses/check', { force: true });
+    let result = checked?.result;
+    for (let i = 0; i < 30 && !result; i += 1) {
+      await sleep(1000);
+      result = (await api('GET', '/licenses/check'))?.result;
+    }
+    if (result?.outcome !== 'unreachable') throw new Error(`the check's outcome: ${JSON.stringify(result)}`);
+    const after = planOf(await api('GET', '/licenses/current'));
+    if (after !== before) throw new Error(`the plan changed to ${after}`);
+    return `check outcome "${result.outcome}", still ${after}`;
+  });
+}
+
 async function main() {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });
   if (!fs.existsSync(EXE)) throw new Error(`No app at ${EXE}: build it first (electron-builder --win --dir)`);
   log(`App: ${APP_DIR}`);
+  log(PLANS.length ? `Plans: Free, then ${PLANS.map(planTitle).join(', ')}` : `SKIP the paid plans: no licence signing key at ${SIGNING_KEY_FILE} (the free plan only)`);
 
   // 1. The fuses (package.json build.electronFuses), read from the exe
   await step('the fuses are as built', async () => {
@@ -370,7 +555,7 @@ async function main() {
     return `it did not open (exit code ${tampered.exitCode()})`;
   });
 
-  // 2. A fresh install: the first-run wizard
+  // 2. A fresh install on the free plan: the first-run wizard
   app = await launch();
   page = app.page;
   if (!page) {
@@ -387,7 +572,7 @@ async function main() {
     await clickButton('Set up a new pharmacy');
     await fill('e.g., ABC Pharmacy', PHARMACY);
     await clickButton('Continue');
-    await page.locator('input[placeholder="e.g., Main Branch"]').wait();
+    await element('input[placeholder="e.g., Main Branch"]');
     await clickButton('Continue');
     await fill('Choose a username', ADMIN.username);
     await fill('Your full name', ADMIN.fullName);
@@ -408,141 +593,151 @@ async function main() {
     await screenshot('signed-in');
   });
 
-  // A paid plan: its test licence, stored as activation stores one
-  if (PLAN) {
-    await step(`the ${PLAN.name || PLAN.code} test licence is stored`, async () => {
-      const { deviceId } = await api('GET', '/licenses/device');
-      const licenseKey = 'E2E0-TEST-0000-0000-0001';
-      await api('POST', '/licenses/store', {
-        license_key: licenseKey,
-        licence_token: signTestLicence({ licenseKey, deviceId }),
-      });
-      // The screens read the plan's features when they load
-      await page.reload();
-      await sleep(4000);
-      const current = await api('GET', '/licenses/current');
-      if (planOf(current) !== PLAN.code) throw new Error(`the licence's plan is ${current?.plan_code}`);
-      return `plan ${planOf(current)}, for this test copy's PC only, 2 hours`;
-    });
-
-    await step('the licence server is out of reach (the test licence is never checked there)', async () => {
-      const checked = await api('POST', '/licenses/check', { force: true });
-      let result = checked?.result;
-      for (let i = 0; i < 30 && !result; i += 1) {
-        await sleep(1000);
-        result = (await api('GET', '/licenses/check'))?.result;
-      }
-      if (result?.outcome !== 'unreachable') throw new Error(`the check's outcome: ${JSON.stringify(result)}`);
-      const current = await api('GET', '/licenses/current');
-      if (planOf(current) !== PLAN.code) throw new Error(`the plan changed to ${current?.plan_code}`);
-      return `check outcome "${result.outcome}", still ${planOf(current)}`;
-    });
-  }
-
-  // 3. Opening stock, as a CSV import sends it (Products > Import)
-  await step('opening stock goes in through the product import', async () => {
+  // Still on the free plan: opening stock, a sale at the till, the page tour
+  await step('opening stock goes in through the product import (with a pack size)', async () => {
     const expiry = `31/12/${new Date().getFullYear() + 2}`;
     await api('POST', '/products/bulk', {
       products: [{
         row: 2,
         name: PRODUCT.name,
+        unit_of_measure: 'Tablet',
         barcode: PRODUCT.barcode,
         quantity: String(PRODUCT.stock),
-        batch_number: 'E2E-1',
+        batch_number: PRODUCT.batch,
         expiry_date: expiry,
         cost_price: '5.00',
         selling_price: PRODUCT.price,
+        pack1_name: 'Strip',
+        pack1_size: '10',
       }],
     });
     const [product] = await api('GET', `/sales/pos-products?search=${encodeURIComponent(PRODUCT.name)}`);
     if (!product || Number(product.stock) !== PRODUCT.stock) throw new Error(`stock ${product?.stock}`);
-    return `${product.name}, ${product.stock} in stock`;
+    if (product.packs?.[0]?.name !== 'Strip') throw new Error(`packs ${JSON.stringify(product.packs)}`);
+    expected.stock = PRODUCT.stock;
+    return `${product.name}, ${product.stock} in stock, sold by the Strip of 10 too`;
   });
 
-  // 4. A cash sale at the till
-  const byBarcode = Boolean(PLAN?.features.barcodeScanning);
-  await step(`a cash sale at the till${byBarcode ? ' (the product added by its barcode)' : ''}`, async () => {
-    await go('/pos');
-    if (byBarcode) {
-      // A code typed (or scanned) into the search, then Enter: straight into the cart
-      await fill('Search by name, barcode...', PRODUCT.barcode);
-      await page.keyboard.press('Enter');
-    } else {
-      await fill('Search by name, barcode...', 'E2E Paracetamol');
-      await page.locator(`h4::-p-text(${PRODUCT.name})`).click();
-    }
-    await page.waitForFunction(
-      () => [...document.querySelectorAll('button')].some((button) => /Proceed to Payment/.test(button.innerText) && !button.disabled),
-      { timeout: 15000 }
-    );
-    await clickButton('Proceed to Payment');
-    // The payment dialog's Amount Tendered (the cart's discount box, on plans
-    // with discounts, has the same placeholder)
-    await page.locator('::-p-xpath(//label[contains(., "Amount Tendered")]/following::input[1])').fill('20');
-    await clickButton('Complete Sale');
-    await waitForText(/Sale completed successfully|Receipt/i, 30000);
-    await screenshot('sale-done');
+  await step('a cash sale at the till', async () => {
+    await tillSale({ byBarcode: false });
+    expected.sales += 1;
+    expected.stock -= 1;
+    await expectCounts();
+    const [sale] = await api('GET', '/sales?limit=1');
+    firstSale = sale.sale_number;
+    return `sale ${firstSale}, ${expected.stock} left`;
   });
 
-  let saleNumber = null;
-  await step('the sale is recorded and the stock went down', async () => {
-    const sales = await api('GET', '/sales?limit=10');
-    if (!Array.isArray(sales) || sales.length !== 1) throw new Error(`${sales?.length} sales`);
-    saleNumber = sales[0].sale_number || sales[0].receipt_number || sales[0].id;
-    const [product] = await api('GET', `/sales/pos-products?search=${encodeURIComponent(PRODUCT.name)}`);
-    if (Number(product.stock) !== PRODUCT.stock - 1) throw new Error(`stock ${product.stock}, want ${PRODUCT.stock - 1}`);
-    return `sale ${saleNumber}, ${product.stock} left`;
-  });
+  await pageTour('FREE');
 
-  // 5. Every main page
-  await step(`all ${ROUTES.length} main pages open`, async () => {
-    await page.keyboard.press('Escape');
-    const broken = [];
-    const locked = [];
-    const lockedText = {};
-    for (const route of ROUTES) {
-      await go(route);
-      // Without toasts: one can still show from the page before
-      const text = await page.evaluate(() => {
-        let all = document.body.innerText;
-        for (const toast of document.querySelectorAll('[role="status"]')) all = all.replace(toast.innerText, '');
-        return all.replace(/\s+/g, ' ');
-      });
-      if (ERROR_PAGE.test(text)) {
-        broken.push(route);
-        await screenshot(`error-page-${route}`);
-      }
-      // What the page shows (a refusal in the console can belong to the page before)
-      const match = LOCKED.exec(text);
-      if (match) {
-        locked.push(route);
-        lockedText[route] = text.slice(Math.max(0, match.index - 100), match.index + 60);
-      }
-    }
-    if (broken.length) throw new Error(`the error page on ${broken.join(', ')}`);
-    // A paid plan: only the pages of features it doesn't include stay locked,
-    // and each of those shows its upgrade page (not an empty page whose
-    // requests are refused)
-    const expected = PLAN && LOCKED_ON_PLAN[PLAN.code];
-    const missing = expected ? expected.filter((route) => !locked.includes(route)) : [];
-    if (missing.length) throw new Error(`no upgrade page on ${PLAN.code}: ${missing.join(', ')}`);
-    const unexpected = expected ? locked.filter((route) => !expected.includes(route)) : [];
-    if (unexpected.length) {
-      for (const route of unexpected) {
-        await go(route);
-        await screenshot(`locked-${route}`);
-      }
-      throw new Error(`locked on ${PLAN.code}: ${unexpected.map((route) => `${route} ("...${lockedText[route]}...")`).join(', ')}`);
-    }
-    return locked.length ? `locked on this plan: ${locked.join(', ')}` : 'none locked';
-  });
+  // 3. Standard: a sale by barcode and a backup
+  if (PLANS.includes('STANDARD')) {
+    await usePlan('STANDARD');
+    await licenceServerOutOfReach();
+    await pageTour('STANDARD');
 
-  // A paid plan with backups: one made now (Settings > Backups > Back up now)
-  if (PLAN?.features.backupRestore) {
-    await step('a backup is made', async () => {
+    await step('Standard: a sale at the till by barcode', async () => {
+      await tillSale({ byBarcode: true });
+      expected.sales += 1;
+      expected.stock -= 1;
+      await expectCounts();
+      return `${expected.sales} sales, ${expected.stock} left`;
+    });
+
+    await step('Standard: a backup is made', async () => {
       const made = await api('POST', '/backups');
       if (!made?.backup?.path || !fs.existsSync(made.backup.path)) throw new Error(`no backup file: ${JSON.stringify(made).slice(0, 200)}`);
+      backup = { path: made.backup.path, sales: expected.sales, stock: expected.stock, plan: 'STANDARD' };
       return `${made.backup.name}, ${made.backup.sizeBytes} bytes`;
+    });
+  }
+
+  // 4. Professional: a refund, a prescription dispensed at the till
+  if (PLANS.includes('PROFESSIONAL')) {
+    await usePlan('PROFESSIONAL');
+    if (!PLANS.includes('STANDARD')) await licenceServerOutOfReach();
+    await pageTour('PROFESSIONAL');
+
+    await step('Professional: a refund on the Sales page', async () => {
+      await go('/sales');
+      await fill('Search by receipt number, customer name or phone...', firstSale);
+      await waitForText(new RegExp(firstSale), 20000);
+      await page.waitForFunction(() => document.querySelectorAll('button[title="Process Refund"]').length === 1, { timeout: 20000, polling: 250 });
+      await clickOn('button[title="Process Refund"]');
+      await waitForText(/Select Items to Refund/, 20000);
+      await typeInto('::-p-xpath(//label[contains(., "Qty to return")]/following::input[1])', '1');
+      const reason = await page.$('::-p-xpath(//select[option[text()="Select a reason..."]])');
+      await reason.select('customer_request');
+      // The server's amount, then the button
+      await page.waitForFunction(
+        () => /GHS/.test(document.querySelector('[data-testid="refund-total"]')?.innerText || '') &&
+          [...document.querySelectorAll('button')].some((button) => button.innerText.trim() === 'Process Refund' && !button.disabled),
+        { timeout: 20000, polling: 250 }
+      );
+      await screenshot('refund-dialog');
+      await clickButton('Process Refund');
+      await waitForText(/Refund Processed/, 20000);
+      await page.keyboard.press('Escape');
+      expected.stock += 1;
+      await expectCounts();
+      const [sale] = await api('GET', `/sales?search=${encodeURIComponent(firstSale)}`);
+      if (sale?.status !== 'refunded') throw new Error(`the sale is ${sale?.status}`);
+      return `${firstSale} refunded (GHS ${PRODUCT.price}), the unit back in stock: ${expected.stock}`;
+    });
+
+    await step('Professional: a prescription dispensed at the till', async () => {
+      const prescription = await api('POST', '/prescriptions', {
+        patient_name: 'E2E Walk-in Patient',
+        prescriber_name: 'Dr E2E',
+        items: [{ product_id: productId, quantity: 2 }],
+      });
+      // The Prescriptions page's "Dispense at the Till"
+      await go(`/pos?prescription=${prescription.id}`);
+      await waitForText(new RegExp(prescription.prescription_number), 20000);
+      await page.waitForFunction(
+        () => [...document.querySelectorAll('button')].some((button) => /Proceed to Payment/.test(button.innerText) && !button.disabled),
+        { timeout: 20000, polling: 250 }
+      );
+      await screenshot('prescription-in-cart');
+      await clickButton('Proceed to Payment');
+      await typeInto('::-p-xpath(//label[contains(., "Amount Tendered")]/following::input[1])', '50');
+      await clickButton('Complete Sale');
+      await waitForText(/Sale completed successfully|Receipt/i, 30000);
+      await page.keyboard.press('Escape');
+      expected.sales += 1;
+      expected.stock -= 2;
+      await expectCounts();
+      const after = await api('GET', `/prescriptions/${prescription.id}`);
+      if (after.status !== 'dispensed') throw new Error(`the prescription is ${after.status}`);
+      return `${prescription.prescription_number} dispensed (2 units), ${expected.stock} left`;
+    });
+  }
+
+  // 5. Enterprise: stock returned to a supplier
+  if (PLANS.includes('ENTERPRISE')) {
+    await usePlan('ENTERPRISE');
+    if (!PLANS.includes('STANDARD') && !PLANS.includes('PROFESSIONAL')) await licenceServerOutOfReach();
+    await pageTour('ENTERPRISE');
+
+    await step('Enterprise: stock returned to a supplier on the Accounts Payable page', async () => {
+      await api('POST', '/suppliers', { name: 'E2E Supplier Ltd', phone: '0200000000' });
+      await go('/accounts-payable');
+      await clickButton('Returns to Suppliers');
+      await clickButton('Return Stock to a Supplier');
+      await clickOn('input[placeholder="Search suppliers..."]');
+      await fill('Search suppliers...', 'E2E Supplier');
+      await clickOn('[role="option"]::-p-text(E2E Supplier Ltd)');
+      await fill('e.g. Short expiry, damaged in delivery', 'Damaged in delivery');
+      await fill('Search product or batch...', PRODUCT.batch);
+      await clickOn(`button::-p-text(${PRODUCT.batch})`);
+      await waitForText(/Credit: GHS 5\.00/, 10000);
+      await screenshot('supplier-return');
+      await clickButton('Record Return');
+      await waitForText(/recorded/i, 20000);
+      expected.stock -= 1;
+      await expectCounts();
+      const [returned] = await api('GET', '/supplier-returns');
+      return `${returned.return_number}: 1 unit, GHS ${returned.total_credit.toFixed(2)} credit; ${expected.stock} left`;
     });
   }
 
@@ -562,7 +757,7 @@ async function main() {
   }
   watch(page);
 
-  await step('started again: the same pharmacy, its sale and stock kept', async () => {
+  await step('started again: the same pharmacy, its sales, stock and plan', async () => {
     // Still signed in (the session outlives a restart) or the sign-in page;
     // never the first-run wizard
     await waitForText(/sign in|Dashboard|How do you want to start/i, 60000);
@@ -570,22 +765,40 @@ async function main() {
     if (/sign in/i.test(await bodyText()) && !(await page.evaluate(() => localStorage.getItem('auth_token')))) {
       await signIn();
     }
-    const sales = await api('GET', '/sales?limit=10');
-    if (sales?.length !== 1) throw new Error(`${sales?.length} sales`);
-    const [product] = await api('GET', `/sales/pos-products?search=${encodeURIComponent(PRODUCT.name)}`);
-    if (Number(product.stock) !== PRODUCT.stock - 1) throw new Error(`stock ${product.stock}`);
-    // The Sales page lists it
+    await expectCounts();
+    // The Sales page lists the first sale
     await go('/sales');
-    await waitForText(new RegExp(String(saleNumber)), 20000);
+    await waitForText(new RegExp(String(firstSale)), 20000);
     await screenshot('second-run-sales');
-    let plan = '';
-    if (PLAN) {
-      const current = await api('GET', '/licenses/current');
-      if (planOf(current) !== PLAN.code) throw new Error(`the plan is ${current?.plan_code} after the restart`);
-      plan = `, still ${planOf(current)}`;
-    }
-    return `${saleNumber} on the Sales page, ${product.stock} in stock${plan}`;
+    const current = await api('GET', '/licenses/current');
+    const plan = PLANS.length ? PLANS[PLANS.length - 1] : null;
+    if (plan && planOf(current) !== plan) throw new Error(`the plan is ${current?.plan_code} after the restart`);
+    return `${expected.sales} sales, ${expected.stock} in stock${plan ? `, still ${plan}` : ''}`;
   });
+
+  // 7. The Standard backup restored (Settings > Backup & Restore asks for the
+  // file in Windows' file chooser, which can't be driven: the same request)
+  if (backup) {
+    await step('the Standard backup restored: its sales, stock and plan come back', async () => {
+      await api('POST', '/backups/restore', { path: backup.path, password: ADMIN.password });
+      // Everyone signs in again after a restore
+      await page.evaluate(() => {
+        window.location.hash = '#/';
+      });
+      await page.reload();
+      await waitForText(/sign in|Dashboard/i, 60000);
+      if (/sign in/i.test(await bodyText())) await signIn();
+      expected.sales = backup.sales;
+      expected.stock = backup.stock;
+      await expectCounts();
+      const current = await api('GET', '/licenses/current');
+      if (planOf(current) !== backup.plan) throw new Error(`the plan is ${current?.plan_code}`);
+      await go('/');
+      if (ERROR_PAGE.test(await bodyText())) throw new Error('the error page shows');
+      await screenshot('restored');
+      return `${expected.sales} sales, ${expected.stock} in stock, ${backup.plan} again`;
+    });
+  }
 
   await step('no page threw an error', async () => {
     if (pageErrors.length) throw new Error(pageErrors.slice(0, 5).join(' | '));
@@ -598,9 +811,9 @@ async function main() {
 
 let failed = false;
 const timer = setTimeout(() => {
-  log('FAIL the test took longer than 15 minutes');
+  log('FAIL the test took longer than 30 minutes');
   process.exit(1);
-}, 15 * 60 * 1000);
+}, 30 * 60 * 1000);
 try {
   await main();
 } catch (error) {

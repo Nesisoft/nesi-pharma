@@ -438,6 +438,15 @@ async function verifyPackage(resourcesDir) {
   if (!fs.existsSync(nodeExecutable)) {
     throw new Error(`Bundled Node.js not found at ${nodeExecutable} (run npm run download:node)`);
   }
+  // The real-app test's CI build trusts a throwaway licence key
+  // (e2e/ci-test-licence-key.js); a release never may
+  const trustedKeys = fs.readFileSync(path.join(backendDir, 'src', 'constants', 'licencePublicKeys.js'), 'utf8');
+  if (trustedKeys.includes('E2E-TEST-KEY')) {
+    throw new Error(
+      'backend/src/constants/licencePublicKeys.js trusts a real-app test key (E2E-TEST-KEY). ' +
+        'Remove that line (git checkout the file) before building a release.'
+    );
+  }
 
   console.log(`Verifying packaged backend in ${resourcesDir}`);
   await verifyBackend(nodeExecutable, backendDir);

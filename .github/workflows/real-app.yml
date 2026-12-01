@@ -1,9 +1,12 @@
 # The real-app test (e2e/real-app.js) on Windows: the packaged app, built as
 # the installer is (fuses and all) but without the release-only package check
 # (it needs the licence signing key, which never leaves the release PC), then
-# set up, sold from, toured and restarted through its own screens.
-# The free plan only: a paid plan's test licence is signed with that key, so
-# run those on the release PC (npm run test:e2e -- --plan=professional).
+# set up, sold from, toured and restarted through its own screens, on the free,
+# Standard, Professional and Enterprise plans in turn (each feature on the plan
+# that has it: owner's decision).
+# The paid plans' test licences are signed with a throwaway key made on the
+# runner for this run (e2e/ci-test-licence-key.js), which only this run's build
+# trusts; the real signing key never comes here.
 # Windows minutes count double on a private repository, so this runs on pull
 # requests that change more than documents, and by hand (Actions > Run workflow).
 name: Real app test
@@ -48,6 +51,9 @@ jobs:
       - run: npm ci
       # The bundled Node.js (checksum checked) and the backend's packages
       - run: npm run electron:prepare
+      # A test licence key that only this run's build trusts (sets
+      # ADUROFIE_LICENCE_SIGNING_KEY_FILE for the test)
+      - run: node e2e/ci-test-licence-key.js
       - run: npm run build
       # release/win-unpacked: the installer's files, without the installer
       - run: npx electron-builder --win --dir --publish never --config e2e/electron-builder.config.cjs

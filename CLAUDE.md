@@ -31,17 +31,28 @@ pull requests that change more than `docs/` and `*.md`) builds `release/win-unpa
 installer does but with `e2e/electron-builder.config.cjs` (package.json `build` without the
 afterPack check, which needs the licence signing key), then drives the packaged app with
 puppeteer-core over `--remote-debugging-port`. It checks the fuses and a changed `app.asar`,
-then on a new data folder: the first-run wizard, sign-in, a cash sale at the till, every
-menu page (no error page), closing as Windows closes it, and a restart that keeps the data.
-It starts the app with `--host-resolver-rules` so it can't reach the licence server or anything
-else online. CI tests the free plan; `npm run test:e2e -- --plan=professional` (any plan code)
-on the PC with the signing key adds a 2-hour test licence for the test copy's PC id, checks the
-plan's pages are unlocked, adds a product by barcode at the till, and makes a backup. Run it
-locally after `npx electron-builder --win --dir --config e2e/electron-builder.config.cjs`;
-results, screenshots and logs go to `e2e-results/` (CI keeps them for 7 days when it fails).
-Screens it drives by placeholder or button text: the setup wizard, the sign-in page and the
-till's search, Proceed to Payment, Amount Tendered and Complete Sale. Renaming one of those
-breaks the test.
+then on one new data folder tests each feature on the plan that has it (owner's decision),
+upgrading as a pharmacy does: Free (the first-run wizard, sign-in, the product import with a
+pack size, a cash sale by name), Standard (a sale by barcode, a backup), Professional (a refund
+on the Sales page, a prescription dispensed at the till), Enterprise (stock returned to a
+supplier on Accounts Payable); on each plan every menu page opens (no error page) and exactly
+the plan's locked pages (`LOCKED_PAGES`) show an upgrade page. Then closing as Windows closes
+it, a restart that keeps the sales, stock and plan, and the Standard backup restored (through
+the API: Settings' restore needs Windows' file chooser). Sales and stock are checked after each
+step. It starts the app with `--host-resolver-rules` so it can't reach the licence server or
+anything else online. The paid plans' test licences (2 hours, the test copy's PC id) are signed
+with `ADUROFIE_LICENCE_SIGNING_KEY_FILE` or the release PC's key; in CI with a throwaway key
+that `e2e/ci-test-licence-key.js` makes on the runner and adds (marked `E2E-TEST-KEY`) to that
+checkout's `licencePublicKeys.js` only. It runs only on GitHub Actions, `signedLicences.test.js`
+fails if the committed list has another key, and `scripts/verify-package.js` refuses to
+package a marked list, so a release never trusts a test key. Without a key, outside CI, it tests
+the free plan only and says so; `--plans=standard,professional` picks the paid plans. Run it
+locally after `npx electron-builder --win --dir --config e2e/electron-builder.config.cjs`
+(about 8 minutes); results, screenshots and logs go to `e2e-results/` (CI keeps them for 7 days
+when it fails). Screens it drives by placeholder or button text: the setup wizard, the sign-in
+page, the till's search, Proceed to Payment, Amount Tendered and Complete Sale, the Sales
+page's search, Process Refund, Qty to return and Refund Reason, and the supplier return form.
+Renaming one of those breaks the test.
 
 ## Architecture
 
