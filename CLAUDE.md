@@ -396,8 +396,13 @@ breaks the test.
     value until the plan is next applied. A page must not ask for a feature the plan lacks
     (Reports loads only unlocked tabs; the till's customer picker, held carts, cart discount
     and Split Payment follow Customers, Cart Holding, Discounts and Multi-Payment; the
-    scanners on the till, Add Stock and Goods Receiving follow Barcode Scanning). A new route
-    of a feature gets `requireFeature` too. Tests: `startTestServer()` stores a full plan (`plan: 'full'`);
+    scanners on the till, Add Stock and Goods Receiving follow Barcode Scanning). A page that
+    belongs to one feature shows its upgrade page when the plan lacks it, also when opened
+    without the menu: Customers, Prescriptions, Suppliers, Purchase Orders, Goods Receiving and
+    Supplier Invoices are wrapped in `PlanFeaturePage` in `src/router.jsx` (nothing renders
+    until the features are read); Accounts Payable, Expenses, Stock Take, Cash Reconciliation
+    and the alert pages show `FeatureUpgradePage` themselves. A new page of a feature gets one
+    of the two. A new route of a feature gets `requireFeature` too. Tests: `startTestServer()` stores a full plan (`plan: 'full'`);
     licence, plan and backup tests pass `plan: 'free'`; another organization in a test gets
     one with `t.fullPlanFor(organizationId)`.
   - The licence key is for admins only: activating and deactivating are admin only, and
