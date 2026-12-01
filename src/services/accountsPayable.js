@@ -37,6 +37,8 @@ export const createSupplierReturn = async ({ supplierId, reason, creditNoteNumbe
 				inventory_id: line.inventoryId,
 				quantity: Number(line.quantity),
 				...(line.unitCost === "" || line.unitCost === null || line.unitCost === undefined ? {} : { unit_cost: Number(line.unitCost) }),
+				// Quantity and unit cost per pack (pack sizes)
+				...(line.packId ? { pack_id: line.packId } : {}),
 			})),
 			apply_to_invoice_id: applyToInvoiceId || undefined,
 		})

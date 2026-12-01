@@ -227,6 +227,21 @@ describe('pack sizes (selling by the tablet, strip or pack)', () => {
     expect(cartLineKey('p', { inventory_id: 'inv' }, 'pk')).toBe('inv#pk');
     expect(cartLineKey('p', { inventory_id: 'inv' }, null)).toBe('inv');
   });
+
+  it('adds batches chosen in the batch picker in their unit', () => {
+    const other = { inventory_id: 'inv-u', batch_number: 'U1', stock: 40, price: 0.3 };
+    const { items, added, rejected } = addCartBatches([], { ...tabs, batches: [batch, other] }, [
+      { ...batch, quantity: 2, pack },
+      { ...other, quantity: 3, pack: strip },
+    ]);
+    expect(items.map((line) => [line.batch_number, line.pack?.name, line.quantity, line.price])).toEqual([
+      ['T1', 'Pack', 2, 20],
+      ['U1', 'Strip', 3, 3],
+    ]);
+    expect([added.length, rejected.length]).toEqual([2, 0]);
+    // 5 Strips are 50 of U1's 40 tablets
+    expect(addCartBatches([], tabs, [{ ...other, quantity: 5, pack: strip }]).rejected).toHaveLength(1);
+  });
 });
 
 describe('fefoBatchesFor (dispensing what is left of a prescription)', () => {

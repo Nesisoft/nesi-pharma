@@ -34,6 +34,8 @@ describe('Accounts payable service', () => {
       lines: [
         { inventoryId: 'b1', quantity: '3', unitCost: '' },
         { inventoryId: 'b2', quantity: '1', unitCost: '2.5' },
+        // In packs: quantity and credit per pack
+        { inventoryId: 'b3', quantity: '2', unitCost: '17', packId: 'pack-100' },
       ],
       applyToInvoiceId: 'i1',
     });
@@ -45,6 +47,7 @@ describe('Accounts payable service', () => {
       items: [
         { inventory_id: 'b1', quantity: 3 },
         { inventory_id: 'b2', quantity: 1, unit_cost: 2.5 },
+        { inventory_id: 'b3', quantity: 2, unit_cost: 17, pack_id: 'pack-100' },
       ],
       apply_to_invoice_id: 'i1',
     });

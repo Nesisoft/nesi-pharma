@@ -3,10 +3,16 @@ import { Modal, Button, Badge } from '@/components/common';
 import { Package, Calendar, AlertTriangle, CheckCircle } from 'lucide-react';
 import { format, differenceInDays, parseISO } from 'date-fns';
 import { formatCurrency, toPesewas, fromPesewas, multiply, sum } from '@/utils/money';
+import { packLabel, packPriceCedis, stockInPacks, unitNameOf } from '@/utils/packSizes';
+
+// The smallest units one of a selected batch's units holds (its pack's size, or 1)
+const sizeOf = (selected) => (selected?.pack ? Number(selected.pack.size) : 1);
 
 /**
  * BatchSelectionModal - Allows users to select which batch to sell from
- * when a product has multiple inventory batches
+ * when a product has multiple inventory batches. Each selected batch is sold
+ * in the product's smallest unit or one of its packs (pack sizes): its
+ * quantity counts that unit, never more than the batch holds.
  */
 export const BatchSelectionModal = ({
     isOpen,
@@ -52,27 +58,41 @@ export const BatchSelectionModal = ({
             if (isSelected) {
                 return prev.filter((b) => b.inventory_id !== batch.inventory_id);
             }
-            return [...prev, { ...batch, quantity: 1 }];
+            return [...prev, { ...batch, quantity: 1, pack: null }];
         });
+    };
+
+    // The most of a unit (pack) a batch holds: at least 1
+    const maxOf = (inventoryId, pack) => {
+        const batch = sortedBatches.find((b) => b.inventory_id === inventoryId);
+        return Math.max(1, Math.floor((Number(batch?.stock) || 1) / (pack ? Number(pack.size) : 1)));
     };
 
     // Handle quantity change for a selected batch
     const handleQuantityChange = (inventoryId, quantity) => {
-        const batch = sortedBatches.find((b) => b.inventory_id === inventoryId);
-        const maxQty = batch?.stock || 1;
-        const newQty = Math.min(Math.max(1, quantity), maxQty);
-
         setSelectedBatches((prev) =>
             prev.map((b) =>
-                b.inventory_id === inventoryId ? { ...b, quantity: newQty } : b
+                b.inventory_id === inventoryId ? { ...b, quantity: Math.min(Math.max(1, quantity), maxOf(inventoryId, b.pack)) } : b
             )
         );
     };
 
-    // Calculate total selected quantity
+    // Sell a selected batch in another unit (a pack, or '' for the smallest unit)
+    const handlePackChange = (inventoryId, packId) => {
+        const pack = (product?.packs || []).find((row) => row.id === packId) || null;
+        setSelectedBatches((prev) =>
+            prev.map((b) =>
+                b.inventory_id === inventoryId ? { ...b, pack, quantity: Math.min(b.quantity || 1, maxOf(inventoryId, pack)) } : b
+            )
+        );
+    };
+
+    // Calculate total selected quantity, in the smallest unit
     const totalSelectedQuantity = useMemo(() => {
-        return selectedBatches.reduce((sum, b) => sum + (b.quantity || 0), 0);
+        return selectedBatches.reduce((sum, b) => sum + (b.quantity || 0) * sizeOf(b), 0);
     }, [selectedBatches]);
+    // The product's unit (Tablet); "units" for one without
+    const unit = product?.unit_of_measure ? unitNameOf(product) : 'units';
 
     // Handle confirm selection
     const handleConfirm = () => {
@@ -131,7 +151,10 @@ export const BatchSelectionModal = ({
                                 </p>
                             )}
                             <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
-                                Total Available: <span className="font-medium">{product.stock}</span> units
+                                Total Available: <span className="font-medium">{product.stock}</span> {unit}
+                                {stockInPacks(product.stock, product) && (
+                                    <span className="text-slate-500"> ({stockInPacks(product.stock, product)})</span>
+                                )}
                             </p>
                         </div>
                     </div>
@@ -233,13 +256,30 @@ export const BatchSelectionModal = ({
                                             className="flex items-center gap-2"
                                             onClick={(e) => e.stopPropagation()}
                                         >
+                                            {product.packs?.length > 0 && (
+                                                <select
+                                                    aria-label={`Unit for batch ${batch.batch_number}`}
+                                                    value={selectedBatch?.pack?.id || ''}
+                                                    onChange={(e) => handlePackChange(batch.inventory_id, e.target.value)}
+                                                    className="px-1.5 py-1 border border-slate-300 dark:border-slate-600 rounded text-sm bg-white dark:bg-slate-700"
+                                                >
+                                                    <option value="">{unit}</option>
+                                                    {product.packs
+                                                        .filter((pack) => Number(pack.size) <= Number(batch.stock))
+                                                        .map((pack) => (
+                                                            <option key={pack.id} value={pack.id}>
+                                                                {packLabel(pack)} {formatCurrency(packPriceCedis(batch.price, pack))}
+                                                            </option>
+                                                        ))}
+                                                </select>
+                                            )}
                                             <label className="text-sm text-slate-600 dark:text-slate-300">
                                                 Qty:
                                             </label>
                                             <input
                                                 type="number"
                                                 min="1"
-                                                max={batch.stock}
+                                                max={maxOf(batch.inventory_id, selectedBatch?.pack)}
                                                 value={selectedBatch?.quantity || 1}
                                                 onChange={(e) =>
                                                     handleQuantityChange(
@@ -270,13 +310,13 @@ export const BatchSelectionModal = ({
                     <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-3">
                         <div className="flex items-center justify-between">
                             <span className="text-sm text-green-800 dark:text-green-200">
-                                Selected: {totalSelectedQuantity} units from{' '}
+                                Selected: {totalSelectedQuantity} {unit} from{' '}
                                 {selectedBatches.length} batch(es)
                             </span>
                             <span className="font-medium text-green-800 dark:text-green-200">
                                 Total:{' '}
                                 {formatCurrency(
-                                    fromPesewas(sum(selectedBatches.map((b) => multiply(toPesewas(b.price), b.quantity))))
+                                    fromPesewas(sum(selectedBatches.map((b) => multiply(toPesewas(packPriceCedis(b.price, b.pack)), b.quantity))))
                                 )}
                             </span>
                         </div>
@@ -293,7 +333,7 @@ export const BatchSelectionModal = ({
                         onClick={handleConfirm}
                         disabled={selectedBatches.length === 0}
                     >
-                        Add to Cart ({totalSelectedQuantity} units)
+                        Add to Cart ({totalSelectedQuantity} {unit})
                     </Button>
                 </div>
             </div>

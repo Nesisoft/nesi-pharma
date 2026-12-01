@@ -7,6 +7,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useServerList } from '@/hooks/useServerList';
 import { formatCurrency } from '@/utils/money';
+import { stockInPacks, changeInPacks, packsBiggestFirst, packCountTexts, quantityFromPackCounts, packLabel, unitNameOf } from '@/utils/packSizes';
 import {
   STOCK_TAKE_STATUS_LABELS,
   VARIANCE_REASONS,
@@ -385,14 +386,20 @@ function StockTakeDetail({ id, onBack }) {
         </div>
       ),
     },
-    ...(hidden ? [] : [{ header: 'Expected', render: (line) => line.expected_quantity }]),
+    ...(hidden ? [] : [{ header: 'Expected', render: (line) => <InPacks quantity={line.expected_quantity} line={line} /> }]),
     {
       header: 'Counted',
       render: (line) =>
         countEditable ? (
-          <CountInput key={line.id} line={line} onSave={saveLine} />
+          line.packs?.length > 0 ? (
+            <PackCountInput key={line.id} line={line} onSave={saveLine} />
+          ) : (
+            <CountInput key={line.id} line={line} onSave={saveLine} />
+          )
+        ) : line.counted_quantity === null ? (
+          <span className="text-slate-400">Not counted</span>
         ) : (
-          <span>{line.counted_quantity === null ? <span className="text-slate-400">Not counted</span> : line.counted_quantity}</span>
+          <InPacks quantity={line.counted_quantity} line={line} />
         ),
     },
     ...(hidden
@@ -401,9 +408,12 @@ function StockTakeDetail({ id, onBack }) {
           {
             header: 'Difference',
             render: (line) => (
-              <span className={`font-semibold ${line.variance > 0 ? 'text-green-600' : line.variance < 0 ? 'text-red-600' : ''}`}>
-                {formatChange(line.variance)}
-              </span>
+              <div>
+                <span className={`font-semibold ${line.variance > 0 ? 'text-green-600' : line.variance < 0 ? 'text-red-600' : ''}`}>
+                  {formatChange(line.variance)}
+                </span>
+                {changeInPacks(line.variance, line) && <p className="text-xs text-slate-500">{changeInPacks(line.variance, line)}</p>}
+              </div>
             ),
           },
         ]),
@@ -577,6 +587,91 @@ function SummaryCard({ label, value, hint, tone }) {
 const inputClass =
   'w-full rounded-lg border px-3 py-1.5 text-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500';
 
+// A count-in-packs box: narrow, so a line's boxes sit side by side
+const packBoxClass = `${inputClass.replace('w-full ', '')} w-20`;
+
+/** Enter in a count box moves to the next one (the last one: done) */
+function nextCountBox(event) {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  const boxes = [...document.querySelectorAll('[data-testid="count-input"]')];
+  const next = boxes[boxes.indexOf(event.currentTarget) + 1];
+  if (next) next.focus();
+  else event.currentTarget.blur();
+}
+
+/** A quantity of the smallest unit, and in packs below it when the product has packs */
+function InPacks({ quantity, line }) {
+  if (quantity === null || quantity === undefined) return <span>-</span>;
+  const packs = stockInPacks(quantity, line);
+  return (
+    <div>
+      <span>{quantity}</span>
+      {packs && <p className="text-xs text-slate-500">{packs}</p>}
+    </div>
+  );
+}
+
+/**
+ * The count of a product with packs (owner's decision): one box per pack,
+ * biggest first, and one for loose units, added up in the smallest unit and
+ * saved when the focus leaves the line's boxes; Enter moves to the next box.
+ */
+export function PackCountInput({ line, onSave }) {
+  const [texts, setTexts] = useState(() => packCountTexts(line.counted_quantity, line));
+  const [lastSaved, setLastSaved] = useState(line.counted_quantity);
+  const [error, setError] = useState(false);
+  const unit = unitNameOf(line);
+  const total = quantityFromPackCounts(texts, line);
+
+  const commit = async (event) => {
+    // Still in this line's boxes
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    const value = quantityFromPackCounts(texts, line);
+    if (value === undefined) {
+      setError(true);
+      return;
+    }
+    setError(false);
+    if (value === lastSaved) return;
+    try {
+      await onSave(line, { counted_quantity: value });
+      setLastSaved(value);
+    } catch (saveError) {
+      setError(true);
+      toast.error(saveError.message || 'Could not save the count');
+    }
+  };
+
+  const box = (key, label, ariaLabel, inputMode) => (
+    <label key={key} className="flex flex-col text-xs text-slate-500 dark:text-slate-400">
+      <span>{label}</span>
+      <input
+        type="text"
+        inputMode={inputMode}
+        value={texts[key]}
+        onChange={(e) => setTexts({ ...texts, [key]: e.target.value })}
+        onKeyDown={nextCountBox}
+        aria-label={ariaLabel}
+        data-testid="count-input"
+        className={`${packBoxClass} ${error ? 'border-red-500' : 'border-slate-300 dark:border-slate-600'}`}
+      />
+    </label>
+  );
+
+  return (
+    <div className="flex flex-wrap items-end gap-2" onBlur={commit} data-testid="pack-count">
+      {packsBiggestFirst(line).map((pack) =>
+        box(pack.id, packLabel(pack), `${pack.name}s of ${line.product_name} batch ${line.batch_number}`, 'numeric')
+      )}
+      {box('rest', unit, `Loose ${unit} of ${line.product_name} batch ${line.batch_number}`, 'decimal')}
+      {total !== null && total !== undefined && (
+        <span className="pb-2 text-xs text-slate-500" data-testid="pack-count-total">= {total} {unit}</span>
+      )}
+    </div>
+  );
+}
+
 /** The counted quantity of a line: saved when the box loses focus; Enter moves to the next box */
 function CountInput({ line, onSave }) {
   const initial = line.counted_quantity === null ? '' : String(line.counted_quantity);
@@ -601,15 +696,6 @@ function CountInput({ line, onSave }) {
     }
   };
 
-  const nextBox = (event) => {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    const boxes = [...document.querySelectorAll('[data-testid="count-input"]')];
-    const next = boxes[boxes.indexOf(event.currentTarget) + 1];
-    if (next) next.focus();
-    else event.currentTarget.blur();
-  };
-
   return (
     <input
       type="text"
@@ -617,7 +703,7 @@ function CountInput({ line, onSave }) {
       value={text}
       onChange={(e) => setText(e.target.value)}
       onBlur={commit}
-      onKeyDown={nextBox}
+      onKeyDown={nextCountBox}
       aria-label={`Counted quantity of ${line.product_name} batch ${line.batch_number}`}
       data-testid="count-input"
       className={`${inputClass} w-24 ${error ? 'border-red-500' : 'border-slate-300 dark:border-slate-600'}`}

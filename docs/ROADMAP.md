@@ -69,9 +69,11 @@ printed and PDF receipts) and product photos (Products, till cards). Later: supp
 invoices and delivery notes, expense receipts (needs PDF viewing), NHIS and insurance cards,
 licence documents with expiry reminders, recall and disposal evidence.
 
-Pack sizes shipped in 1.5.0 (selling, receiving and ordering in packs, migration 044).
-Follow-ups: pack sizes in the CSV import; returns to suppliers, stock takes and the Inventory
-list in packs (they count the smallest unit); choosing a pack in the batch picker.
+Pack sizes shipped in 1.5.0 (selling, receiving and ordering in packs, migration 044). Since
+then: the Inventory list, stock takes (packs plus loose units) and the till's batch picker in
+packs, and returns to suppliers in packs (migration 046). Follow-up: pack sizes in the CSV
+import (owner's decision: pack1_name, pack1_size, pack1_price, pack1_barcode... columns, up to
+5 packs).
 
 Pharmacist's review: the medicine classes and the till's pharmacist rule, batch holds and
 recalls, and dispensing prescriptions follow the owner's decisions and shipped in 1.5.0

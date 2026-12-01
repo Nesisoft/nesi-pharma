@@ -7,7 +7,9 @@ import { Landmark, Undo2, Plus, Search, Trash2, Eye, CircleDollarSign } from 'lu
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useServerList } from '@/hooks/useServerList';
-import { formatCurrency } from '@/utils/money';
+import { formatCurrency, toPesewas, fromPesewas, multiply, sum } from '@/utils/money';
+import { PackUnitPicker } from '@/components/features/PackUnitPicker';
+import { packFieldsOf, stockInPacks } from '@/utils/packSizes';
 import api from '@/api/client';
 import {
   AGING_COLUMNS,
@@ -259,12 +261,37 @@ function NewReturnModal({ isOpen, onClose, onCreated }) {
     getOpenInvoices(supplier.id).then(setInvoices).catch(() => setInvoices([]));
   }, [supplier]);
 
+  // A line counts the product's smallest unit or one of its packs (packId):
+  // the quantity and the credit are per that unit; the batch's cost is per
+  // smallest unit (hidden from users who may not see costs: the server uses it)
   const addBatch = (batch) => {
     if (lines.some((line) => line.inventoryId === batch.id)) return;
-    setLines([...lines, { inventoryId: batch.id, label: `${batch.product_name} - ${batch.batch_number}`, stock: Number(batch.quantity_in_stock), quantity: '1', unitCost: batch.cost_price ?? '' }]);
+    setLines([
+      ...lines,
+      {
+        inventoryId: batch.id,
+        label: `${batch.product_name} - ${batch.batch_number}`,
+        stock: Number(batch.quantity_in_stock),
+        product: packFieldsOf(batch),
+        packId: '',
+        batchCost: batch.cost_price ?? null,
+        quantity: '1',
+        unitCost: batch.cost_price ?? '',
+      },
+    ]);
   };
   const setLine = (index, field, value) => setLines(lines.map((line, i) => (i === index ? { ...line, [field]: value } : line)));
-  const credit = lines.reduce((total, line) => total + (Number(line.quantity) || 0) * (Number(line.unitCost) || 0), 0);
+  // Another unit: the credit per unit becomes the batch's cost for it
+  const setLinePack = (index, packId) =>
+    setLines(
+      lines.map((line, i) => {
+        if (i !== index) return line;
+        const pack = line.product.packs.find((row) => row.id === packId) || null;
+        const unitCost = line.batchCost === null ? '' : String(fromPesewas(multiply(toPesewas(line.batchCost), pack ? pack.size : 1)));
+        return { ...line, packId, unitCost };
+      })
+    );
+  const credit = fromPesewas(sum(lines.map((line) => multiply(toPesewas(Number(line.unitCost) || 0), Number(line.quantity) || 0))));
 
   const save = async () => {
     if (!supplier || !reason.trim() || lines.length === 0) {
@@ -339,14 +366,36 @@ function NewReturnModal({ isOpen, onClose, onCreated }) {
               <div className="space-y-2" data-testid="return-lines">
                 {lines.map((line, index) => (
                   <div key={line.inventoryId} className="grid grid-cols-12 gap-2 items-end">
-                    <p className="col-span-5 text-sm pb-2">{line.label} <span className="text-slate-500">({line.stock} in stock)</span></p>
+                    <p className="col-span-5 text-sm pb-2">
+                      {line.label}{' '}
+                      <span className="text-slate-500">
+                        ({line.stock} in stock{stockInPacks(line.stock, line.product) ? `: ${stockInPacks(line.stock, line.product)}` : ''})
+                      </span>
+                    </p>
                     <div className="col-span-3">
                       <Input label="Quantity" type="number" min="0" value={line.quantity} onChange={(e) => setLine(index, 'quantity', e.target.value)} />
                     </div>
                     <div className="col-span-3">
-                      <Input label="Credit per unit (GHS)" type="number" min="0" step="0.01" value={line.unitCost} onChange={(e) => setLine(index, 'unitCost', e.target.value)} />
+                      <Input
+                        label={`Credit per ${line.packId ? line.product.packs.find((row) => row.id === line.packId)?.name || 'pack' : 'unit'} (GHS)`}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={line.unitCost}
+                        onChange={(e) => setLine(index, 'unitCost', e.target.value)}
+                      />
                     </div>
                     <Button className="col-span-1 mb-1" variant="ghost" size="sm" icon={Trash2} title="Remove" onClick={() => setLines(lines.filter((_, i) => i !== index))} />
+                    {line.product.packs.length > 0 && (
+                      <PackUnitPicker
+                        label="Returned in"
+                        product={line.product}
+                        packId={line.packId}
+                        quantity={line.quantity}
+                        onChange={(packId) => setLinePack(index, packId)}
+                        withSellingPrice={false}
+                      />
+                    )}
                   </div>
                 ))}
                 <p className="text-right font-semibold">Credit: {formatCurrency(credit)}</p>
@@ -423,14 +472,14 @@ function ReturnDetailModal({ id, canApply, onClose, onChanged }) {
           </div>
           <table className="w-full text-sm">
             <thead className="text-left text-slate-500">
-              <tr><th className="py-1">Product</th><th>Batch</th><th className="text-right">Quantity</th><th className="text-right">Credit per unit</th><th className="text-right">Credit</th></tr>
+              <tr><th className="py-1">Product</th><th>Batch</th><th className="text-right">Quantity</th><th className="text-right">Credit per unit or pack</th><th className="text-right">Credit</th></tr>
             </thead>
             <tbody>
               {detail.items.map((item) => (
                 <tr key={item.id} className="border-t border-slate-100 dark:border-slate-700">
                   <td className="py-1">{item.product_name}</td>
                   <td className="font-mono text-xs">{item.batch_number}</td>
-                  <td className="text-right">{Number(item.quantity)}</td>
+                  <td className="text-right">{Number(item.quantity)}{Number(item.pack_size) > 1 ? ` x ${item.pack_name} (${Number(item.pack_size)})` : ''}</td>
                   <td className="text-right">{formatCurrency(item.unit_cost)}</td>
                   <td className="text-right">{formatCurrency(item.line_total)}</td>
                 </tr>

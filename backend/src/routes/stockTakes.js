@@ -43,6 +43,7 @@ import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { roundQuantity } from '../services/stockMovements.js';
 import { fromDb, toApi } from '../utils/moneyDb.js';
 import { multiply, sum } from '../constants/money.js';
+import { withPacks } from '../services/productPacks.js';
 
 const router = express.Router();
 
@@ -332,7 +333,9 @@ router.get('/:id', requirePermission(COUNT, APPROVE), async (req, res, next) => 
 
 // GET /api/v1/stock-takes/:id/lines - the count sheet, by product name.
 // ?search= (product, generic name, batch), ?filter=uncounted|counted|variance
-// (variance not while the expected quantities are hidden).
+// (variance not while the expected quantities are hidden). Each line carries
+// its product's unit_of_measure and packs: the app counts in packs plus loose
+// units and sends the total in the smallest unit.
 router.get('/:id/lines', requirePermission(COUNT, APPROVE), async (req, res, next) => {
   try {
     const take = await findTake(db, req, req.params.id);
@@ -365,6 +368,7 @@ router.get('/:id/lines', requirePermission(COUNT, APPROVE), async (req, res, nex
         'l.*',
         'p.name as product_name',
         'p.generic_name',
+        'p.unit_of_measure',
         'i.expiry_date',
         'i.quantity_in_stock as current_quantity',
         'i.cost_price',
@@ -386,6 +390,7 @@ router.get('/:id/lines', requirePermission(COUNT, APPROVE), async (req, res, nex
         product_id: row.product_id,
         product_name: row.product_name,
         generic_name: row.generic_name,
+        unit_of_measure: row.unit_of_measure || null,
         batch_number: row.batch_number,
         expiry_date: row.expiry_date ?? null,
         expected_quantity: hidden ? null : expected,
@@ -399,7 +404,7 @@ router.get('/:id/lines', requirePermission(COUNT, APPROVE), async (req, res, nex
         applied_quantity: row.applied_quantity === null ? null : Number(row.applied_quantity),
       };
     });
-    res.json({ ...paginatedResponse(data, Number(count) || 0, list.page, list.limit), expected_hidden: hidden });
+    res.json({ ...paginatedResponse(await withPacks(db, data, 'product_id'), Number(count) || 0, list.page, list.limit), expected_hidden: hidden });
   } catch (error) {
     handleRouteError(error, res, next);
   }

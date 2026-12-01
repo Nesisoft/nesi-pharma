@@ -48,6 +48,52 @@ export function stockInPacks(quantity, product) {
   return parts.join(' + ');
 }
 
+/** A change of stock in packs ("-1 Strip + 2 Tablet"), or null when the product has no packs */
+export function changeInPacks(change, product) {
+  const amount = Number(change);
+  if (!Number.isFinite(amount) || amount === 0) return null;
+  const text = stockInPacks(Math.abs(amount), product);
+  return text === null ? null : `${amount < 0 ? '-' : '+'}${text}`;
+}
+
+/** A product's packs, biggest first: the boxes of a count in packs */
+export const packsBiggestFirst = (product) => [...(product?.packs || [])].sort((a, b) => b.size - a.size);
+
+/**
+ * The boxes of a count in packs plus loose units for a quantity of the
+ * smallest unit (null: not counted, all empty): { [packId]: text, rest: text },
+ * biggest packs first as packBreakdown splits it.
+ */
+export function packCountTexts(quantity, product) {
+  const texts = { rest: '' };
+  for (const pack of packsBiggestFirst(product)) texts[pack.id] = '';
+  if (quantity === null || quantity === undefined || quantity === '') return texts;
+  const { packs, rest } = packBreakdown(Number(quantity), product?.packs || []);
+  for (const { pack, count } of packs) texts[pack.id] = String(count);
+  texts.rest = String(Math.round(rest * 100) / 100);
+  return texts;
+}
+
+/**
+ * A count in packs plus loose units in the smallest unit: null when every box
+ * is empty (not counted), undefined when a box isn't a count (a pack count is
+ * a whole number, loose units have at most 2 decimals), else the total.
+ */
+export function quantityFromPackCounts(texts, product) {
+  const values = [...packsBiggestFirst(product).map((pack) => ({ pack, text: texts?.[pack.id] })), { pack: null, text: texts?.rest }];
+  const filled = values.filter(({ text }) => String(text ?? '').trim() !== '');
+  if (filled.length === 0) return null;
+  let total = 0;
+  for (const { pack, text } of filled) {
+    const raw = String(text).trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(raw)) return undefined;
+    const value = Number(raw);
+    if (pack && !Number.isInteger(value)) return undefined;
+    total += pack ? value * pack.size : value;
+  }
+  return Math.round(total * 100) / 100;
+}
+
 /** What a form row keeps of a chosen product to offer its packs (PackUnitPicker) */
 export const packFieldsOf = (product) => ({
   unit_of_measure: product?.unit_of_measure || '',
