@@ -71,9 +71,8 @@ licence documents with expiry reminders, recall and disposal evidence.
 
 Pack sizes shipped in 1.5.0 (selling, receiving and ordering in packs, migration 044). Since
 then: the Inventory list, stock takes (packs plus loose units) and the till's batch picker in
-packs, and returns to suppliers in packs (migration 046). Follow-up: pack sizes in the CSV
-import (owner's decision: pack1_name, pack1_size, pack1_price, pack1_barcode... columns, up to
-5 packs).
+packs, returns to suppliers in packs (migration 046), and pack sizes in the CSV import (new
+products only; changing existing products from a file is the import follow-up in section 1).
 
 Pharmacist's review: the medicine classes and the till's pharmacist rule, batch holds and
 recalls, and dispensing prescriptions follow the owner's decisions and shipped in 1.5.0

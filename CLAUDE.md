@@ -673,7 +673,13 @@ breaks the test.
   creates products and, for rows with a quantity, opening-stock batches with an
   `opening_stock` stock movement. It is all or nothing, `dryRun: true` is the screen's
   check step, and batches already in stock are skipped so a file can be imported twice.
-  Dates are day first (31/03/2027).
+  Dates are day first (31/03/2027). Pack sizes (owner's decision, 2026-12-01): columns
+  `pack1_name`, `pack1_size`, `pack1_price`, `pack1_barcode` ... up to `pack5_` (the sample file
+  shows 2; "Pack 1 Name" style headers work too), checked with the shared `packsProblem` and
+  saved for new products only (existing products keep theirs, with a warning; a later row of
+  a new product with other packs: the first row's, with a warning). A pack barcode can't be
+  another product's or pack's, in Products or in the file. A pack's own price needs
+  `inventory.edit_prices`, as on the product form (`summary.packPricesToSet`).
 - Money is stored as whole pesewas (12.50 cedis = 1250) since migration 029: the columns
   are still REAL, guard triggers refuse anything else (`MONEY_NOT_PESEWAS`), and
   `database_info.money_unit = 'pesewas'` marks it (checked at every start and after a

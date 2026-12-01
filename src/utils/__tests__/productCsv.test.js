@@ -75,4 +75,36 @@ describe('buildTemplateCsv', () => {
     expect(rows.find((row) => row.name === 'Cough Syrup 100ml').quantity).toBeUndefined();
     expect(rows.find((row) => row.name === 'Cough Syrup 100ml').category).toBe('Cough & Cold');
   });
+
+  it('shows two pack sizes, the same on each row of a product', () => {
+    expect(IMPORT_COLUMNS.filter((column) => column.pack).map((column) => column.header)).toEqual([
+      'pack1_name', 'pack1_size', 'pack1_price', 'pack1_barcode',
+      'pack2_name', 'pack2_size', 'pack2_price', 'pack2_barcode',
+    ]);
+    const { rows } = parse(buildTemplateCsv());
+    const paracetamol = rows.filter((row) => row.name === 'Paracetamol 500mg');
+    for (const row of paracetamol) {
+      expect([row.pack1_name, row.pack1_size, row.pack1_price, row.pack2_name, row.pack2_size, row.pack2_price]).toEqual(['Strip', '10', undefined, 'Pack', '100', '45.00']);
+    }
+    expect(rows.find((row) => row.name === 'Cough Syrup 100ml').pack1_name).toBeUndefined();
+  });
+});
+
+describe('pack columns', () => {
+  it('reads up to 5 packs, however the headers are written', () => {
+    const { rows, unknownColumns } = parse(
+      'name,unit,Pack 1 Name,Pack 1 Size,pack1_price,PACK1_BARCODE,pack 5 name,pack5_size,pack6_name\r\n' +
+        'Paracetamol,tablet,Strip,10,1.50,600 1,Box,500,Crate\r\n'
+    );
+    expect(rows[0]).toMatchObject({
+      pack1_name: 'Strip',
+      pack1_size: '10',
+      pack1_price: '1.50',
+      pack1_barcode: '600 1',
+      pack5_name: 'Box',
+      pack5_size: '500',
+    });
+    // At most 5 packs
+    expect(unknownColumns).toEqual(['pack6_name']);
+  });
 });
