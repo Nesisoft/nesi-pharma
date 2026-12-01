@@ -10,6 +10,7 @@ export { Modal } from "./Modal";
 export { ThemeToggle, ThemeSelector } from "./ThemeToggle";
 export { ExportButton } from "./ExportButton";
 export { FeatureUpgradePage } from "./FeatureUpgradePage";
+export { PlanFeaturePage } from "./PlanFeaturePage";
 export { FeatureLockedHint } from "./FeatureLockedHint";
 export {
   SalesTrendChart,

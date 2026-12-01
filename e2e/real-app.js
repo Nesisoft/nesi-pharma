@@ -410,7 +410,7 @@ async function main() {
 
   // A paid plan: its test licence, stored as activation stores one
   if (PLAN) {
-    await step(`a ${PLAN.name || PLAN.code} test licence is stored`, async () => {
+    await step(`the ${PLAN.name || PLAN.code} test licence is stored`, async () => {
       const { deviceId } = await api('GET', '/licenses/device');
       const licenseKey = 'E2E0-TEST-0000-0000-0001';
       await api('POST', '/licenses/store', {
@@ -520,8 +520,12 @@ async function main() {
       }
     }
     if (broken.length) throw new Error(`the error page on ${broken.join(', ')}`);
-    // A paid plan: only the pages of features it doesn't include stay locked
+    // A paid plan: only the pages of features it doesn't include stay locked,
+    // and each of those shows its upgrade page (not an empty page whose
+    // requests are refused)
     const expected = PLAN && LOCKED_ON_PLAN[PLAN.code];
+    const missing = expected ? expected.filter((route) => !locked.includes(route)) : [];
+    if (missing.length) throw new Error(`no upgrade page on ${PLAN.code}: ${missing.join(', ')}`);
     const unexpected = expected ? locked.filter((route) => !expected.includes(route)) : [];
     if (unexpected.length) {
       for (const route of unexpected) {

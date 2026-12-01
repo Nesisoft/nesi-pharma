@@ -1,6 +1,6 @@
 import React from 'react';
 import { createHashRouter, Navigate, useLocation } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Users as CustomersIcon, Pill, Truck, ShoppingBag, PackageCheck, FileSpreadsheet } from 'lucide-react';
 import { MainLayout } from './components/layout';
 import { Dashboard } from './pages/Dashboard';
 import { POS } from './pages/POS';
@@ -33,6 +33,7 @@ import { SupplierInvoices } from './pages/SupplierInvoices';
 import { useAuth } from './hooks/useAuth';
 import { getRoutePermissions } from './config/routeAccess';
 import { AccessDenied } from './components/AccessDenied';
+import { PlanFeaturePage } from './components/common/PlanFeaturePage';
 import appIcon from '/icon.png';
 
 // Protected Route wrapper - validates auth state, not just token presence,
@@ -129,7 +130,9 @@ export const router = createHashRouter([
     path: '/customers',
     element: (
       <ProtectedRoute>
-        <Customers />
+        <PlanFeaturePage feature="customers" icon={CustomersIcon}>
+          <Customers />
+        </PlanFeaturePage>
       </ProtectedRoute>
     ),
   },
@@ -137,7 +140,9 @@ export const router = createHashRouter([
     path: '/prescriptions',
     element: (
       <ProtectedRoute>
-        <Prescriptions />
+        <PlanFeaturePage feature="prescriptions" icon={Pill}>
+          <Prescriptions />
+        </PlanFeaturePage>
       </ProtectedRoute>
     ),
   },
@@ -153,7 +158,9 @@ export const router = createHashRouter([
     path: '/suppliers',
     element: (
       <ProtectedRoute>
-        <Suppliers />
+        <PlanFeaturePage feature="suppliers" icon={Truck}>
+          <Suppliers />
+        </PlanFeaturePage>
       </ProtectedRoute>
     ),
   },
@@ -161,7 +168,9 @@ export const router = createHashRouter([
     path: '/purchase-orders',
     element: (
       <ProtectedRoute>
-        <PurchaseOrders />
+        <PlanFeaturePage feature="purchaseOrders" icon={ShoppingBag}>
+          <PurchaseOrders />
+        </PlanFeaturePage>
       </ProtectedRoute>
     ),
   },
@@ -169,7 +178,9 @@ export const router = createHashRouter([
     path: '/goods-receiving',
     element: (
       <ProtectedRoute>
-        <GoodsReceiving />
+        <PlanFeaturePage feature="goodsReceiving" icon={PackageCheck}>
+          <GoodsReceiving />
+        </PlanFeaturePage>
       </ProtectedRoute>
     ),
   },
@@ -177,7 +188,9 @@ export const router = createHashRouter([
     path: '/supplier-invoices',
     element: (
       <ProtectedRoute>
-        <SupplierInvoices />
+        <PlanFeaturePage feature="supplierInvoicing" icon={FileSpreadsheet}>
+          <SupplierInvoices />
+        </PlanFeaturePage>
       </ProtectedRoute>
     ),
   },
