@@ -95,13 +95,14 @@ describe('Built-in plans (the plans snapshot)', () => {
           'stockAdjustments',
         ],
       },
+      // Every feature this app has: the purchasing features too since
+      // 2026-12-02 (owner's change in Tier Configs); Enterprise adds only
+      // features this app doesn't have yet
       PROFESSIONAL: {
         name: 'Professional',
         price: '1500',
         limits: { users: 9, branches: 3, products: 500 },
-        features: [...RECORDED_APP_FEATURES]
-          .filter((key) => !['suppliers', 'purchaseOrders', 'goodsReceiving', 'supplierInvoicing'].includes(key))
-          .sort(),
+        features: [...RECORDED_APP_FEATURES].sort(),
       },
       ENTERPRISE: {
         name: 'Enterprise',

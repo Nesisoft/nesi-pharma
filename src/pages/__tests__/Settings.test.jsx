@@ -343,9 +343,10 @@ describe('Settings', () => {
       renderTab('features');
 
       // As recorded, Standard has none of customers, prescriptions, advanced
-      // reporting and the audit log (in Professional), nor suppliers (Enterprise)
-      await waitFor(() => expect(screen.getAllByText('In the Professional plan')).toHaveLength(4));
-      expect(screen.getAllByText('In the Enterprise plan')).toHaveLength(1);
+      // reporting, the audit log and suppliers, all in Professional (suppliers
+      // since 2026-12-02; Enterprise adds nothing this app has)
+      await waitFor(() => expect(screen.getAllByText('In the Professional plan')).toHaveLength(5));
+      expect(screen.queryByText('In the Enterprise plan')).not.toBeInTheDocument();
       expect(screen.getByRole('checkbox', { name: 'Advanced Reporting' })).toBeDisabled();
       expect(screen.queryByText('Not in your plan')).not.toBeInTheDocument();
     });

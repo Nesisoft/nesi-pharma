@@ -36,7 +36,8 @@ import { resetStalePlansRefresh } from '@/services/plans';
 import { builtinPlan } from '@/config/builtinPlans';
 import { PlanFeaturePage } from '../common/PlanFeaturePage';
 
-const professional = () => ({ licensed: true, planCode: 'professional', features: builtinPlan('PROFESSIONAL').features, featuresKnown: true });
+// A Standard pharmacy: no suppliers (in Professional and Enterprise)
+const standard = () => ({ licensed: true, planCode: 'standard', features: builtinPlan('STANDARD').features, featuresKnown: true });
 
 // A page that starts loading its data as soon as it shows
 const mounted = vi.fn();
@@ -63,7 +64,7 @@ describe('PlanFeaturePage', () => {
     clearPlanEntitlement();
     resetStalePlansRefresh();
     getCurrentLicense.mockReset();
-    getCurrentLicense.mockResolvedValue(professional());
+    getCurrentLicense.mockResolvedValue(standard());
   });
 
   it('shows the page when the plan includes its feature', () => {
@@ -77,7 +78,7 @@ describe('PlanFeaturePage', () => {
   it('shows the upgrade page, naming the plan that has it, instead of a page whose requests are refused', async () => {
     renderGate();
 
-    expect(await screen.findByText('Supplier Management is included in the Enterprise plan.')).toBeInTheDocument();
+    expect(await screen.findByText('Supplier Management is included in the Professional plan.')).toBeInTheDocument();
     expect(screen.getByText('Supplier Management Not Available')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /see plans/i })).toBeInTheDocument();
     expect(mounted).not.toHaveBeenCalled();
