@@ -1,36 +1,30 @@
 import Knex from 'knex';
-import knexConfig from '../../knexfile.js';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { databaseConfig, DATABASE_CLIENTS } from './databaseConfig.js';
 import { createLogger } from '../utils/logger.js';
 import { documentNumberIndexNotice, ensureDocumentNumberIndexes } from '../utils/helpers.js';
 import { checkMoneyStorage } from '../utils/moneyDb.js';
 
 const log = createLogger('database');
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-const environment = process.env.NODE_ENV || 'development';
-const tier = process.env.TIER || 'starter';
-const config = knexConfig[environment];
-
 // node --test sets NODE_TEST_CONTEXT. A test that imports a backend module
 // before test/harness.js would otherwise open (and seed, and restore over)
 // a real database
-if (process.env.NODE_TEST_CONTEXT && environment !== 'test') {
+if (process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
   throw new Error('Import test/harness.js before any backend module (NODE_ENV must be "test")');
 }
 
-// Create the primary Knex instance (read-write)
-const db = Knex(config);
+// The database the settings choose (DB_CLIENT, DB_PATH or DATABASE_URL)
+const config = databaseConfig();
 
-// Create read replica connection for Enterprise tier
-let dbRead = null;
-if (tier === 'enterprise' && knexConfig.enterprise_read && process.env.DB_READ_HOST) {
-  dbRead = Knex(knexConfig.enterprise_read);
-  log.info('Enterprise read replica configured');
+// The PostgreSQL schema isn't written yet (docs/ROADMAP.md section 8): the
+// SQLite migrations would fail half-way on it
+if (config.client === DATABASE_CLIENTS.postgres) {
+  throw new Error('PostgreSQL is not supported yet: use DB_CLIENT=sqlite');
 }
+
+const db = Knex(config);
 
 /**
  * The SQLite file the app actually opened (null for an in-memory database or
@@ -51,12 +45,7 @@ export function getDatabaseFile() {
  */
 export async function initializeDatabase() {
   const databaseFile = getDatabaseFile();
-  let dataDir = databaseFile ? path.dirname(databaseFile) : null;
-  if (!dataDir && process.env.DB_PATH) {
-    dataDir = path.dirname(process.env.DB_PATH);
-  } else if (!dataDir && environment === 'development') {
-    dataDir = path.join(__dirname, '..', '..', 'data');
-  }
+  const dataDir = databaseFile ? path.dirname(databaseFile) : null;
 
   if (dataDir && !fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -154,68 +143,9 @@ export function getMigrationNames() {
   return fs.readdirSync(directory).filter((name) => /\.(c|m)?js$/.test(name)).sort();
 }
 
-// Health check for database connections
-export async function healthCheck() {
-  const results = {
-    primary: { status: 'unknown', latency: null },
-    replica: { status: 'not_configured', latency: null },
-  };
-
-  // Check primary connection
-  try {
-    const start = Date.now();
-    await db.raw('SELECT 1');
-    results.primary = {
-      status: 'healthy',
-      latency: Date.now() - start,
-    };
-  } catch (error) {
-    results.primary = {
-      status: 'unhealthy',
-      error: error.message,
-    };
-  }
-
-  // Check read replica if configured
-  if (dbRead) {
-    try {
-      const start = Date.now();
-      await dbRead.raw('SELECT 1');
-      results.replica = {
-        status: 'healthy',
-        latency: Date.now() - start,
-      };
-    } catch (error) {
-      results.replica = {
-        status: 'unhealthy',
-        error: error.message,
-      };
-    }
-  }
-
-  return results;
-}
-
-// Get read connection (uses replica if available for Enterprise)
-export function getReadConnection() {
-  return dbRead || db;
-}
-
-// Get write connection (always primary)
-export function getWriteConnection() {
-  return db;
-}
-
-// Close all connections
+// Close the database connection
 export async function closeConnections() {
   await db.destroy();
-  if (dbRead) {
-    await dbRead.destroy();
-  }
 }
-
-// Export tier info
-export const getTier = () => tier;
-export const isEnterprise = () => tier === 'enterprise';
 
 export default db;

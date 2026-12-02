@@ -24,6 +24,7 @@
  * need a date window of at most EXPORT_MAX_DAYS days (assertExportWindow).
  */
 import { ApiError } from './helpers.js';
+import { likeSql, sortColumnSql } from '../db/dialect.js';
 import { addDays, localDateKey, localPeriod, PERIODS } from '../services/reportPeriods.js';
 
 export const DEFAULT_PAGE_SIZE = 50;
@@ -32,6 +33,9 @@ export const MAX_SEARCH_LENGTH = 100;
 export const EXPORT_PAGE_SIZE = 1000;
 export const EXPORT_MAX_ROWS = 100000;
 export const EXPORT_MAX_DAYS = 366;
+
+// Sort columns ordered without regard to case: columns: [nocase('p.name'), 'p.id']
+export { nocase } from '../db/dialect.js';
 
 const WHOLE_NUMBER = /^\d+$/;
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -60,7 +64,7 @@ function wholeNumber(value, name, min) {
  *
  * @param {object} query - req.query
  * @param {object} options
- * @param {object} [options.sorts] - { key: { columns: ['p.name COLLATE NOCASE', 'p.id'], order: 'asc' } }
+ * @param {object} [options.sorts] - { key: { columns: [nocase('p.name'), 'p.id'], order: 'asc' } }
  * @param {string} [options.defaultSort] - key of sorts
  * @param {number} [options.defaultLimit] - page size when none is asked (at most 100)
  * @returns {{ page, limit, offset, search, sort, order }}
@@ -104,14 +108,15 @@ export function parseListQuery(query, { sorts = {}, defaultSort = null, defaultL
 
 /**
  * Order a query by a sort of parseListQuery's `sorts` (every column in the
- * same direction; the last one should be unique).
+ * same direction; the last one should be unique). A column is SQL the code
+ * wrote, or nocase(column) for names (src/db/dialect.js).
  */
 export function applySort(query, sorts, list) {
   const spec = sorts[list.sort];
   if (!spec) return query;
   const direction = list.order === 'desc' ? 'DESC' : 'ASC';
   for (const column of spec.columns) {
-    query.orderByRaw(`${column} ${direction}`);
+    query.orderByRaw(`${sortColumnSql(query, column)} ${direction}`);
   }
   return query;
 }
@@ -141,15 +146,15 @@ export function escapeLike(term) {
 }
 
 /**
- * Rows where any of `columns` contains `term` (case-insensitive for
- * A-Z, as SQLite's LIKE). Does nothing for an empty term.
+ * Rows where any of `columns` contains `term`, without regard to case
+ * (likeSql in src/db/dialect.js). Does nothing for an empty term.
  */
 export function whereSearch(query, columns, term) {
   if (!term) return query;
   const pattern = `%${escapeLike(term)}%`;
   return query.where(function anyColumn() {
     for (const column of columns) {
-      this.orWhereRaw(`${column} LIKE ? ESCAPE '\\'`, [pattern]);
+      this.orWhereRaw(likeSql(query, column), [pattern]);
     }
   });
 }

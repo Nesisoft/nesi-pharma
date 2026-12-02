@@ -54,7 +54,7 @@ function findCustomer(req, id) {
     .select('customers.*', spentColumn(req), creditBalanceColumn(db))
     .first();
 }
-import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
+import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 import { whereCounted } from '../services/salesMetrics.js';
 import { creditBalanceColumn, creditHistory } from '../services/storeCredit.js';
 
@@ -66,7 +66,7 @@ router.use(tenantIsolation);
 router.use(requireFeature('customers'));
 
 const CUSTOMER_SORTS = {
-  name: { columns: ['full_name COLLATE NOCASE', 'id'], order: 'asc' },
+  name: { columns: [nocase('full_name'), 'id'], order: 'asc' },
   created_at: { columns: ['created_at', 'id'], order: 'desc' },
   loyalty_points: { columns: ['loyalty_points', 'id'], order: 'desc' },
   total_purchases: { columns: ['spent', 'id'], order: 'desc' },

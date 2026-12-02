@@ -1,5 +1,6 @@
 import express from "express";
 import db from "../config/database.js";
+import { nocaseSql } from "../db/dialect.js";
 import { authenticate } from "../middleware/auth.js";
 import { tenantIsolation } from "../middleware/tenant.js";
 import { requirePermission, hasPermission } from "../middleware/permissions.js";
@@ -276,7 +277,7 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 		}
 		const idsParam = queryText(req.query.ids);
 		const limit = Math.min(Math.max(parseInt(queryText(req.query.limit), 10) || 30, 1), POS_MAX_RESULTS);
-		const byName = "p.name COLLATE NOCASE, p.id";
+		const byName = `${nocaseSql(db, "p.name")}, p.id`;
 
 		// Which products, in the order they are shown
 		let productIds;

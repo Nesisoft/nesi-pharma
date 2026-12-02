@@ -10,7 +10,7 @@ import { fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../u
 const accountToApi = (row) => rowToApi(row, MONEY_COLUMNS.supplier_accounts);
 // An empty account, as stored
 const emptyAccount = () => ({ total_invoiced: toDb(0), total_paid: toDb(0), balance_due: toDb(0) });
-import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
+import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 
 const router = express.Router();
 
@@ -20,7 +20,7 @@ router.use(tenantIsolation);
 router.use(requireFeature('suppliers', { readsOpen: true }));
 
 const SUPPLIER_SORTS = {
-  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
+  name: { columns: [nocase('name'), 'id'], order: 'asc' },
   created_at: { columns: ['created_at', 'id'], order: 'desc' },
 };
 
@@ -46,7 +46,7 @@ router.get('/', async (req, res, next) => {
 
 const ACCOUNT_SORTS = {
   balance_due: { columns: ['sa.balance_due', 'sa.id'], order: 'desc' },
-  name: { columns: ['s.name COLLATE NOCASE', 'sa.id'], order: 'asc' },
+  name: { columns: [nocase('s.name'), 'sa.id'], order: 'asc' },
 };
 
 // GET /api/v1/suppliers/summary - the Suppliers page cards, over every

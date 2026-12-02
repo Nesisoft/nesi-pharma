@@ -302,11 +302,14 @@ function spawnBackend(nodeExecutable, port) {
     }
 
     const dataPath = getDataPath();
-    // Note: Always use 'development' NODE_ENV for desktop app since it uses SQLite
-    // The 'production' knex config is for MySQL server deployments
+    // The desktop app's database is always its SQLite file (DB_CLIENT, never
+    // a DB_CLIENT or DATABASE_URL left in the PC's environment). NODE_ENV no
+    // longer picks the database; it still sets the log format and lets the
+    // Vite dev server's page through CORS
     const env = {
       ...process.env,
       NODE_ENV: 'development',
+      DB_CLIENT: 'sqlite',
       HOST: BACKEND_HOST,
       PORT: String(port),
       BACKEND_INSTANCE_ID,

@@ -140,6 +140,7 @@ function startBackend(nodeExecutable, backendDir, dataDir) {
       env: {
         ...process.env,
         NODE_ENV: 'development',
+        DB_CLIENT: 'sqlite',
         HOST: '127.0.0.1',
         PORT: '0',
         BACKEND_CLIENT_TOKEN: clientToken,

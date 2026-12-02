@@ -14,6 +14,7 @@
 import { hasPermission } from '../middleware/permissions.js';
 import { ApiError, formatDocumentNumber } from '../utils/helpers.js';
 import { escapeLike, queryText } from '../utils/listQuery.js';
+import { likeSql } from '../db/dialect.js';
 import { whereInScope } from './reportAccess.js';
 import { takingsTotals, paymentBreakdown } from './salesMetrics.js';
 
@@ -77,7 +78,7 @@ export function wherePaymentMethod(db, query, method) {
       }).where(function storedMethod() {
         this.whereRaw(`${methodKey('s.payment_method')} IN (${placeholders})`, keys);
         for (const key of keys) {
-          this.orWhereRaw(`${methodKey('s.payment_method')} LIKE ? ESCAPE '\\'`, [`mixed%${escapeLike(key)}%`]);
+          this.orWhereRaw(likeSql(db, methodKey('s.payment_method')), [`mixed%${escapeLike(key)}%`]);
         }
       });
     });
@@ -120,7 +121,7 @@ export async function saleSearch(db, term, scope) {
     function matchingCustomers() {
       this.select('c2.id').from('customers as c2').where('c2.organization_id', scope.organizationId);
       this.where(function anyColumn() {
-        for (const column of columns) this.orWhereRaw(`${column} LIKE ? ESCAPE '\\'`, [pattern]);
+        for (const column of columns) this.orWhereRaw(likeSql(db, column), [pattern]);
       });
     };
   const contains = `%${escapeLike(text)}%`;

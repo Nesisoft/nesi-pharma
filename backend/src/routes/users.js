@@ -4,7 +4,7 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog, handleRouteError } from '../utils/helpers.js';
-import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
+import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 import {
   ROLE_DEFAULT_PERMISSIONS,
   ALL_PERMISSIONS,
@@ -55,8 +55,8 @@ router.use(loadPermissions);
 const canViewUser = (req, userId) => hasPermission(req, 'users.view') || req.user.id === userId;
 
 const USER_SORTS = {
-  name: { columns: ['full_name COLLATE NOCASE', 'id'], order: 'asc' },
-  username: { columns: ['username COLLATE NOCASE', 'id'], order: 'asc' },
+  name: { columns: [nocase('full_name'), 'id'], order: 'asc' },
+  username: { columns: [nocase('username'), 'id'], order: 'asc' },
   created_at: { columns: ['created_at', 'id'], order: 'desc' },
   last_login_at: { columns: ['last_login_at', 'id'], order: 'desc' },
 };

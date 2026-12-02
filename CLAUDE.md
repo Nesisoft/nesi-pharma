@@ -194,8 +194,22 @@ Renaming one of those breaks the test.
 
 ## Gotchas
 
-- The backend is always started with `NODE_ENV=development`: knexfile selects the SQLite
-  profile by NODE_ENV (the `staging`/`production` profiles are unused MySQL configs).
+- The database comes from settings, never from `NODE_ENV`
+  (`backend/src/config/databaseConfig.js`, also the knex command line's `knexfile.js`):
+  `DB_CLIENT` is `sqlite` (default; the file in `DB_PATH`) or `postgres` (`DATABASE_URL`;
+  refused at start until the PostgreSQL schema exists, roadmap section 8). Electron, the
+  packaging check and the tests' spawned backends pass `DB_CLIENT=sqlite`, so a setting left
+  in a PC's environment can't change the desktop app's database. A test run
+  (`NODE_ENV=test`) never opens `DB_PATH` or `DATABASE_URL`: `TEST_DB_PATH` or memory,
+  `TEST_DATABASE_URL` for PostgreSQL. `NODE_ENV=development` is still passed to the backend
+  for the log format and the Vite dev server's CORS.
+- SQL that differs between SQLite and PostgreSQL goes through `backend/src/db/dialect.js`,
+  never typed into a route: names sorted without regard to case are `nocase('p.name')` in a
+  list's `sorts` (or `nocaseSql(db, column)` in an `orderByRaw`), which stays `COLLATE NOCASE`
+  on SQLite so the list indexes keep being used; case-insensitive searches go through
+  `whereSearch` (or `likeSql(db, column)`: LIKE on SQLite, ILIKE on PostgreSQL, with
+  `escapeLike`), never knex's `'like'` (case-sensitive on PostgreSQL, and a `%` typed would
+  match everything). Its header lists what is still SQLite-only.
 - Native module ABI: `backend/node_modules/better-sqlite3` is compiled by the Node that
   runs `npm run electron:prepare` (clean `npm ci` in `backend/`), but runs under the
   bundled Node (`NODE_VERSION` in `scripts/download-node.js`, Node 22 LTS). Build with the

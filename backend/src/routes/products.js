@@ -8,7 +8,7 @@ import {
   generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog,
   ApiError, handleRouteError,
 } from '../utils/helpers.js';
-import { parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
+import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
 import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImport.js';
 import { assertWithinLimit } from '../services/planLimits.js';
 import { stockSettings } from '../services/stockSettings.js';
@@ -24,8 +24,8 @@ router.use(tenantIsolation);
 // Sorts of the product list; names are compared without case (index
 // products(organization_id, name COLLATE NOCASE, id))
 const PRODUCT_SORTS = {
-  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
-  generic_name: { columns: ['generic_name COLLATE NOCASE', 'id'], order: 'asc' },
+  name: { columns: [nocase('name'), 'id'], order: 'asc' },
+  generic_name: { columns: [nocase('generic_name'), 'id'], order: 'asc' },
   created_at: { columns: ['created_at', 'id'], order: 'desc' },
   updated_at: { columns: ['updated_at', 'id'], order: 'desc' },
 };

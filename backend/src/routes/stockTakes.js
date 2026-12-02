@@ -23,6 +23,7 @@
  */
 import express from 'express';
 import db from '../config/database.js';
+import { nocaseSql } from '../db/dialect.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
@@ -375,7 +376,7 @@ router.get('/:id/lines', requirePermission(COUNT, APPROVE), async (req, res, nex
         'u.full_name as counted_by_full_name',
         'u.username as counted_by_username'
       )
-      .orderByRaw('p.name COLLATE NOCASE, l.batch_number, l.id')
+      .orderByRaw(`${nocaseSql(db, 'p.name')}, l.batch_number, l.id`)
       .limit(list.limit)
       .offset(list.offset);
 

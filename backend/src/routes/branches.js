@@ -3,7 +3,7 @@ import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
-import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
+import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 import { assertWithinLimit } from '../services/planLimits.js';
 
 const router = express.Router();
@@ -12,7 +12,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 const BRANCH_SORTS = {
-  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
+  name: { columns: [nocase('name'), 'id'], order: 'asc' },
   created_at: { columns: ['created_at', 'id'], order: 'asc' },
 };
 

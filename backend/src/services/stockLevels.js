@@ -16,6 +16,7 @@ import {
   needsReorder,
 } from '../constants/stockLevels.js';
 import { whereInScope } from './reportAccess.js';
+import { whereSearch } from '../utils/listQuery.js';
 import { roundQuantity } from './salesMetrics.js';
 
 // A batch on hold (quarantine or recall, services/batchHolds.js) is not sellable
@@ -37,12 +38,8 @@ export async function productStockLevels(db, scope, { search, onDate = localToda
   whereInScope(query, scope, 'i.branch_id');
 
   const term = typeof search === 'string' ? search.trim() : '';
-  if (term) {
-    const like = `%${term}%`;
-    query.where(function matches() {
-      this.where('p.name', 'like', like).orWhere('p.generic_name', 'like', like).orWhere('p.barcode', 'like', like);
-    });
-  }
+  // A % or _ typed is a plain character
+  whereSearch(query, ['p.name', 'p.generic_name', 'p.barcode'], term);
 
   // Cost of the most recently received active batch, for restock estimates
   const costBranch = scope.branchId ? 'AND x.branch_id = ?' : '';

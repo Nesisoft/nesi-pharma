@@ -12,7 +12,8 @@
 import express from 'express';
 
 // Must be set before src/config/database.js (and the logger) are loaded,
-// which is why everything below is imported dynamically
+// which is why everything below is imported dynamically. In a test run the
+// database is never DB_PATH or DATABASE_URL (src/config/databaseConfig.js)
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = 'silent';
 
