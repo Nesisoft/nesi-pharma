@@ -363,8 +363,10 @@ describe('Plans service', () => {
       for (const key of ['salesAnalytics', 'barcodeScanning', 'cashReconciliation', 'expiryAlerts']) {
         expect(planForFeature(key, builtin, { currentPlanCode: 'basic' })?.name).toBe('Standard');
       }
-      // Only Enterprise has the purchasing features in the recorded plans
-      expect(planForFeature('purchaseOrders', builtin, { currentPlanCode: 'standard' })?.name).toBe('Enterprise');
+      // The purchasing features are in Professional since 2026-12-02 (and in Enterprise)
+      for (const key of ['purchaseOrders', 'suppliers', 'goodsReceiving', 'supplierInvoicing']) {
+        expect(planForFeature(key, builtin, { currentPlanCode: 'standard' })?.name).toBe('Professional');
+      }
     });
   });
 

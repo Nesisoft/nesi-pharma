@@ -34,8 +34,9 @@ puppeteer-core over `--remote-debugging-port`. It checks the fuses and a changed
 then on one new data folder tests each feature on the plan that has it (owner's decision),
 upgrading as a pharmacy does: Free (the first-run wizard, sign-in, the product import with a
 pack size, a cash sale by name), Standard (a sale by barcode, a backup), Professional (a refund
-on the Sales page, a prescription dispensed at the till), Enterprise (stock returned to a
-supplier on Accounts Payable); on each plan every menu page opens (no error page) and exactly
+on the Sales page, a prescription dispensed at the till, stock returned to a supplier on
+Accounts Payable: purchasing joined Professional on 2026-12-02), Enterprise (nothing locked: it
+adds only features this app doesn't have yet); on each plan every menu page opens (no error page) and exactly
 the plan's locked pages (`LOCKED_PAGES`) show an upgrade page. Then closing as Windows closes
 it, a restart that keeps the sales, stock and plan, and the Standard backup restored (through
 the API: Settings' restore needs Windows' file chooser). Sales and stock are checked after each

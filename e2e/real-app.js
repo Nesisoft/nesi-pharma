@@ -15,10 +15,11 @@
  *    sale at the till by name; every main page opens, the plan's locked pages
  *    showing their upgrade page.
  * 3. Standard: the same page tour; a sale by barcode; a backup.
- * 4. Professional: the page tour; a refund on the Sales page; a prescription
- *    dispensed at the till.
- * 5. Enterprise: the page tour (nothing locked); stock returned to a supplier
- *    on the Accounts Payable page.
+ * 4. Professional: the page tour (nothing locked); a refund on the Sales page;
+ *    a prescription dispensed at the till; stock returned to a supplier on the
+ *    Accounts Payable page (purchasing is in Professional since 2026-12-02).
+ * 5. Enterprise: the page tour (nothing locked: Enterprise adds only features
+ *    this app doesn't have yet).
  * 6. Closed as Windows closes it, then started again: the same pharmacy (not
  *    the wizard), its sales, stock and plan.
  * 7. The Standard backup restored: the sales, stock and plan of that moment.
@@ -100,7 +101,8 @@ const LOCKED_PAGES = {
     '/reports', '/audit-trail'],
   STANDARD: ['/', '/inventory', '/customers', '/prescriptions', '/suppliers', '/purchase-orders', '/goods-receiving',
     '/supplier-invoices', '/accounts-payable', '/expenses', '/reports', '/audit-trail'],
-  PROFESSIONAL: ['/suppliers', '/purchase-orders', '/goods-receiving', '/supplier-invoices', '/accounts-payable'],
+  // Purchasing joined Professional on 2026-12-02 (owner's change in Tier Configs)
+  PROFESSIONAL: [],
   ENTERPRISE: [],
 };
 const SIGNING_KEY_FILE =
@@ -652,7 +654,7 @@ async function main() {
     });
   }
 
-  // 4. Professional: a refund, a prescription dispensed at the till
+  // 4. Professional: a refund, a prescription dispensed at the till, a return to a supplier
   if (PLANS.includes('PROFESSIONAL')) {
     await usePlan('PROFESSIONAL');
     if (!PLANS.includes('STANDARD')) await licenceServerOutOfReach();
@@ -711,15 +713,8 @@ async function main() {
       if (after.status !== 'dispensed') throw new Error(`the prescription is ${after.status}`);
       return `${prescription.prescription_number} dispensed (2 units), ${expected.stock} left`;
     });
-  }
 
-  // 5. Enterprise: stock returned to a supplier
-  if (PLANS.includes('ENTERPRISE')) {
-    await usePlan('ENTERPRISE');
-    if (!PLANS.includes('STANDARD') && !PLANS.includes('PROFESSIONAL')) await licenceServerOutOfReach();
-    await pageTour('ENTERPRISE');
-
-    await step('Enterprise: stock returned to a supplier on the Accounts Payable page', async () => {
+    await step('Professional: stock returned to a supplier on the Accounts Payable page', async () => {
       await api('POST', '/suppliers', { name: 'E2E Supplier Ltd', phone: '0200000000' });
       await go('/accounts-payable');
       await clickButton('Returns to Suppliers');
@@ -739,6 +734,13 @@ async function main() {
       const [returned] = await api('GET', '/supplier-returns');
       return `${returned.return_number}: 1 unit, GHS ${returned.total_credit.toFixed(2)} credit; ${expected.stock} left`;
     });
+  }
+
+  // 5. Enterprise: the page tour
+  if (PLANS.includes('ENTERPRISE')) {
+    await usePlan('ENTERPRISE');
+    if (!PLANS.includes('STANDARD') && !PLANS.includes('PROFESSIONAL')) await licenceServerOutOfReach();
+    await pageTour('ENTERPRISE');
   }
 
   // 6. Closed, then started again on the same data
