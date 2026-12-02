@@ -114,6 +114,18 @@ describe('Low stock per product', () => {
     assert.equal(bad.status, 400);
   });
 
+  it('searches the alert pages without regard to case, a % typed as a plain character', async () => {
+    const stock = await t.request('GET', '/alerts/stock?search=SPLIT');
+    assert.deepEqual(names(stock.body.data, 'product_name'), ['B split 6+3']);
+    const stockPercent = await t.request('GET', '/alerts/stock?search=%25');
+    assert.deepEqual(stockPercent.body.data, []);
+
+    const expiry = await t.request('GET', '/alerts/expiry?range=all&search=EXPIRED');
+    assert.deepEqual([...new Set(names(expiry.body.data, 'product_name'))].sort(), ['D only expired', 'E expired 2 + good 30']);
+    const expiryPercent = await t.request('GET', '/alerts/expiry?range=all&search=%25');
+    assert.deepEqual(expiryPercent.body.data, []);
+  });
+
   it('sums the alerts per status with their restock cost', async () => {
     const { body } = await t.request('GET', '/alerts/stock/summary');
     assert.deepEqual(body.data, {

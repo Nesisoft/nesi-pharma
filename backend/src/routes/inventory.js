@@ -1,11 +1,12 @@
 import express from 'express';
 import db from '../config/database.js';
+import { nocaseSql } from '../db/dialect.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
-import { parseListQuery, applySort, parseStatusList, queryText, whereSearch, parseDateWindow, whereInWindow } from '../utils/listQuery.js';
+import { nocase, parseListQuery, applySort, parseStatusList, queryText, whereSearch, parseDateWindow, whereInWindow } from '../utils/listQuery.js';
 import { MOVEMENT_KINDS, movementToApi, roundQuantity } from '../services/stockMovements.js';
 import { holdBatch, releaseBatch } from '../services/batchHolds.js';
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
@@ -53,7 +54,7 @@ const SELLABLE_X = "x.is_active = 1 AND x.hold_status IS NULL AND (x.expiry_date
 // products first (index products(organization_id, name COLLATE NOCASE, id)),
 // then their batches soonest expiry first.
 const INVENTORY_SORTS = {
-  product_name: { columns: ['p.name COLLATE NOCASE', 'p.id', 'i.expiry_date', 'i.id'], order: 'asc' },
+  product_name: { columns: [nocase('p.name'), 'p.id', 'i.expiry_date', 'i.id'], order: 'asc' },
   expiry_date: { columns: ["COALESCE(NULLIF(i.expiry_date, ''), '9999-12-31')", 'i.id'], order: 'asc' },
   quantity_in_stock: { columns: ['i.quantity_in_stock', 'i.id'], order: 'asc' },
   created_at: { columns: ['i.created_at', 'i.id'], order: 'desc' },
@@ -317,7 +318,7 @@ router.get('/reconciliation', requirePermission('inventory.adjust_stock', 'inven
           WHERE m.branch_id = i.branch_id AND m.product_id = i.product_id AND m.batch_number = i.batch_number
           ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS history_quantity`)
       )
-      .orderByRaw('p.name COLLATE NOCASE, i.batch_number, i.id');
+      .orderByRaw(`${nocaseSql(db, 'p.name')}, i.batch_number, i.id`);
     whereInScope(query, scope, 'i.branch_id');
     const rows = await query;
 

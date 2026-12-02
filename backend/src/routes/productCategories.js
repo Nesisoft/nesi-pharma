@@ -4,7 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
-import { parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
+import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
 
 const router = express.Router();
 
@@ -12,7 +12,7 @@ router.use(authenticate);
 router.use(tenantIsolation);
 
 const CATEGORY_SORTS = {
-  name: { columns: ['name COLLATE NOCASE', 'id'], order: 'asc' },
+  name: { columns: [nocase('name'), 'id'], order: 'asc' },
 };
 
 // GET /api/v1/product-categories - 100 per page by default (the product form

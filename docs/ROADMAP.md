@@ -136,8 +136,6 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
 
 - Remove the legacy Dexie/IndexedDB boot path (`src/main.jsx` -> `services/database/db.js`)
   and `dataService`/`useDataAccess` caching; one layer: `api/client` -> `services/*` -> pages.
-- Select the database with `DB_CLIENT`/`DATABASE_URL`, not `NODE_ENV`; delete the unused
-  MySQL knex profiles until a server edition exists.
 - Backend API tests (`backend/test`, `cd backend && npm test`) cover sales, returns, GRN,
   supplier invoices/payments, stock changes, backups and restore, product import,
   document numbers, licence checks, reports and cash sessions. CI
@@ -205,7 +203,7 @@ and unlocked by the licence tier - not three separate products. Growth then mean
 | Edition | How it runs | Database |
 |---|---|---|
 | Starter (one PC) | Today's model: Electron starts the backend on 127.0.0.1 | SQLite in `%APPDATA%` |
-| Professional (LAN) | The same backend runs as a Windows service on a server PC (`HOST=0.0.0.0`); other PCs run the app in "connect to server" mode (discover by mDNS or type the address) | SQLite (WAL) for 2-4 tills, PostgreSQL beyond that |
+| Professional (LAN) | The main PC's app (started with Windows, kept running in the tray) serves the same backend to the shop (`HOST=0.0.0.0`); other PCs run the app in "connect to server" mode (discover by mDNS or type the address) | SQLite on the main PC (one backend for every till), PostgreSQL beyond that |
 | Cloud (multi-branch) | The same backend hosted; each branch keeps a local node so it can sell offline and syncs through a transactional outbox | PostgreSQL, strict per-organization scoping |
 
 - Prefer **PostgreSQL over MySQL** for the server and cloud editions (transactional DDL,
@@ -220,9 +218,33 @@ and unlocked by the licence tier - not three separate products. Growth then mean
   foreign-key order normalising types, verifies row counts and money/stock checksums, and
   writes a manifest. Its source can be a `.db` backup from the desktop app.
 - Prerequisites, in order (money is stored as pesewas since 1.3.0): `DB_CLIENT` config and a
-  small SQL dialect helper (today: `strftime`, camelCase aliases, LIKE case-sensitivity,
-  numeric strings), CI running the API tests on SQLite and PostgreSQL, then server/client
+  small SQL dialect helper, CI running the API tests on SQLite and PostgreSQL, then server/client
   modes, then outbox sync and the cloud edition.
+
+Owner's decisions (2026-12-02):
+
+- **PostgreSQL groundwork comes first**, before LAN. Done: the database is chosen by
+  `DB_CLIENT` (`sqlite` or `postgres`) with `DB_PATH` / `DATABASE_URL`, not `NODE_ENV`; the
+  MySQL profiles are gone; `backend/src/db/dialect.js` builds the name sorts and
+  case-insensitive searches for either database. Next:
+  - A PostgreSQL schema: one baseline equal to the SQLite schema after the last migration
+    (the 46 migrations are SQLite-only: `datetime()` defaults and the money guard triggers),
+    new migrations written for both. To settle there: booleans (SQLite stores 0/1, and the
+    code compares with 1), money columns (REAL with guard triggers on SQLite; whole numbers
+    with a check on PostgreSQL), counts and sums that PostgreSQL answers as strings,
+    unquoted camelCase aliases in raw SQL (PostgreSQL lowercases them), and a tie-breaker in
+    place of SQLite's `rowid` for the newest-first lists.
+  - CI running the API tests on PostgreSQL as well (a service container), with
+    `TEST_DATABASE_URL`. Backups, restores and attachments' backup track are the desktop
+    app's (SQLite files) and stay SQLite-only.
+  - `pms-migrate` (below).
+- **LAN** (after the groundwork): Professional and Enterprise only (a new plan feature, added
+  in the admin platform's catalogue and Tier Configs). The main PC is the app itself, started
+  with Windows and serving from the tray when its window is closed (no Windows service; the
+  installer and updater stay as they are). When the other PCs can't reach it they stop and
+  say so: no offline selling on LAN, so nothing is sold or numbered twice (offline selling
+  belongs to the cloud edition's sync). All tills go through the main PC's one backend, so
+  SQLite's journal mode needn't change for it.
 
 ## 9. Electron vs Tauri vs Kotlin
 

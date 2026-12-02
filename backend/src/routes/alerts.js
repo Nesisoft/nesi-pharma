@@ -12,6 +12,7 @@ import { STOCK_STATUS, STOCK_STATUS_LABELS, REORDER_STATUSES } from '../constant
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { productsToReorder, reorderQuantities } from '../services/stockLevels.js';
 import { stockSettings } from '../services/stockSettings.js';
+import { queryText, whereSearch } from '../utils/listQuery.js';
 
 const router = express.Router();
 
@@ -52,14 +53,8 @@ router.get('/expiry', requireFeature('expiryAlerts'), requirePermission('dashboa
 
     whereInScope(query, scope, 'i.branch_id');
 
-    // Search filter
-    if (search) {
-      query = query.where(function() {
-        this.where('p.name', 'like', `%${search}%`)
-          .orWhere('p.generic_name', 'like', `%${search}%`)
-          .orWhere('i.batch_number', 'like', `%${search}%`);
-      });
-    }
+    // Search filter (a % or _ typed is a plain character)
+    whereSearch(query, ['p.name', 'p.generic_name', 'i.batch_number'], queryText(search).slice(0, 100));
 
     // Filter by range - aligned with frontend expectations
     if (range === 'expired') {
