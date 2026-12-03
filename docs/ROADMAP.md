@@ -286,6 +286,22 @@ Owner's decisions (2026-12-02):
   Windows' firewall may ask on the main PC when sharing first starts, and the other PCs can't
   reach it until it is allowed (an installer rule could come later).
 
+Owner's decisions (2026-12-03), after LAN:
+
+- **Release LAN first** (1.7.0), then start the cloud edition.
+- **Cloud: branches keep selling offline and sync.** Each branch keeps its own data on its
+  main PC (with LAN tills if it has any) and sends its changes to the cloud when it is online,
+  through the outbox. Chosen over branch PCs working on the cloud's data directly and stopping
+  when the internet drops.
+- **Cloud: Enterprise only**, through a new plan feature that the owner adds in the admin
+  platform's catalogue and Tier Configs, as with Multi-PC. Professional's branches then share
+  one shop's network.
+- Still to decide when the design starts: how the cloud keeps pharmacies apart (the
+  recommendation is a database per pharmacy; `pms-migrate` already fills an empty one),
+  hosting and its monthly cost, and who may change products and prices once there are several
+  branches. Before any sync: the document number follow-ups in section 1 (a branch code in
+  branch-numbered documents, organization counters that would collide between offline nodes).
+
 ## 9. Electron vs Tauri vs Kotlin
 
 **Stay on Electron.** The 60k-line React UI and the Node/Knex backend are reused as they
