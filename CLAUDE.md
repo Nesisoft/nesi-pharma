@@ -62,8 +62,11 @@ when it fails). Screens it drives by placeholder or button text: the setup wizar
 page, the till's search, Proceed to Payment, Amount Tendered and Complete Sale, the Sales
 page's search, Process Refund, Qty to return and Refund Reason, the supplier return form, and
 Settings > Other PCs' Turn On Sharing, Pair a PC (`data-testid="pairing-code"`), Cancel Code,
-Turn Off Sharing and Turn Off. Renaming one of those breaks the test. It starts the app with
-`NETWORK_HOST=127.0.0.1`, so Windows' firewall never asks.
+Turn Off Sharing and Turn Off, and on the other PC (a second test copy, `TILL_DATA`) the
+wizard's Connect to the main PC, the pairing form's placeholders (`192.168.1.20:47821`,
+`AB1CD-EF0GH`, `Front counter`) and Pair with the Main PC, "Connected to the main PC",
+"Can't reach the main PC" and "isn't paired with the main PC any more". Renaming one of those
+breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' firewall never asks.
 
 ## Architecture
 
@@ -130,6 +133,27 @@ Turn Off Sharing and Turn Off. Renaming one of those breaks the test. It starts 
   The app's icon is `APP_ICON` (main.js): `public/icon.png` in development, `dist/icon.png` in
   an installed app (no `public/` there; the tray needs it, and without a tray icon closing
   closes).
+- The other PCs (LAN part 3, `electron/tillClient.js`, `tillProxy.js`, `tillMode.js`; tested in
+  `src/config/__tests__/tillClient.test.js` and against a real main PC in
+  `backend/test/network.test.js`): `main-pc.json` in the data folder (address, port, the main
+  PC's certificate fingerprint, the device, the device token encrypted with `safeStorage`)
+  makes a PC use the main PC's data. It starts NO backend: the page's `apiUrl` is a proxy on
+  127.0.0.1 (a random port, the same client token and loopback Host checks as the backend)
+  that forwards `/api/v1` to the main PC with `X-Device-Token` and `X-App-Version`, over an
+  `https.Agent` whose `createConnection` checks the certificate's SHA-256 once the TLS
+  handshake ends and before anything is written (Node's own checks are off: the certificate is
+  self-signed). So the renderer and the CSP stay as they are; never let the page reach the
+  main PC directly. The pairing proofs are duplicated in tillClient.js (the backend isn't in
+  app.asar); `network.test.js` checks both copies agree, so change them together. The main PC
+  is checked with `GET /network/device` (fromNetworkOnly, through the gate, no sign-in) every
+  15 s, every 3 s while there's a problem; refusals the proxy sees (DEVICE_NOT_PAIRED,
+  NETWORK_NOT_IN_PLAN, APP_VERSION_DIFFERS, no connection, CERTIFICATE_CHANGED) are reported at
+  once. The preload's `tillMode` (fixed per page load) hides Backup & Restore, the backup
+  banner and the licence's activation; `MainPcGate` (`src/components/network/`) at the app's
+  root opens nothing until the main PC answers and later covers the window while it can't be
+  used. Pairing (`till:pair`) or stopping (`till:disconnect`) switches over without restarting:
+  the local backend is stopped (or started) and the window reloads. A PC whose own pharmacy is
+  set up can't switch to the main PC (`localPharmacyIsSetUp`).
 - Sign-in tokens are signed with this PC's own random secret (1.5.0,
   `backend/src/services/sessionSecret.js`, `session-secret.json` in the data folder, outside
   pharmacy.db) and must also match a `sessions` row. Never read the secret from an

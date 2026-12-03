@@ -15,8 +15,11 @@ import {
   Loader2,
   Shield,
   Store,
-  ArchiveRestore
+  ArchiveRestore,
+  Network
 } from 'lucide-react';
+import MainPcPairForm from '@/components/network/MainPcPairForm';
+import { canConnectToMainPc } from '@/services/mainPc';
 import { initializeSystem, validateSetupData } from '@/services/setup';
 import { passwordProblem } from '@/utils/validation';
 import RestoreBackupDialog from '@/components/backup/RestoreBackupDialog';
@@ -193,6 +196,34 @@ export const Setup = ({ onSetupComplete }) => {
           </p>
         </div>
       </button>
+      {canConnectToMainPc() && (
+        <button
+          type="button"
+          onClick={() => setMode('connect')}
+          className="w-full flex items-start gap-4 p-5 text-left border-2 border-slate-200 dark:border-slate-700 rounded-xl hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+        >
+          <div className="w-12 h-12 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center flex-shrink-0">
+            <Network className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="font-semibold text-slate-900 dark:text-white">Connect to the main PC</p>
+            <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
+              Another PC in this pharmacy already has Adurofie and shares it on the shop network (Multi-PC, LAN). Pair this PC with it
+              using a code from its Settings, and work on the same data.
+            </p>
+          </div>
+        </button>
+      )}
+    </div>
+  );
+
+  // Another PC on the shop network: pair with the main PC (LAN part 3)
+  const renderConnect = () => (
+    <div className="space-y-4">
+      <div className="text-center mb-2">
+        <h2 className="text-xl font-semibold text-slate-900 dark:text-white">Connect to the main PC</h2>
+      </div>
+      <MainPcPairForm onCancel={() => setMode(null)} />
     </div>
   );
 
@@ -600,7 +631,9 @@ export const Setup = ({ onSetupComplete }) => {
             <p className="text-slate-600 dark:text-slate-300 mt-1">Let's set up your pharmacy management system</p>
           </div>
 
-          {mode !== 'new' ? (
+          {mode === 'connect' ? (
+            renderConnect()
+          ) : mode !== 'new' ? (
             renderModeChoice()
           ) : (
           <>

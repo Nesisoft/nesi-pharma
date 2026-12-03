@@ -13,7 +13,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // The backend port is chosen by the main process at startup, so the API URL
 // is resolved here (once per page load) instead of being baked into the build.
 // The client token must accompany every API request (see backend/src/index.js).
-const { apiUrl, clientToken } = ipcRenderer.sendSync('backend:getConnection');
+const { apiUrl, clientToken, tillMode } = ipcRenderer.sendSync('backend:getConnection');
 
 // Expose protected methods to the renderer process
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -23,6 +23,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBackendInfo: () => ipcRenderer.invoke('backend:info'),
   onBackendStatus: (callback) => {
     ipcRenderer.on('backend:status', (event, status) => callback(status));
+  },
+
+  // Another PC on the shop network, using the main PC's data (LAN part 3)
+  tillMode: tillMode === true,
+  getTillInfo: () => ipcRenderer.invoke('till:info'),
+  getTillStatus: () => ipcRenderer.invoke('till:getStatus'),
+  retryMainPc: () => ipcRenderer.invoke('till:retry'),
+  // { address, code, name } -> { ok, info } | { ok: false, code, message }; the window reloads once paired
+  pairWithMainPc: (details) => ipcRenderer.invoke('till:pair', details),
+  disconnectFromMainPc: () => ipcRenderer.invoke('till:disconnect'),
+  // Returns a function that stops listening
+  onTillStatus: (callback) => {
+    const listener = (event, status) => callback(status);
+    ipcRenderer.on('till:status', listener);
+    return () => ipcRenderer.removeListener('till:status', listener);
   },
 
   // App information

@@ -19,7 +19,11 @@
  *    a prescription dispensed at the till; stock returned to a supplier on the
  *    Accounts Payable page (purchasing is in Professional since 2026-12-02);
  *    the main PC of the shop network (LAN): sharing turned on in Settings >
- *    Other PCs and a pairing code shown, closing the window leaves it running
+ *    Other PCs and a pairing code shown; another PC (a second test copy on
+ *    its own data folder) pairs with it from its first-run wizard, sells
+ *    through it, is covered by "Can't reach the main PC" while sharing is off
+ *    and carries on once it's back, asks to pair again once removed, and
+ *    closes at once (no backend of its own); closing the window leaves it running
  *    in the tray (still sharing), opening it again shows the window, turning
  *    sharing off asks first and then closing closes; started by Windows
  *    (--hidden) it starts in the tray, sharing, and shows its window once
@@ -153,6 +157,20 @@ let shotCount = 0;
 // The running app (launch()) and its main page
 let app = null;
 let page = null;
+// A second test copy: another PC on the shop network, using the main PC's data
+const TILL_DATA = path.join(WORK, 'till-data');
+let tillApp = null;
+
+// Drive another copy's page with the same helpers (they use `page`)
+async function onPage(target, run) {
+  const previous = page;
+  page = target;
+  try {
+    return await run();
+  } finally {
+    page = previous;
+  }
+}
 
 async function screenshot(name) {
   if (!page) return;
@@ -456,8 +474,8 @@ async function closeApp(app) {
   return closed;
 }
 
-function copyLogs(label) {
-  const logs = path.join(DATA, 'logs');
+function copyLogs(label, dataDir = DATA) {
+  const logs = path.join(dataDir, 'logs');
   if (!fs.existsSync(logs)) return;
   for (const name of fs.readdirSync(logs)) {
     fs.copyFileSync(path.join(logs, name), path.join(OUT, `${label}-${name}`));
@@ -838,6 +856,75 @@ async function main() {
       return `port ${sharingPort} (version ${health.version}), code ${text} shown and cancelled, ${network.pcs.used} of ${network.pcs.limit} PCs`;
     });
 
+    // Another PC: a second test copy on its own data folder (LAN part 3)
+    let tillPage = null;
+    let tillDevice = null;
+    await step('Professional: another PC pairs with it from its first-run wizard and opens on its data', async () => {
+      const { code } = await api('POST', '/network/pairing-code');
+      tillApp = await launch({ dataDir: TILL_DATA });
+      tillPage = tillApp.page;
+      if (!tillPage) throw new Error(`the other PC showed no page within 90 s (exit code ${tillApp.exitCode()})`);
+      watch(tillPage);
+      await onPage(tillPage, async () => {
+        await waitForText(/How do you want to start/i, 60000);
+        await clickButton('Connect to the main PC');
+        await fill('192.168.1.20:47821', `127.0.0.1:${sharingPort}`);
+        await fill('AB1CD-EF0GH', code);
+        await fill('Front counter', 'E2E Till');
+        await clickButton('Pair with the Main PC');
+        // The window reloads on the main PC's data: its sign-in page, not the wizard
+        await page.waitForFunction(() => window.electronAPI?.tillMode === true, { timeout: 60000, polling: 500 });
+        await waitForText(/sign in/i, 60000);
+        await screenshot('other-pc-paired');
+      });
+      const network = await api('GET', '/network');
+      tillDevice = network.devices.find((pc) => pc.name === 'E2E Till');
+      if (!tillDevice) throw new Error(`the main PC lists ${JSON.stringify(network.devices.map((pc) => pc.name))}`);
+      // The device token is kept with Windows' DPAPI, never as it is
+      const saved = JSON.parse(fs.readFileSync(path.join(TILL_DATA, 'data', 'main-pc.json'), 'utf8'));
+      if (saved.token?.protection !== 'dpapi') throw new Error(`the device token is kept as "${saved.token?.protection}"`);
+      return `"${tillDevice.name}" paired; ${network.pcs.used} PCs; its token kept with DPAPI`;
+    });
+
+    await step('Professional: a sale on the other PC goes into the main PC\'s data', async () => {
+      await onPage(tillPage, async () => {
+        await signIn();
+        await tillSale({ byBarcode: false });
+        // The backups and the licence's activation are the main PC's
+        await go('/settings?tab=network');
+        await waitForText(/Connected to the main PC/, 20000);
+        const settings = await bodyText();
+        if (/Backup & Restore/.test(settings)) throw new Error('the other PC shows Backup & Restore');
+      });
+      expected.sales += 1;
+      expected.stock -= 1;
+      await expectCounts();
+      return `${expected.sales} sales and ${expected.stock} in stock on the main PC`;
+    });
+
+    await step('Professional: the other PC stops and says so while the main PC isn\'t sharing, and carries on once it is', async () => {
+      await api('PUT', '/network/sharing', { enabled: false });
+      await onPage(tillPage, async () => {
+        await waitForText(/Can't reach the main PC/, 45000);
+        await screenshot('other-pc-cannot-reach');
+      });
+      await api('PUT', '/network/sharing', { enabled: true, port: sharingPort });
+      await onPage(tillPage, () =>
+        page.waitForFunction(() => !/Can't reach the main PC/.test(document.body.innerText), { timeout: 30000, polling: 500 })
+      );
+      return 'the window was covered until the main PC shared again';
+    });
+
+    await step('Professional: removed on the main PC, the other PC asks to pair again; it closes at once (no backend of its own)', async () => {
+      await api('DELETE', `/network/devices/${tillDevice.id}`);
+      await onPage(tillPage, () => waitForText(/isn't paired with the main PC any more/, 45000));
+      const closed = await closeApp(tillApp);
+      copyLogs('other-pc', TILL_DATA);
+      tillApp = null;
+      if (!closed) throw new Error('still running after 2 minutes');
+      return 'asked to pair again, then closed';
+    });
+
     await step('Professional: closing the main PC\'s window leaves it running in the tray, still sharing', async () => {
       // WM_CLOSE, as the X button
       try {
@@ -975,7 +1062,12 @@ try {
   if (!(error instanceof StepFailed)) log(`FAIL ${error.stack || error.message}`);
 } finally {
   clearTimeout(timer);
-  // Stopped part way: the app is still running
+  // Stopped part way: the other PC's copy, then the app, are still running
+  if (tillApp?.child && processRunning(tillApp.child.pid)) {
+    tillApp.browser?.disconnect();
+    killTree(tillApp.child.pid);
+    copyLogs('other-pc-stopped', TILL_DATA);
+  }
   if (app?.child && processRunning(app.child.pid)) {
     app.browser?.disconnect();
     killTree(app.child.pid);

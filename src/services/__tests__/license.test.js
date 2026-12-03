@@ -576,6 +576,19 @@ describe('License service', () => {
         expect(warning.message).toMatch(/Features outside the free plan are switched off on this PC/);
       });
 
+      it('speaks of the main PC on a PC using its data (the main PC checks and activates the licence)', () => {
+        window.electronAPI = { tillMode: true };
+        try {
+          const [soon] = licenceWarnings(trusted('signed', '2026-11-21T12:00:00.000Z'), now);
+          expect(soon.message).toMatch(/^The main PC hasn't reached the licence server for a while/);
+          const [ended] = licenceWarnings(trusted('lease_ended', '2026-11-01T00:00:00.000Z'), now);
+          expect(ended.message).toMatch(/switched off on the main PC until it does: connect the main PC to the internet/);
+          expect(ended.message).not.toMatch(/this PC/i);
+        } finally {
+          delete window.electronAPI;
+        }
+      });
+
       it('says nothing more about it while enforcement has the licence on the free plan', () => {
         const info = { ...trusted('unsigned'), downgraded: true, enforcement: { state: 'downgraded', kind: 'revoked', since: '2026-11-10T22:00:00.000Z' } };
         expect(licenceWarnings(info, now).map((warning) => warning.kind)).toEqual(['downgraded']);
