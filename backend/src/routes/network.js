@@ -17,6 +17,11 @@
  * services/networkPairing.js says how):
  *   POST /network/pair/start   { tillNonce }
  *   POST /network/pair/finish  { serverNonce, tillProof, name }
+ *
+ * From a paired PC, with its device token (middleware/network.js), without
+ * signing in:
+ *   GET  /network/device       { device, pharmacy, version }: still paired,
+ *                               in the plan and on the same version
  */
 import express from 'express';
 import db from '../config/database.js';
@@ -80,6 +85,26 @@ router.post('/pair/finish', fromNetworkOnly, async (req, res, next) => {
       appVersion: String(req.headers['x-app-version'] || '').trim() || null,
     });
     res.status(201).json(successResponse({ ...paired, version: appVersion() }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// A paired PC checking it still works with the main PC, without signing in:
+// middleware/network.js has already checked its device token, the plan and
+// the version (or refused with DEVICE_NOT_PAIRED, NETWORK_NOT_IN_PLAN or
+// APP_VERSION_DIFFERS, which the PC shows)
+router.get('/device', fromNetworkOnly, async (req, res, next) => {
+  try {
+    const device = req.networkDevice;
+    const organization = await db('organizations').where({ id: device.organization_id }).first('name');
+    res.json(
+      successResponse({
+        device: { id: device.id, name: device.name },
+        pharmacy: organization?.name || null,
+        version: appVersion(),
+      })
+    );
   } catch (error) {
     handleRouteError(error, res, next);
   }

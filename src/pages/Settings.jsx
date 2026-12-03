@@ -18,6 +18,8 @@ import { useFeatures } from '@/hooks/useFeatures';
 import { FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
 import BackupSettings from '@/components/backup/BackupSettings';
 import NetworkSettings from '@/components/network/NetworkSettings';
+import TillConnectionSettings from '@/components/network/TillConnectionSettings';
+import { isTill } from '@/services/mainPc';
 import PlanComparison from '@/components/license/PlanComparison';
 import { usePlanComparison } from '@/hooks/usePlanComparison';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
@@ -137,6 +139,9 @@ export const Settings = () => {
   const canManageBackups = hasPermission('settings.manage_backups');
   // The shop network (LAN): sharing and pairing on the main PC
   const canManageNetwork = hasPermission('settings.manage_network');
+  // A PC using the main PC's data (LAN part 3): the backups and the licence's
+  // activation are the main PC's, and this tab shows the connection instead
+  const usesMainPc = isTill();
   // Activating, deactivating and checking the licence on demand are for admins
   const canManageLicence = Boolean(isAdmin);
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
@@ -622,8 +627,8 @@ export const Settings = () => {
     { id: 'system', label: 'System', icon: Database },
     { id: 'features', label: 'Features', icon: Palette },
     { id: 'license', label: 'License', icon: Key },
-    ...(canManageBackups ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
-    ...(canManageNetwork ? [{ id: 'network', label: 'Other PCs (LAN)', icon: Network }] : []),
+    ...(canManageBackups && !usesMainPc ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
+    ...(canManageNetwork ? [{ id: 'network', label: usesMainPc ? 'Main PC (LAN)' : 'Other PCs (LAN)', icon: Network }] : []),
     // Only show the notifications tab if the plan's Notifications feature is on
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
     // Only show printer tab in desktop app
@@ -1040,7 +1045,7 @@ export const Settings = () => {
                             </p>
                           </div>
                         </div>
-                        {licenseInfo.licensed && canManageLicence && (
+                        {licenseInfo.licensed && canManageLicence && !usesMainPc && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1167,8 +1172,15 @@ export const Settings = () => {
                 </div>
               </Card>
 
-              {/* Activate License (admins only) */}
-              {!canManageLicence ? (
+              {/* Activate License (admins only, on the main PC) */}
+              {usesMainPc ? (
+                <Card title="Activate License" subtitle="The licence belongs to the main PC">
+                  <Alert
+                    type="info"
+                    message="This PC uses the main PC's data and its licence. Activate, change or deactivate the licence in Settings > License on the main PC."
+                  />
+                </Card>
+              ) : !canManageLicence ? (
                 <Card title="Activate License" subtitle="Enter a license key to unlock features">
                   <Alert type="info" message="Only an administrator can activate or deactivate the licence." />
                 </Card>
@@ -1345,11 +1357,11 @@ export const Settings = () => {
             </div>
           )}
 
-          {activeTab === 'backup' && canManageBackups && (
+          {activeTab === 'backup' && canManageBackups && !usesMainPc && (
             <BackupSettings onShowPlans={() => setActiveTab('license')} />
           )}
 
-          {activeTab === 'network' && canManageNetwork && <NetworkSettings />}
+          {activeTab === 'network' && canManageNetwork && (usesMainPc ? <TillConnectionSettings /> : <NetworkSettings />)}
 
           {activeTab === 'notifications' && <NotificationSettings />}
 

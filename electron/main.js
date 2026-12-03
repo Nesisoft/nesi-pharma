@@ -19,6 +19,7 @@ import {
   autoUpdater as nativeAutoUpdater,
   net as electronNet,
   session,
+  safeStorage,
 } from 'electron';
 import { allowPermission } from './permissions.js';
 import { fileURLToPath } from 'url';
@@ -48,6 +49,7 @@ import {
   trayStatus,
   quitWhileServingQuestion,
 } from './mainPc.js';
+import { createTillMode } from './tillMode.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -179,6 +181,74 @@ let pendingWindowState = null;
 let updateCheckWaiting = false;
 let windowReadyToShow = false;
 let stillRunningShown = false;
+
+/**
+ * Another PC on the shop network, using the main PC's data (LAN part 3,
+ * electron/tillMode.js): main-pc.json in the data folder. No backend starts
+ * here; the page's backend is a proxy to the main PC. Made in bootstrap
+ * (safeStorage needs the app ready).
+ */
+let tillMode = null;
+
+function makeTillMode() {
+  return createTillMode({
+    dataDir: getDataPath(),
+    version: app.getVersion(),
+    clientToken: BACKEND_CLIENT_TOKEN,
+    // The device token, with Windows' DPAPI (this Windows user only)
+    protect: {
+      encrypt: (text) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(text).toString('base64') : null),
+      decrypt: (value) => safeStorage.decryptString(Buffer.from(value, 'base64')),
+    },
+    onStatus: (status) => sendToRenderer('till:status', status),
+    log: (message) => writeBackendLog(`[${new Date().toISOString()}] ${message}\n`),
+  });
+}
+
+/** Only the main window's page may pair, retry or disconnect */
+function fromMainWindow(event) {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+}
+
+/** The window again, now on the other data (the preload reads the new connection) */
+function reloadMainWindow() {
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+  }, 100);
+}
+
+/**
+ * Start as a PC that uses the main PC: the proxy, and the main PC asked once
+ * so the window opens knowing whether it can work
+ */
+async function startTillMode() {
+  sendSplashStatus('Connecting to the main PC...');
+  for (;;) {
+    try {
+      await tillMode.start();
+      backendBaseUrl = tillMode.baseUrl();
+      backendPort = tillMode.port();
+      return true;
+    } catch (error) {
+      // The proxy couldn't listen on this PC (almost never)
+      writeBackendLog(`Could not start the connection to the main PC: ${error.message}\n`);
+      if ((await showBackendErrorDialog(error, splashWindow)) !== 'retry') return false;
+    }
+  }
+}
+
+/**
+ * The local pharmacy isn't set up (the first-run wizard): only then may a PC
+ * with its own backend switch to the main PC's data
+ */
+async function localPharmacyIsSetUp() {
+  if (!backendBaseUrl) return false;
+  const answer = await electronNet.fetch(`${backendBaseUrl}/api/v1/setup/status`, {
+    headers: { 'X-Client-Token': BACKEND_CLIENT_TOKEN },
+  });
+  const body = await answer.json();
+  return body?.data?.initialized !== false;
+}
 
 function parsePort(value, fallback) {
   const port = Number.parseInt(value, 10);
@@ -1187,9 +1257,12 @@ function setupIpcHandlers() {
   // Backend API URL and client token - read synchronously by the preload
   // script before the page's own scripts run (the port is only known at runtime)
   ipcMain.on('backend:getConnection', (event) => {
+    const usesMainPc = Boolean(tillMode?.isOn());
     event.returnValue = {
       apiUrl: backendBaseUrl ? `${backendBaseUrl}/api/v1` : null,
-      clientToken: EXTERNAL_BACKEND_URL ? null : BACKEND_CLIENT_TOKEN,
+      clientToken: EXTERNAL_BACKEND_URL && !usesMainPc ? null : BACKEND_CLIENT_TOKEN,
+      // This PC uses the main PC's data (the page hides what only the main PC does)
+      tillMode: usesMainPc,
     };
   });
 
@@ -1199,8 +1272,60 @@ function setupIpcHandlers() {
       apiUrl: backendBaseUrl ? `${backendBaseUrl}/api/v1` : null,
       port: backendPort,
       external: Boolean(EXTERNAL_BACKEND_URL),
+      tillMode: Boolean(tillMode?.isOn()),
       logFile: getBackendLogFile(),
     };
+  });
+
+  // --- Using the main PC's data (LAN part 3, electron/tillMode.js) ---
+
+  // The main PC, this PC's name there and the last status
+  ipcMain.handle('till:info', () => tillMode.info());
+  ipcMain.handle('till:getStatus', () => tillMode.status());
+  ipcMain.handle('till:retry', (event) => (fromMainWindow(event) ? tillMode.retry() : null));
+
+  // Pair with the main PC (the first-run wizard, or pairing again), then
+  // reload the window on the main PC's data. A PC whose own pharmacy is set
+  // up never switches over: its data would sit unused.
+  ipcMain.handle('till:pair', async (event, { address, code, name } = {}) => {
+    if (!fromMainWindow(event)) return { ok: false, code: 'FORBIDDEN', message: 'Not allowed' };
+    try {
+      if (!tillMode.isOn() && (await localPharmacyIsSetUp())) {
+        return {
+          ok: false,
+          code: 'PHARMACY_SET_UP',
+          message: 'This PC already has its own pharmacy set up, so it can\'t use the main PC\'s data instead.',
+        };
+      }
+      const paired = await tillMode.pair({ address, code, name });
+      if (!tillMode.isOn()) {
+        await stopBackend();
+        backendProcess = null;
+        if (!(await startTillMode())) {
+          app.quit();
+          return { ok: false, code: 'MAIN_PC_UNREACHABLE', message: 'Could not start the connection to the main PC' };
+        }
+      }
+      reloadMainWindow();
+      return { ok: true, info: paired };
+    } catch (error) {
+      writeBackendLog(`[${new Date().toISOString()}] Pairing with the main PC failed: ${error.code || ''} ${error.message}\n`);
+      return { ok: false, code: error.code || 'PAIRING_FAILED', message: error.message };
+    }
+  });
+
+  // Stop using the main PC: this PC's own data again (its own backend)
+  ipcMain.handle('till:disconnect', async (event) => {
+    if (!fromMainWindow(event) || !tillMode.isOn()) return { ok: false };
+    await tillMode.disconnect();
+    backendBaseUrl = null;
+    backendPort = null;
+    if (!(await startBackendWithRetry())) {
+      app.quit();
+      return { ok: false };
+    }
+    reloadMainWindow();
+    return { ok: true };
   });
 
   // Get app version
@@ -1584,19 +1709,24 @@ async function bootstrap() {
   });
 
   // Setup IPC handlers
+  tillMode = makeTillMode();
   setupIpcHandlers();
+
+  // This PC uses the main PC's data (main-pc.json): no backend of its own
+  const usesMainPc = tillMode.isConfigured();
 
   // Windows started the app (the login item) and this PC shares with the
   // other PCs: start in the tray, without the splash screen or the window
-  startedHidden = startsHidden({ argv: process.argv, saved: readSavedSharing(getDataPath()) });
+  startedHidden = !usesMainPc && startsHidden({ argv: process.argv, saved: readSavedSharing(getDataPath()) });
 
   // Show splash screen while loading
   if (!startedHidden) {
     createSplashWindow();
   }
 
-  // Start the backend server (asks the user to retry or quit on failure)
-  const started = await startBackendWithRetry();
+  // Start the backend server (asks the user to retry or quit on failure),
+  // or the connection to the main PC
+  const started = usesMainPc ? await startTillMode() : await startBackendWithRetry();
   if (closeFlow.isClosing()) {
     // The splash screen was closed while the backend started
     return;
@@ -1687,6 +1817,11 @@ app.on('before-quit', (event) => {
   if (!closeFlow.request(source)) {
     event.preventDefault();
   }
+});
+
+// A PC using the main PC: stop the checks and the proxy
+app.on('will-quit', () => {
+  tillMode?.stop().catch(() => {});
 });
 
 // Handle uncaught exceptions

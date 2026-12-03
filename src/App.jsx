@@ -10,6 +10,7 @@ import { router } from './router';
 import { useThemeStore } from './hooks/useTheme';
 import { getSetupStatus, SETUP_STATUS } from './services/setup';
 import { Setup } from './pages/Setup';
+import MainPcGate from './components/network/MainPcGate';
 import { Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import appIcon from '/icon.png';
 
@@ -174,15 +175,18 @@ function SetupCheckWrapper({ children }) {
 function App() {
   return (
     <ErrorBoundary>
-      <SetupCheckWrapper>
-        <AuthProvider>
-          <DataAccessProvider>
-            <FeaturesProvider>
-              <AppContent />
-            </FeaturesProvider>
-          </DataAccessProvider>
-        </AuthProvider>
-      </SetupCheckWrapper>
+      {/* A PC using the main PC's data: nothing opens without it (LAN part 3) */}
+      <MainPcGate>
+        <SetupCheckWrapper>
+          <AuthProvider>
+            <DataAccessProvider>
+              <FeaturesProvider>
+                <AppContent />
+              </FeaturesProvider>
+            </DataAccessProvider>
+          </AuthProvider>
+        </SetupCheckWrapper>
+      </MainPcGate>
     </ErrorBoundary>
   );
 }

@@ -34,6 +34,11 @@ vi.mock('@/services/receipt', () => ({
 }));
 vi.mock('@/components/features/NotificationSettings', () => ({ NotificationSettings: () => null }));
 vi.mock('@/components/backup/BackupSettings', () => ({ default: () => null }));
+// The shop network (LAN): the main PC shares, a PC using it shows the connection
+const pcRole = vi.hoisted(() => ({ till: false }));
+vi.mock('@/services/mainPc', () => ({ isTill: () => pcRole.till }));
+vi.mock('@/components/network/NetworkSettings', () => ({ default: () => <p>Sharing with the other PCs</p> }));
+vi.mock('@/components/network/TillConnectionSettings', () => ({ default: () => <p>Connected to the main PC</p> }));
 const license = vi.hoisted(() => ({ current: null, usage: null }));
 vi.mock('@/services/license', async () => {
   const actual = await vi.importActual('@/services/license');
@@ -123,8 +128,31 @@ describe('Settings', () => {
     toast.success.mockReset();
     toast.error.mockReset();
     auth.isAdmin = true;
+    pcRole.till = false;
     license.current = { active: false, tier: 'basic', planCode: 'basic', tierName: 'Basic (Free)', features: {}, limits: { users: 1, branches: 1, products: 500 } };
     plans.comparison = { plans: [], groups: [], source: 'server' };
+  });
+
+  it('shares with the other PCs on the main PC, and has its backups there', async () => {
+    useBackend({});
+    renderTab('network');
+    expect(await screen.findByText('Sharing with the other PCs')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Other PCs \(LAN\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Backup & Restore/ })).toBeInTheDocument();
+  });
+
+  it('on a PC using the main PC\'s data: shows the connection, and leaves the backups and the licence to the main PC', async () => {
+    useBackend({});
+    pcRole.till = true;
+    renderTab('network');
+    expect(await screen.findByText('Connected to the main PC')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Main PC \(LAN\)/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Backup & Restore/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /License/ }));
+    expect(await screen.findByText(/Activate, change or deactivate the licence in Settings > License on the main PC/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Check Server' })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('XXXX-XXXX-XXXX-XXXX-XXXX')).not.toBeInTheDocument();
   });
 
   it('saves only the System tab\'s own settings, never a stale copy of the features', async () => {

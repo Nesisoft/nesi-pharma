@@ -13,6 +13,7 @@ import {
 	planDisplayName,
 } from "./plans";
 import * as licenseApi from "./licenseApi";
+import { isTill } from "./mainPc";
 import api from "../api/client";
 import { createLogger } from "../utils/logger";
 
@@ -889,8 +890,16 @@ export const licenceWarnings = (info, now = new Date()) => {
 			message: `The licence server has not confirmed this licence since ${since}: this PC could not reach the licence server at its last check. Connect this PC to the internet so the licence can be checked.`,
 		});
 	}
-	return warnings;
+	// A PC using the main PC's data (LAN part 3): the licence is the main
+	// PC's, which checks it and is where it is activated
+	return isTill() ? warnings.map((warning) => ({ ...warning, message: aboutMainPc(warning.message) })) : warnings;
 };
+
+/** A licence message about "this PC", said of the main PC (pure) */
+export const aboutMainPc = (message) =>
+	String(message)
+		.replace(/\bThis PC\b/g, "The main PC")
+		.replace(/\bthis PC\b/g, "the main PC");
 
 /**
  * Features switched off because the plan doesn't include them, not yet seen

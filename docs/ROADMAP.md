@@ -268,9 +268,22 @@ Owner's decisions (2026-12-02):
   Professional (until the recorded plans have `multiPc`, its test licences add it). Known
   limits: a plan dropping Multi-PC is seen by the tray at the next start (the backend's gate
   stops the PCs at once); uninstalling leaves the start entry until Windows drops it (it points
-  at a missing file). Next: part 3, the other PCs' "connect to the main PC" mode (pinned
-  certificate, stopping when it can't be reached). mDNS discovery can come after: the PCs type
-  the address the main PC shows.
+  at a missing file).
+- LAN, part 3 (the other PCs): the first-run wizard's "Connect to the main PC" pairs a PC with
+  the address and code the main PC shows (Settings > Main PC (LAN) pairs again or stops). Such
+  a PC starts no backend: the window talks to a proxy in Electron (`electron/tillProxy.js`,
+  127.0.0.1, the page's client token), which forwards to the main PC over HTTPS pinned to the
+  certificate it was paired with, with its device token (DPAPI-encrypted in `main-pc.json`).
+  It checks the main PC every 15 seconds (every 3 while there's a problem, and after any request
+  that found one) and covers the window, keeping the page underneath, while it can't be reached
+  or no longer accepts this PC (removed, another certificate, the plan without Multi-PC,
+  another version: Check for Updates). Backups and the licence's activation are hidden there.
+  The real-app test pairs a second test copy, sells through it, stops sharing and removes it.
+  Known limits: the other PCs find the main PC by the address typed (mDNS discovery can come
+  later; a main PC whose address changes needs a fixed address in the router, or pairing
+  again); a PC that stopped using the main PC keeps the empty database its wizard made;
+  Windows' firewall may ask on the main PC when sharing first starts, and the other PCs can't
+  reach it until it is allowed (an installer rule could come later).
 
 ## 9. Electron vs Tauri vs Kotlin
 
