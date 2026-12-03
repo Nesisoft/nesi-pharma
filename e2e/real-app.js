@@ -121,12 +121,9 @@ const LOCKED_PAGES = {
 // Plan features new in this app that the recorded plans don't have yet (the
 // owner adds them in the admin platform's catalogue and Tier Configs; then
 // `npm run plans:snapshot` records them and the recorded value wins). As in
-// NOT_YET_RECORDED in src/config/__tests__/builtinPlans.test.js. Multi-PC
-// (LAN): Professional and Enterprise, owner's decision of 2026-12-03.
-const NOT_YET_RECORDED = {
-  PROFESSIONAL: { multiPc: true, maxPcs: 3 },
-  ENTERPRISE: { multiPc: true, maxPcs: -1 },
-};
+// NOT_YET_RECORDED in src/config/__tests__/builtinPlans.test.js, e.g.
+// PROFESSIONAL: { someFeature: true }. Empty: the recorded plans have them all.
+const NOT_YET_RECORDED = {};
 const SIGNING_KEY_FILE =
   process.env.ADUROFIE_LICENCE_SIGNING_KEY_FILE || path.join(os.homedir(), '.adurofie', 'licence-signing-key.pem');
 const HAS_SIGNING_KEY = fs.existsSync(SIGNING_KEY_FILE);

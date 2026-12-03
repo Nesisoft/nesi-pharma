@@ -23,7 +23,7 @@ const appFeaturesOn = (plan) => APP_FEATURE_KEYS.filter((key) => plan.features[k
 // Features of this app newer than the recorded plans: the admin platform gets
 // them in its feature catalogue and Tier Configs first.
 // Once it has them, run `npm run plans:snapshot` and empty this list.
-const NOT_YET_RECORDED = ['multiPc'];
+const NOT_YET_RECORDED = [];
 const RECORDED_APP_FEATURES = APP_FEATURE_KEYS.filter((key) => !NOT_YET_RECORDED.includes(key));
 
 function envProductionValue(name) {
@@ -69,7 +69,8 @@ describe('Built-in plans (the plans snapshot)', () => {
     const summary = Object.fromEntries(
       BUILTIN_PLANS_RESPONSE.plans.map((plan) => {
         const app = builtinPlan(plan.code);
-        return [plan.code, { name: app.name, price: plan.price, limits: app.limits, features: appFeaturesOn(app) }];
+        // pcs: the plan's PC limit on the shop network (maxPcs, -1 = unlimited)
+        return [plan.code, { name: app.name, price: plan.price, limits: app.limits, pcs: plan.limits.maxPcs, features: appFeaturesOn(app) }];
       })
     );
 
@@ -78,12 +79,14 @@ describe('Built-in plans (the plans snapshot)', () => {
         name: 'Basic',
         price: '0',
         limits: { users: 1, branches: 1, products: 50 },
+        pcs: -1,
         features: ['stockAdjustments'],
       },
       STANDARD: {
         name: 'Standard',
-        price: '500',
+        price: '999',
         limits: { users: 2, branches: 1, products: 250 },
+        pcs: -1,
         features: [
           'backupRestore',
           'barcodeScanning',
@@ -96,18 +99,20 @@ describe('Built-in plans (the plans snapshot)', () => {
         ],
       },
       // Every feature this app has: the purchasing features too since
-      // 2026-12-02 (owner's change in Tier Configs); Enterprise adds only
-      // features this app doesn't have yet
+      // 2026-12-02 and Multi-PC (LAN) since 2026-12-03 (owner's changes in
+      // Tier Configs); Enterprise adds only features this app doesn't have yet
       PROFESSIONAL: {
         name: 'Professional',
-        price: '1500',
+        price: '2999',
         limits: { users: 9, branches: 3, products: 500 },
+        pcs: -1,
         features: [...RECORDED_APP_FEATURES].sort(),
       },
       ENTERPRISE: {
         name: 'Enterprise',
-        price: '3000',
+        price: '3999',
         limits: { users: -1, branches: -1, products: -1 },
+        pcs: -1,
         features: [...RECORDED_APP_FEATURES].sort(),
       },
     });
