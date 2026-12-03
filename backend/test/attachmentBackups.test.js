@@ -11,14 +11,14 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { startTestServer, TEST_PASSWORD } from './harness.js';
+import { startTestServer, TEST_PASSWORD, sqliteOnly } from './harness.js';
 import { makeTempDir, removeDir, setBackupLicence } from './backupFixtures.js';
 
 const jpeg = (size = 400) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), crypto.randomBytes(size)]);
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const BACKUP_PASSWORD = 'Backup-pass-2026';
 
-describe('Attachments in backups', () => {
+describe('Attachments in backups', { skip: sqliteOnly('backups are copies of the SQLite file (better-sqlite3 backup())') }, () => {
   let t;
   let root;
   let dataDir;

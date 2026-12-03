@@ -2,11 +2,11 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
 import { makeTempDir, removeDir, buildPharmacyDatabase, queryFile, migrationFiles } from './backupFixtures.js';
 
 // The app was updated: the database on this PC is one migration behind
-describe('Safety copy before a database update', () => {
+describe('Safety copy before a database update', { skip: sqliteOnly('the safety copy is a copy of the SQLite file') }, () => {
   let t;
   let root;
   let dataDir;

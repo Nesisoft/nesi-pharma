@@ -2,14 +2,14 @@ import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
 import { makeTempDir, removeDir, setBackupLicence, queryFile } from './backupFixtures.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The backup made when Adurofie closes (services/backups.js runCloseBackup;
 // the desktop app asks for it over IPC, see closeIpc.test.js)
-describe('Backup when the app closes', () => {
+describe('Backup when the app closes', { skip: sqliteOnly('backups are copies of the SQLite file (better-sqlite3 backup())') }, () => {
   let t;
   let root;
   let dataDir;

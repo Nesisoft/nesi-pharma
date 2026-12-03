@@ -225,18 +225,16 @@ Owner's decisions (2026-12-02):
 
 - **PostgreSQL groundwork comes first**, before LAN. Done: the database is chosen by
   `DB_CLIENT` (`sqlite` or `postgres`) with `DB_PATH` / `DATABASE_URL`, not `NODE_ENV`; the
-  MySQL profiles are gone; `backend/src/db/dialect.js` builds the name sorts and
-  case-insensitive searches for either database. Next:
-  - A PostgreSQL schema: one baseline equal to the SQLite schema after the last migration
-    (the 46 migrations are SQLite-only: `datetime()` defaults and the money guard triggers),
-    new migrations written for both. To settle there: booleans (SQLite stores 0/1, and the
-    code compares with 1), money columns (REAL with guard triggers on SQLite; whole numbers
-    with a check on PostgreSQL), counts and sums that PostgreSQL answers as strings,
-    unquoted camelCase aliases in raw SQL (PostgreSQL lowercases them), and a tie-breaker in
-    place of SQLite's `rowid` for the newest-first lists.
-  - CI running the API tests on PostgreSQL as well (a service container), with
-    `TEST_DATABASE_URL`. Backups, restores and attachments' backup track are the desktop
-    app's (SQLite files) and stay SQLite-only.
+  MySQL profiles are gone; `backend/src/db/dialect.js` builds the SQL that differs. The
+  PostgreSQL schema is one baseline generated from the 46 SQLite migrations
+  (`backend/src/db/postgres/baseline.sql`: text dates, bigint money in pesewas, smallint 0/1
+  yes/no columns, `lower()` indexes, a real `rowid` column for the newest-first lists), then
+  the migrations after it, written for both. The API tests run on PostgreSQL too
+  (`npm run test:postgres`, a CI job with a PostgreSQL 17 service container); it found and
+  fixed the check-then-write routes that SQLite's one-at-a-time transactions had kept safe
+  (row locks: refunds, supplier payments, opening a till, document counters). Backups,
+  restores, safety copies and the attachments' backup track are the desktop app's (SQLite
+  files) and stay SQLite-only (skipped on PostgreSQL, saying why). Next:
   - `pms-migrate` (below).
 - **LAN** (after the groundwork): Professional and Enterprise only (a new plan feature, added
   in the admin platform's catalogue and Tier Configs). The main PC is the app itself, started

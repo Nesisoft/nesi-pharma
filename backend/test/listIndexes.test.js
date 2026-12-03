@@ -6,7 +6,7 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
 
 const LIST_INDEXES = [
   'products_organization_id_name_nocase_id_index',
@@ -15,7 +15,7 @@ const LIST_INDEXES = [
   'audit_logs_organization_id_created_at_index',
 ];
 
-describe('List queries use their indexes', () => {
+describe('List queries use their indexes', { skip: sqliteOnly('it reads SQLite query plans') }, () => {
   let t;
   let customer;
 

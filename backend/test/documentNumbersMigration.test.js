@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import knex from 'knex';
-import { startTestServer, TEST_PASSWORD } from './harness.js';
+import { startTestServer, TEST_PASSWORD, sqliteOnly } from './harness.js';
 import {
   makeTempDir,
   removeDir,
@@ -113,7 +113,7 @@ function openKnex(file) {
   });
 }
 
-describe('Document counters migration', () => {
+describe('Document counters migration', { skip: sqliteOnly('it updates SQLite databases of older versions') }, () => {
   let t;
   let root;
   let dataDir;

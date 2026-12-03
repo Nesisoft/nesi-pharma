@@ -13,6 +13,7 @@
  * writes money through these functions, so the unit can change in one place.
  */
 import { toPesewas, fromPesewas, roundHalfAwayFromZero } from '../constants/money.js';
+import { isSqlite } from '../db/dialect.js';
 
 // 'pesewas' since migration 029 converted the money columns (before it: 'cedis')
 export const STORED_IN = 'pesewas';
@@ -92,7 +93,7 @@ export function rowsToApi(rows, columns) {
 export function moneySql(expression) {
   return STORED_CEDIS
     ? `ROUND(ROUND((${expression}) * 100, 6)) / 100.0`
-    : `CAST(ROUND(${expression}) AS INTEGER)`;
+    : `CAST(ROUND(${expression}) AS BIGINT)`;
 }
 
 /**
@@ -165,7 +166,9 @@ export function moneyGuardStatements(columnsByTable = MONEY_COLUMNS) {
  * marker is missing, rather than read cedis as pesewas.
  */
 export async function checkMoneyStorage(db) {
-  const converted = await db('knex_migrations').where('name', PESEWAS_MIGRATION).first('id');
+  // PostgreSQL starts in pesewas (its baseline), its money columns bigint
+  const sqlite = isSqlite(db);
+  const converted = sqlite ? await db('knex_migrations').where('name', PESEWAS_MIGRATION).first('id') : true;
   if (!converted) return { converted: false };
   const marker = (await db.schema.hasTable('database_info'))
     ? await db('database_info').where('key', MONEY_UNIT_KEY).first('value')
@@ -178,6 +181,8 @@ export async function checkMoneyStorage(db) {
     error.code = 'MONEY_UNIT_UNKNOWN';
     throw error;
   }
-  for (const statement of moneyGuardStatements()) await db.raw(statement);
+  if (sqlite) {
+    for (const statement of moneyGuardStatements()) await db.raw(statement);
+  }
   return { converted: true };
 }

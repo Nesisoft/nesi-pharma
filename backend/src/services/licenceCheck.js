@@ -796,6 +796,7 @@ export async function getEnforcement(conn, row) {
 // Timer
 
 let timer = null;
+let looking = false;
 
 /**
  * Check about a minute after start if the last check is older than an hour,
@@ -817,6 +818,7 @@ export function startLicenceCheckScheduler({
   let atStart = true;
   const schedule = (delay, maxAgeMs) => {
     timer = setTimeout(async () => {
+      looking = true;
       let next = lookEveryMs;
       let nextMaxAge = checkEveryMs;
       try {
@@ -838,6 +840,7 @@ export function startLicenceCheckScheduler({
       } catch (error) {
         log.error({ err: error }, 'Scheduled licence check failed');
       } finally {
+        looking = false;
         if (timer) schedule(next, nextMaxAge);
       }
     }, delay);
@@ -856,4 +859,12 @@ export function stopLicenceCheckScheduler() {
 
 export function isLicenceCheckSchedulerRunning() {
   return Boolean(timer);
+}
+
+/**
+ * A look of the timer is running (its check and the enforcement after it):
+ * for tests, which wait for it to end before changing the licence row
+ */
+export function isLicenceCheckLookRunning() {
+  return looking;
 }

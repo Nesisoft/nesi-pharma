@@ -1,7 +1,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'crypto';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
+import { isUniqueViolation } from '../src/db/dialect.js';
 import { DOCUMENTS, YEAR, OLD_DATE, documentRow, pad } from './documentFixtures.js';
 
 describe('Document numbers', () => {
@@ -307,13 +308,11 @@ describe('Document numbers', () => {
       assert.equal(short.body.error.code, 'INSUFFICIENT_STOCK');
 
       // Any other failure later in the transaction
-      await t.db.raw(
-        "CREATE TRIGGER test_fail_sale BEFORE INSERT ON sale_payments BEGIN SELECT RAISE(ABORT, 'Simulated failure'); END"
-      );
+      const undo = await t.failInserts('sale_payments', 'Simulated failure');
       try {
         assert.equal((await pharmacy.sell()).status, 500);
       } finally {
-        await t.db.raw('DROP TRIGGER test_fail_sale');
+        await undo();
       }
 
       const next = await pharmacy.sell();
@@ -400,15 +399,22 @@ describe('Document numbers', () => {
       assert.deepEqual(tills.map((till) => till.body.data.session_number), [`CS-${YEAR}-0001`, `CS-${YEAR}-0001`]);
     });
 
-    it('refuse a new duplicate in one branch, but not in another branch or among old documents', async () => {
+    it('refuse a new duplicate in one branch, but not in another branch', async () => {
       const pharmacy = await newPharmacy();
       const other = await pharmacy.addBranch('Second');
       const owner = pharmacy.owner;
       const created = (await pharmacy.sell()).body.data.sale_number;
       const createdAt = new Date().toISOString();
 
-      await assert.rejects(insertDocument('sale', owner, created, { createdAt }), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
+      await assert.rejects(insertDocument('sale', owner, created, { createdAt }), (error) => isUniqueViolation(error));
       await insertDocument('sale', { ...owner, branchId: other }, created, { createdAt });
+    });
+
+    it('keep the duplicates of documents from before the counters', {
+      skip: sqliteOnly('a PostgreSQL database never had documents from before migration 023'),
+    }, async () => {
+      const pharmacy = await newPharmacy();
+      const owner = pharmacy.owner;
       // Documents from before the update keep their numbers, duplicates too
       await insertDocument('sale', owner, `SL-${YEAR - 1}-0100`);
       await insertDocument('sale', owner, `SL-${YEAR - 1}-0100`);
@@ -483,7 +489,7 @@ describe('Document numbers', () => {
         opened_at: '2026-01-05T08:00:00.000Z',
         createdAt: '2026-01-05T08:00:00.000Z',
       });
-      await insertDocument('cash_session', owner, `CS-${YEAR}-0001`, {
+      await insertDocument('cash_session', owner, `CS-${YEAR}-0002`, {
         status: 'open',
         opened_at: '2026-01-05T08:00:01.000Z',
         createdAt: '2026-01-05T08:00:01.000Z',
@@ -506,20 +512,19 @@ describe('Document numbers', () => {
       const create = await pharmacy.creator('purchase_order');
       assert.equal((await create()).status, 201);
       // Something else saves the same number just before the order
-      await t.db.raw(`
-        CREATE TRIGGER test_take_po_number BEFORE INSERT ON purchase_orders
-        WHEN NEW.id NOT LIKE '%-copy'
-        BEGIN
+      const undo = await t.addInsertTrigger('test_take_po_number', 'purchase_orders', {
+        when: "NEW.id NOT LIKE '%-copy'",
+        body: `
           INSERT INTO purchase_orders (id, organization_id, branch_id, po_number, supplier_id, status,
                                        total_estimated_cost, created_by, created_at, updated_at)
           VALUES (NEW.id || '-copy', NEW.organization_id, NEW.branch_id, NEW.po_number, NEW.supplier_id, 'draft',
-                  0, NEW.created_by, NEW.created_at, NEW.updated_at);
-        END`);
+                  0, NEW.created_by, NEW.created_at, NEW.updated_at);`,
+      });
       let refused;
       try {
         refused = await create();
       } finally {
-        await t.db.raw('DROP TRIGGER test_take_po_number');
+        await undo();
       }
 
       assert.equal(refused.status, 409, JSON.stringify(refused.body));
@@ -548,6 +553,15 @@ describe('Document numbers', () => {
         ).code,
         'DOCUMENT_NUMBER_CONFLICT'
       );
+
+      // PostgreSQL names the index
+      const postgres = (constraint) => Object.assign(
+        new Error(`insert into "x" - duplicate key value violates unique constraint "${constraint}"`),
+        { code: '23505', constraint }
+      );
+      assert.equal(helpers.documentNumberConflict(postgres('sales_idempotency_key_unique')), null);
+      assert.equal(helpers.documentNumberConflict(postgres('sales_branch_id_sale_number_unique')).status, 409);
+      assert.equal(helpers.documentNumberConflict(postgres('purchase_orders_organization_id_po_number_unique')).code, 'DOCUMENT_NUMBER_CONFLICT');
     });
   });
 
@@ -566,10 +580,9 @@ describe('Document numbers', () => {
 
   it('every document table has created_at, which the unique indexes rely on', async () => {
     for (const { table } of Object.values(DOCUMENTS)) {
-      const columns = await t.db.raw(`PRAGMA table_info(${table})`);
-      const createdAt = columns.find((column) => column.name === 'created_at');
-      assert.ok(createdAt, table);
-      assert.equal(createdAt.notnull, 1, table);
+      const createdAt = await t.db(table).columnInfo('created_at');
+      assert.ok(createdAt?.type, table);
+      assert.equal(createdAt.nullable, false, table);
     }
   });
 });

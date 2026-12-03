@@ -1,4 +1,5 @@
 import { describe, it, before, after } from 'node:test';
+import { sqliteOnly } from './postgresTestDatabase.js';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
@@ -12,7 +13,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // real backend process. The desktop app waits for a restore that is
 // replacing the data (electron/closeFlow.js); these are the cases where the
 // backend is stopped anyway, and what the next start makes of it.
-describe('Stopping the backend during a restore', () => {
+describe('Stopping the backend during a restore', { skip: sqliteOnly("it starts the desktop app's backend, which runs on SQLite") }, () => {
   let root;
   let backupFile;
   let backend;

@@ -1,4 +1,5 @@
 import { describe, it, before, after } from 'node:test';
+import { sqliteOnly } from './postgresTestDatabase.js';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
@@ -10,7 +11,7 @@ import { spawnBackend, buildLicensedPharmacy } from './backendProcess.js';
 // desktop app (electron/closeFlow.js) then stops the backend, which must go
 // at once - it never waits for the backup - and the next start must clean up
 // and say the backup didn't finish.
-describe('Stopping the backend during the backup at closing', () => {
+describe('Stopping the backend during the backup at closing', { skip: sqliteOnly("it starts the desktop app's backend, which runs on SQLite") }, () => {
   let root;
   let dataDir;
   let backend;

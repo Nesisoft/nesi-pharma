@@ -2,11 +2,11 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
 import { makeTempDir, removeDir, buildPharmacyDatabase, buildUnupgradableBackup } from './backupFixtures.js';
 
 // A new PC: an empty, migrated database and the first-run setup routes
-describe('Restoring a backup in the first-run setup', () => {
+describe('Restoring a backup in the first-run setup', { skip: sqliteOnly('a restore copies an SQLite backup into the SQLite file') }, () => {
   let t;
   let root;
   let dataDir;

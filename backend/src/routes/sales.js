@@ -1,6 +1,6 @@
 import express from "express";
 import db from "../config/database.js";
-import { nocaseSql } from "../db/dialect.js";
+import { isUniqueViolation, noIndexSql, nocaseSql } from "../db/dialect.js";
 import { authenticate } from "../middleware/auth.js";
 import { tenantIsolation } from "../middleware/tenant.js";
 import { requirePermission, hasPermission } from "../middleware/permissions.js";
@@ -120,7 +120,7 @@ async function salesListQuery(req, viewer) {
 	// plus keeps SQLite from walking every sale of the branch through the
 	// branch indexes, so it finds the few matches through the receipt number
 	// and customer indexes instead (backend/test/listIndexes.test.js)
-	const column = (name) => (search ? `+s.${name}` : `s.${name}`);
+	const column = (name) => (search ? noIndexSql(db, `s.${name}`) : `s.${name}`);
 
 	return () => {
 		const query = db("sales as s");
@@ -698,7 +698,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 		// ignored (services/branchWrites.js)
 		const targetBranch = tillBranch(req, branch_id, "sale");
 
-		const result = await db.transaction(async (trx) => {
+		const checkout = async (trx) => {
 			// The same checkout sent twice returns the first sale (before the
 			// till check: a retry after the till was closed still gets its sale)
 			if (idempotencyKey) {
@@ -1078,7 +1078,18 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 			});
 
 			return { sale: { ...saleToApi(sale), payments: paymentsRowsToApi(salePayments) }, replayed: false };
-		});
+		};
+
+		let result;
+		try {
+			result = await db.transaction(checkout);
+		} catch (error) {
+			// Both copies of one checkout at the same moment (PostgreSQL runs them
+			// side by side): the first was saved, so this one returns it
+			const sameCheckout = isUniqueViolation(error, { name: "sales_idempotency_key_unique", columns: "sales.idempotency_key" });
+			if (!idempotencyKey || !sameCheckout) throw error;
+			result = await db.transaction(checkout);
+		}
 
 		res.status(result.replayed ? 200 : 201).json(successResponse(result.sale));
 	} catch (error) {

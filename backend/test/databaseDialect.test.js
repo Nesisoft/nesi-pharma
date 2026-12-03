@@ -30,8 +30,9 @@ describe('The database setting', () => {
     assert.equal(databaseConfig(real).connection.filename, ':memory:');
     assert.equal(databaseConfig({ ...real, TEST_DB_PATH: 'C:\\temp\\test.db' }).connection.filename, 'C:\\temp\\test.db');
     assert.throws(() => databaseConfig({ ...real, DB_CLIENT: 'postgres' }), /needs TEST_DATABASE_URL/);
-    const config = databaseConfig({ ...real, DB_CLIENT: 'postgres', TEST_DATABASE_URL: 'postgres://test/pms_test' });
-    assert.equal(config.connection.connectionString, 'postgres://test/pms_test');
+    const config = databaseConfig({ ...real, DB_CLIENT: 'postgres', TEST_DATABASE_URL: 'postgres://test/pms_test_1' });
+    assert.equal(config.connection.connectionString, 'postgres://test/pms_test_1');
+    assert.throws(() => databaseConfig({ ...real, DB_CLIENT: 'postgres', TEST_DATABASE_URL: 'postgres://test/postgres' }), /opens only a pms_test_ database/);
   });
 
   it('uses PostgreSQL at DATABASE_URL when DB_CLIENT is postgres', () => {

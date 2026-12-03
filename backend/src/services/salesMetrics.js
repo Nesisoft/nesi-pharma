@@ -25,6 +25,7 @@ import { roundHalfAwayFromZero } from '../constants/money.js';
 import { fromDb, fromDbOr0, fromDbSum, toApi } from '../utils/moneyDb.js';
 import { whereInScope } from './reportAccess.js';
 import { addDays, localDateKey } from './reportPeriods.js';
+import { twoDigitsSql } from '../db/dialect.js';
 
 export const COUNTED_SALE_STATUSES = ['completed', 'partially_refunded', 'refunded'];
 
@@ -38,7 +39,8 @@ export function whereCounted(query, column = 's.status') {
 }
 
 // Returned units that went back into stock
-const RESTORED = "ri.restore_inventory IN (1, '1', 'true')";
+// 1, or '1' / 'true' written by older versions (text compared as text on PostgreSQL)
+const RESTORED = "(ri.restore_inventory = 1 OR CAST(ri.restore_inventory AS TEXT) IN ('1', 'true'))";
 
 export function roundQuantity(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
@@ -436,8 +438,8 @@ export async function paymentBreakdown(db, scope, window) {
 // Stored dates grouped into 15-minute UTC slots ('YYYY-MM-DDTHH:MM'). Every
 // time zone's offset is a multiple of 15 minutes, so a slot never straddles
 // a local hour or day; the slots are turned into local days in JavaScript.
-const slot = (column) =>
-  `substr(replace(${column}, ' ', 'T'), 1, 14) || printf('%02d', (CAST(substr(${column}, 15, 2) AS INTEGER) / 15) * 15)`;
+const slot = (db, column) =>
+  `substr(replace(${column}, ' ', 'T'), 1, 14) || ${twoDigitsSql(db, `(CAST(substr(${column}, 15, 2) AS INTEGER) / 15) * 15`)}`;
 
 function slotTime(value) {
   const date = new Date(`${value}:00Z`);
@@ -447,7 +449,7 @@ function slotTime(value) {
 async function salesBySlot(db, scope, window) {
   return filterSales(db('sales as s'), scope, window)
     .groupBy('slot')
-    .select(db.raw(`${slot('s.sale_date')} AS slot`), db.raw('COUNT(*) AS transactions'), db.raw('SUM(s.total_amount) AS gross'));
+    .select(db.raw(`${slot(db, 's.sale_date')} AS slot`), db.raw('COUNT(*) AS transactions'), db.raw('SUM(s.total_amount) AS gross'));
 }
 
 /**
@@ -478,7 +480,7 @@ export async function dailyTrend(db, scope, window) {
   addTo(
     await filterSales(db('sale_items as si').join('sales as s', 'si.sale_id', 's.id'), scope, window)
       .groupBy('slot')
-      .select(db.raw(`${slot('s.sale_date')} AS slot`), db.raw('SUM(COALESCE(si.cost_price, 0) * si.quantity) AS cost')),
+      .select(db.raw(`${slot(db, 's.sale_date')} AS slot`), db.raw('SUM(COALESCE(si.cost_price, 0) * si.quantity) AS cost')),
     (day, row) => {
       day.soldCost += pes(row.cost);
     }
@@ -487,7 +489,7 @@ export async function dailyTrend(db, scope, window) {
   addTo(
     await filterReturns(db('returns as r').join('sales as s', 'r.sale_id', 's.id'), scope, window)
       .groupBy('slot')
-      .select(db.raw(`${slot('r.return_date')} AS slot`), db.raw('SUM(r.total_refund_amount) AS amount')),
+      .select(db.raw(`${slot(db, 'r.return_date')} AS slot`), db.raw('SUM(r.total_refund_amount) AS amount')),
     (day, row) => {
       day.refunds += pes(row.amount);
     }
@@ -504,7 +506,7 @@ export async function dailyTrend(db, scope, window) {
     )
       .groupBy('slot')
       .select(
-        db.raw(`${slot('r.return_date')} AS slot`),
+        db.raw(`${slot(db, 'r.return_date')} AS slot`),
         db.raw(`SUM(CASE WHEN ${RESTORED} THEN COALESCE(si.cost_price, 0) * ri.quantity_returned ELSE 0 END) AS cost`)
       ),
     (day, row) => {

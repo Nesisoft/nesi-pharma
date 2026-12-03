@@ -7,7 +7,7 @@
  */
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './harness.js';
+import { startTestServer, NOT_WHOLE_PESEWAS } from './harness.js';
 
 let t;
 
@@ -222,7 +222,7 @@ describe('Paying with store credit', () => {
         id: 'c1', organization_id: t.organization.id, customer_id: ama.id, branch_id: t.branch.id,
         amount: 12.5, kind: 'refund', user_id: t.users.admin.id, created_at: new Date().toISOString(),
       }),
-      /MONEY_NOT_PESEWAS/
+      NOT_WHOLE_PESEWAS
     );
   });
 

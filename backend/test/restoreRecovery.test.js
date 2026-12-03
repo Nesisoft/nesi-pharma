@@ -2,12 +2,12 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
 import { makeTempDir, removeDir, buildUnupgradableBackup, editFile, setBackupLicence } from './backupFixtures.js';
 
 // The app closed (or the power went) in the middle of a restore. At the next
 // start, initializeDatabase() finds restore-pending.json.
-describe('Recovering from a restore that was cut off', () => {
+describe('Recovering from a restore that was cut off', { skip: sqliteOnly('a restore copies an SQLite backup into the SQLite file') }, () => {
   let t;
   let root;
   let dataDir;

@@ -3,7 +3,7 @@
  * thousands of rows takes most of the time, and node --test gives each file
  * its own time limit.
  */
-import './harness.js';
+import { sqliteOnly } from './harness.js';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
@@ -28,7 +28,7 @@ function openKnex(file) {
   });
 }
 
-describe('Document counters migration (big database)', () => {
+describe('Document counters migration (big database)', { skip: sqliteOnly('it updates an SQLite database of an older version') }, () => {
   let root;
 
   before(() => {

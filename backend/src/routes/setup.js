@@ -6,6 +6,7 @@
  */
 
 import express from 'express';
+import { isUniqueViolation } from '../db/dialect.js';
 import bcrypt from 'bcryptjs';
 import db from '../config/database.js';
 import { generateId, now, successResponse, errorResponse, ApiError, handleRouteError } from '../utils/helpers.js';
@@ -62,7 +63,7 @@ router.post('/initialize', async (req, res, next) => {
     await withJobLock('setup', () => initializeSystem(req, res));
   } catch (error) {
     // Check for unique constraint violations
-    if (error.code === 'SQLITE_CONSTRAINT' || error.message?.includes('UNIQUE')) {
+    if (isUniqueViolation(error)) {
       return res.status(400).json(errorResponse(
         'DUPLICATE_ERROR',
         'A user with that username already exists'

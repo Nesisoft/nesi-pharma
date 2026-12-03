@@ -8,10 +8,10 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer, TEST_PASSWORD } from './harness.js';
+import { startTestServer, TEST_PASSWORD, sqliteOnly } from './harness.js';
 import { makeTempDir, removeDir, setBackupLicence, sha256 } from './backupFixtures.js';
 
-describe('Encrypted backup copies', () => {
+describe('Encrypted backup copies', { skip: sqliteOnly('backups are copies of the SQLite file (better-sqlite3 backup())') }, () => {
   let t;
   let root;
   let dataDir;

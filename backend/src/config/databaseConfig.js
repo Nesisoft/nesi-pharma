@@ -55,6 +55,10 @@ export function databaseConfig(env = process.env) {
     if (!connectionString) {
       throw new Error(`DB_CLIENT=postgres needs ${urlSetting} (postgres://user:password@host:5432/name)`);
     }
+    // A test file's own database (test/postgresTestDatabase.js), never a shared one
+    if (isTest && !/^\/pms_test_\w+$/.test(new URL(connectionString).pathname)) {
+      throw new Error('A test run on PostgreSQL opens only a pms_test_ database: import test/harness.js first');
+    }
     return {
       client: DATABASE_CLIENTS.postgres,
       connection: { connectionString },

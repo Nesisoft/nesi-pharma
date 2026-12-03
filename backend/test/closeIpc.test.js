@@ -1,4 +1,5 @@
 import { describe, it, before, after } from 'node:test';
+import { sqliteOnly } from './postgresTestDatabase.js';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
@@ -9,7 +10,7 @@ const AUTO_BACKUP = /^adurofie-\d{8}-\d{6}-auto-[0-9a-f]{6}(-\d+)?\.db$/;
 
 // What the desktop app does when it closes (electron/closeFlow.js), against
 // the real backend process: {type: 'close-backup'} over IPC, then shutdown
-describe('Backup when the app closes, over IPC', () => {
+describe('Backup when the app closes, over IPC', { skip: sqliteOnly("it starts the desktop app's backend, which runs on SQLite") }, () => {
   let root;
   let dataDir;
   let backend;
@@ -68,7 +69,7 @@ describe('Backup when the app closes, over IPC', () => {
   });
 });
 
-describe('Closing while the backend is still starting', () => {
+describe('Closing while the backend is still starting', { skip: sqliteOnly("it starts the desktop app's backend, which runs on SQLite") }, () => {
   let root;
   let backend;
 
