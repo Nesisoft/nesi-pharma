@@ -22,8 +22,8 @@ function deferred() {
  * A flow with fake windows and a fake backend. backup: the answer to
  * close-backup is settled by the test (answerBackup) unless given here.
  */
-function setup({ backend = { running: true, ready: true }, job = { job: null, phase: null }, backup = null } = {}) {
-  const env = { backend: { ...backend }, job: { ...job }, onStage: null, backupAnswer: null, restoreAnswer: null };
+function setup({ backend = { running: true, ready: true }, job = { job: null, phase: null }, backup = null, serving = false } = {}) {
+  const env = { backend: { ...backend }, job: { ...job }, onStage: null, backupAnswer: null, restoreAnswer: null, serving };
   const deps = {
     getBackend: () => env.backend,
     getJob: () => env.job,
@@ -45,6 +45,9 @@ function setup({ backend = { running: true, ready: true }, job = { job: null, ph
     stopBackend: vi.fn(async () => {
       env.backend.running = false;
     }),
+    // The main PC of the shop network (electron/mainPc.js)
+    keepRunningInTray: vi.fn(() => env.serving),
+    hideToTray: vi.fn(),
     onApprove: vi.fn(),
     quit: vi.fn(),
   };
@@ -199,6 +202,64 @@ describe('Closing Adurofie', () => {
     expect(flow.request('window')).toBe(true);
     expect(deps.requestCloseBackup).not.toHaveBeenCalled();
     expect(deps.onApprove).toHaveBeenCalled();
+  });
+
+  describe('on the main PC of the shop network', () => {
+    it('closing the window leaves Adurofie running in the tray, with no backup', async () => {
+      const { flow, deps } = setup({ serving: true });
+
+      expect(flow.request('window')).toBe(false);
+      await settle();
+
+      expect(deps.hideToTray).toHaveBeenCalledTimes(1);
+      expect(deps.requestCloseBackup).not.toHaveBeenCalled();
+      expect(deps.stopBackend).not.toHaveBeenCalled();
+      expect(deps.quit).not.toHaveBeenCalled();
+      expect(flow.isClosing()).toBe(false);
+      // Closing it again (opened from the tray) hides it again
+      expect(flow.request('window')).toBe(false);
+      expect(deps.hideToTray).toHaveBeenCalledTimes(2);
+    });
+
+    it('quitting closes as usual, with the backup at closing', async () => {
+      const { flow, deps, env } = setup({ serving: true });
+
+      expect(flow.request('quit')).toBe(false);
+      await settle();
+      expect(deps.hideToTray).not.toHaveBeenCalled();
+      expect(deps.requestCloseBackup).toHaveBeenCalledTimes(1);
+
+      env.backupAnswer.resolve({ ran: false, reason: 'no-changes' });
+      await settle();
+      expect(deps.quit).toHaveBeenCalledTimes(1);
+    });
+
+    it('never holds up Windows shutting down', () => {
+      const { flow, deps } = setup({ serving: true });
+      flow.sessionEnding();
+
+      expect(flow.request('window')).toBe(true);
+      expect(deps.hideToTray).not.toHaveBeenCalled();
+      expect(flow.isApproved()).toBe(true);
+    });
+
+    it('closes when the backend has stopped: the other PCs had nothing to use anyway', () => {
+      const { flow, deps } = setup({ serving: true, backend: { running: false, ready: false } });
+
+      expect(flow.request('window')).toBe(true);
+      expect(deps.hideToTray).not.toHaveBeenCalled();
+    });
+
+    it('closing the window while it closes shows the closing window, not the tray', async () => {
+      const { flow, deps, env } = setup({ serving: true });
+      flow.request('quit');
+      await settle();
+      env.onStage('backup');
+
+      expect(flow.request('window')).toBe(false);
+      expect(deps.hideToTray).not.toHaveBeenCalled();
+      expect(deps.focusClosingWindow).toHaveBeenCalled();
+    });
   });
 
   describe('while the backend is still starting', () => {

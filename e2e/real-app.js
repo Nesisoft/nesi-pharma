@@ -17,7 +17,15 @@
  * 3. Standard: the same page tour; a sale by barcode; a backup.
  * 4. Professional: the page tour (nothing locked); a refund on the Sales page;
  *    a prescription dispensed at the till; stock returned to a supplier on the
- *    Accounts Payable page (purchasing is in Professional since 2026-12-02).
+ *    Accounts Payable page (purchasing is in Professional since 2026-12-02);
+ *    the main PC of the shop network (LAN): sharing turned on in Settings >
+ *    Other PCs and a pairing code shown, closing the window leaves it running
+ *    in the tray (still sharing), opening it again shows the window, turning
+ *    sharing off asks first and then closing closes; started by Windows
+ *    (--hidden) it starts in the tray, sharing, and shows its window once
+ *    sharing stops. A test copy never puts itself in Windows' start list.
+ *    It listens on 127.0.0.1 only (NETWORK_HOST), so Windows' firewall never
+ *    asks.
  * 5. Enterprise: the page tour (nothing locked: Enterprise adds only features
  *    this app doesn't have yet).
  * 6. Closed as Windows closes it, then started again: the same pharmacy (not
@@ -44,6 +52,7 @@
 import { execFileSync, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import https from 'https';
 import net from 'net';
 import os from 'os';
 import path from 'path';
@@ -104,6 +113,15 @@ const LOCKED_PAGES = {
   // Purchasing joined Professional on 2026-12-02 (owner's change in Tier Configs)
   PROFESSIONAL: [],
   ENTERPRISE: [],
+};
+// Plan features new in this app that the recorded plans don't have yet (the
+// owner adds them in the admin platform's catalogue and Tier Configs; then
+// `npm run plans:snapshot` records them and the recorded value wins). As in
+// NOT_YET_RECORDED in src/config/__tests__/builtinPlans.test.js. Multi-PC
+// (LAN): Professional and Enterprise, owner's decision of 2026-12-03.
+const NOT_YET_RECORDED = {
+  PROFESSIONAL: { multiPc: true, maxPcs: 3 },
+  ENTERPRISE: { multiPc: true, maxPcs: -1 },
 };
 const SIGNING_KEY_FILE =
   process.env.ADUROFIE_LICENCE_SIGNING_KEY_FILE || path.join(os.homedir(), '.adurofie', 'licence-signing-key.pem');
@@ -192,10 +210,10 @@ function killTree(pid) {
  * a free port; resolves once its main page has loaded, or with { page: null }
  * if it exits or never shows one within the time given
  */
-async function launch({ exe = EXE, dataDir = DATA, waitMs = 90000 } = {}) {
+async function launch({ exe = EXE, dataDir = DATA, waitMs = 90000, extraArgs = [] } = {}) {
   const port = await freePort();
-  const child = spawn(exe, [`--remote-debugging-port=${port}`, OFFLINE, ...KEEP_DRAWING], {
-    env: { ...process.env, ADUROFIE_USER_DATA_DIR: dataDir },
+  const child = spawn(exe, [`--remote-debugging-port=${port}`, OFFLINE, ...KEEP_DRAWING, ...extraArgs], {
+    env: launchEnv(dataDir),
     stdio: 'ignore',
   });
   let exitCode = null;
@@ -217,6 +235,68 @@ async function launch({ exe = EXE, dataDir = DATA, waitMs = 90000 } = {}) {
     }
   }
   return { child, browser: null, page: null, exitCode: () => exitCode };
+}
+
+// The app's environment: its own data folder (a test copy), and the shop
+// network's listener on 127.0.0.1 only, so Windows' firewall never asks
+function launchEnv(dataDir = DATA) {
+  return { ...process.env, ADUROFIE_USER_DATA_DIR: dataDir, NETWORK_HOST: '127.0.0.1' };
+}
+
+// The shop network's health answer on this PC ("another PC" asking), or null
+function networkHealth(port) {
+  return new Promise((resolve) => {
+    const request = https.get(
+      { host: '127.0.0.1', port, path: '/api/v1/health', rejectUnauthorized: false, agent: false, timeout: 5000 },
+      (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk) => (text += chunk));
+        response.on('end', () => {
+          try {
+            resolve(JSON.parse(text));
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    request.on('timeout', () => request.destroy());
+    request.on('error', () => resolve(null));
+  });
+}
+
+// Windows' view: does the app show a window? (a window hidden in the tray,
+// or never shown, gives no main window handle)
+function windowShows(pid) {
+  try {
+    const handle = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).MainWindowHandle`], {
+      encoding: 'utf8',
+    }).trim();
+    return handle !== '' && handle !== '0';
+  } catch {
+    return false;
+  }
+}
+
+async function waitUntil(check, timeoutMs, what) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await sleep(500);
+  }
+  throw new Error(`${what} (waited ${timeoutMs / 1000} s)`);
+}
+
+// A test copy must never put itself in Windows' start list (electron/mainPc.js):
+// it would take the installed app's place there
+function inWindowsStartList() {
+  try {
+    const run = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], { encoding: 'utf8' });
+    return run.toLowerCase().includes(APP_DIR.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 function watch(target) {
@@ -247,7 +327,7 @@ function signTestLicence(plan, { licenseKey, deviceId }) {
     dev: deviceId,
     plan: plan.code,
     tier: plan.code,
-    features: { ...plan.features, ...plan.limits },
+    features: { ...NOT_YET_RECORDED[plan.code], ...plan.features, ...plan.limits },
     exp: null,
     iat: now.toISOString(),
     until: new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString(),
@@ -733,6 +813,78 @@ async function main() {
       await expectCounts();
       const [returned] = await api('GET', '/supplier-returns');
       return `${returned.return_number}: 1 unit, GHS ${returned.total_credit.toFixed(2)} credit; ${expected.stock} left`;
+    });
+
+    // The main PC of the shop network (LAN, roadmap section 8)
+    let sharingPort = null;
+    await step('Professional: this PC shares with the other PCs (LAN) and shows a pairing code', async () => {
+      await go('/settings?tab=network');
+      await clickButton('Turn On Sharing');
+      await waitForText(/The other PCs find this PC at/, 30000);
+      const network = await api('GET', '/network');
+      if (!network.sharing.running) throw new Error(`not sharing: ${network.sharing.error}`);
+      sharingPort = network.sharing.port;
+      const health = await networkHealth(sharingPort);
+      if (health?.app !== 'adurofie-pms') throw new Error(`the shop network's listener answered ${JSON.stringify(health)}`);
+      await clickButton('Pair a PC');
+      const code = await page.waitForFunction(() => document.querySelector('[data-testid="pairing-code"]')?.innerText.trim(), {
+        timeout: 20000,
+        polling: 250,
+      });
+      const text = await code.jsonValue();
+      if (!/^[0-9A-Z]{5}-[0-9A-Z]{5}$/.test(text)) throw new Error(`the code is "${text}"`);
+      await screenshot('pairing-code');
+      await clickButton('Cancel Code');
+      return `port ${sharingPort} (version ${health.version}), code ${text} shown and cancelled, ${network.pcs.used} of ${network.pcs.limit} PCs`;
+    });
+
+    await step('Professional: closing the main PC\'s window leaves it running in the tray, still sharing', async () => {
+      // WM_CLOSE, as the X button
+      try {
+        execFileSync('taskkill', ['/PID', String(app.child.pid)], { stdio: 'ignore' });
+      } catch {
+        // checked below
+      }
+      await waitUntil(() => !windowShows(app.child.pid), 15000, 'the window still shows');
+      await sleep(3000);
+      if (!processRunning(app.child.pid)) throw new Error('the app closed');
+      if ((await networkHealth(sharingPort))?.app !== 'adurofie-pms') throw new Error('the other PCs can no longer reach it');
+      // Opening Adurofie again (its shortcut) shows the window
+      const again = spawn(EXE, [OFFLINE], { env: launchEnv(), stdio: 'ignore' });
+      again.on('error', () => {});
+      await waitUntil(() => windowShows(app.child.pid), 20000, 'opening Adurofie again didn\'t show its window');
+      if (inWindowsStartList()) throw new Error('the test copy put itself in Windows\' start list');
+      return 'hidden in the tray, still sharing; shown again when opened; not in Windows\' start list (a test copy)';
+    });
+
+    await step('Professional: turning sharing off asks first; then closing the window closes the app', async () => {
+      await go('/settings?tab=network');
+      await clickButton('Turn Off Sharing');
+      await waitForText(/The other PCs stop working at once/, 10000);
+      await clickOn('::-p-xpath(//button[normalize-space(.)="Turn Off"])');
+      await waitForText(/Turn On Sharing/, 20000);
+      if ((await networkHealth(sharingPort)) !== null) throw new Error('still listening on the shop network');
+      const closed = await closeApp(app);
+      if (!closed) throw new Error('still running after 2 minutes');
+      return 'stopped sharing, then closed as before';
+    });
+
+    await step('Professional: started by Windows while sharing, it starts in the tray; its window shows once sharing stops', async () => {
+      // This PC's setting says share (as left by a main PC that was shut down)
+      fs.writeFileSync(path.join(DATA, 'data', 'network-sharing.json'), JSON.stringify({ enabled: true, port: sharingPort }));
+      app = await launch({ extraArgs: ['--hidden'] });
+      page = app.page;
+      if (!page) throw new Error(`no page within 90 s (exit code ${app.exitCode()})`);
+      watch(page);
+      await waitUntil(async () => (await networkHealth(sharingPort))?.app === 'adurofie-pms', 30000, 'not sharing after the start');
+      await sleep(2000);
+      if (windowShows(app.child.pid)) throw new Error('a window shows');
+      await waitForText(/sign in|Dashboard/i, 60000);
+      if (/sign in/i.test(await bodyText()) && !(await page.evaluate(() => localStorage.getItem('auth_token')))) await signIn();
+      await api('PUT', '/network/sharing', { enabled: false });
+      await waitUntil(() => windowShows(app.child.pid), 20000, 'the window didn\'t show once sharing stopped');
+      if (inWindowsStartList()) throw new Error('the test copy put itself in Windows\' start list');
+      return 'no window while sharing; shown when sharing stopped';
     });
   }
 

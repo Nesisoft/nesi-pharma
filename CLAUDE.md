@@ -38,7 +38,12 @@ then on one new data folder tests each feature on the plan that has it (owner's 
 upgrading as a pharmacy does: Free (the first-run wizard, sign-in, the product import with a
 pack size, a cash sale by name), Standard (a sale by barcode, a backup), Professional (a refund
 on the Sales page, a prescription dispensed at the till, stock returned to a supplier on
-Accounts Payable: purchasing joined Professional on 2026-12-02), Enterprise (nothing locked: it
+Accounts Payable: purchasing joined Professional on 2026-12-02; the main PC of the shop network:
+sharing on and a pairing code, closing the window leaves it in the tray still sharing, opening
+it again shows it, sharing off, and a `--hidden` start (as Windows starts it) in the tray that
+shows its window once sharing stops; the recorded plans don't have `multiPc` yet, so
+`NOT_YET_RECORDED` in the test adds it to the Professional and Enterprise test licences until
+`plans:snapshot` records it), Enterprise (nothing locked: it
 adds only features this app doesn't have yet); on each plan every menu page opens (no error page) and exactly
 the plan's locked pages (`LOCKED_PAGES`) show an upgrade page. Then closing as Windows closes
 it, a restart that keeps the sales, stock and plan, and the Standard backup restored (through
@@ -55,8 +60,10 @@ locally after `npx electron-builder --win --dir --config e2e/electron-builder.co
 (about 8 minutes); results, screenshots and logs go to `e2e-results/` (CI keeps them for 7 days
 when it fails). Screens it drives by placeholder or button text: the setup wizard, the sign-in
 page, the till's search, Proceed to Payment, Amount Tendered and Complete Sale, the Sales
-page's search, Process Refund, Qty to return and Refund Reason, and the supplier return form.
-Renaming one of those breaks the test.
+page's search, Process Refund, Qty to return and Refund Reason, the supplier return form, and
+Settings > Other PCs' Turn On Sharing, Pair a PC (`data-testid="pairing-code"`), Cancel Code,
+Turn Off Sharing and Turn Off. Renaming one of those breaks the test. It starts the app with
+`NETWORK_HOST=127.0.0.1`, so Windows' firewall never asks.
 
 ## Architecture
 
@@ -106,6 +113,23 @@ Renaming one of those breaks the test.
   `mainPcOnly` keeps the main PC's own things there (backups, the licence's activation,
   sharing). Tests listen on `NETWORK_HOST=127.0.0.1` (the harness sets it): never on every
   network in a test, which asks Windows' firewall.
+- The main PC (LAN part 2): Settings > Other PCs (LAN) (`src/components/network/NetworkSettings.jsx`,
+  `src/services/network.js`, permission `settings.manage_network`). The backend tells Electron
+  the sharing state at start and after each change (`onSharingChange` in networkSharing.js ->
+  `{type: 'network', enabled, running, port, error, inPlan}` from `src/index.js`). While the PC
+  serves (`servesOtherPcs`: on, and the plan has Multi-PC; `electron/mainPc.js` holds the
+  decisions, tested in `src/config/__tests__/mainPc.test.js`): closing the window hides it to the
+  tray (`keepRunningInTray` in `closeFlow.request('window')`; quitting and Windows shutting down
+  still close), the tray's Quit and File > Exit (`quitAdurofie`) warn that the other PCs stop,
+  and the login item starts it with `--hidden` (no splash or window: `startsHidden`, from the
+  saved `network-sharing.json`; it shows the window if the backend then says it doesn't serve).
+  `canStartWithWindows`: installed copies only. A development run or a test copy
+  (`ADUROFIE_USER_DATA_DIR`) shares the installed app's name in Windows' start list and would
+  replace its entry, so it never calls `setLoginItemSettings`. Started hidden, the update check
+  waits until the window is first shown, and so do maximizing and saving the window's size.
+  The app's icon is `APP_ICON` (main.js): `public/icon.png` in development, `dist/icon.png` in
+  an installed app (no `public/` there; the tray needs it, and without a tray icon closing
+  closes).
 - Sign-in tokens are signed with this PC's own random secret (1.5.0,
   `backend/src/services/sessionSecret.js`, `session-secret.json` in the data folder, outside
   pharmacy.db) and must also match a `sessions` row. Never read the secret from an

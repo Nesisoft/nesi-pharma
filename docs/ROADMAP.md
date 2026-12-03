@@ -128,7 +128,7 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
   CLAUDE.md). Update when a fixed 26.x or 27 is out.
 - Disable the reload accelerators in production builds (DevTools are off since 1.3.0;
   `file:write` is gone, `shell:openPath` opens folders only and the built page has a CSP
-  since 1.5.0), tray icon actually packaged, AppUserModelID.
+  since 1.5.0), AppUserModelID. (The tray icon is packaged since LAN part 2: `APP_ICON`.)
 - Clamp the window to the display work area (1366x768 laptops), F-key map in menus that
   respects role/licence gating.
 
@@ -257,10 +257,20 @@ Owner's decisions (2026-12-02):
   pairing with a code that is never sent (HMAC proofs over the certificate each side sees),
   the paired PCs (`paired_devices`) and the gate that lets only them through, with the plan's
   `multiPc` and `maxPcs` and the same version as the main PC; backups and the licence's
-  activation stay on the main PC. Next: part 2, the main PC's Settings page (share, pair,
-  rename and remove PCs), starting with Windows and staying in the tray while sharing; part 3,
-  the other PCs' "connect to the main PC" mode (pinned certificate, stopping when it can't be
-  reached). mDNS discovery can come after: the PCs type the address the main PC shows.
+  activation stay on the main PC.
+- LAN, part 2 (the main PC): Settings > Other PCs (LAN) turns sharing on and off (port, the
+  addresses to type, the certificate), pairs a PC with a code (countdown, Cancel) and renames
+  or removes the paired PCs, within the plan's PC limit. While this PC serves the other PCs
+  (sharing on and the plan has Multi-PC), closing the window leaves Adurofie in the tray
+  (shown once: "still running"), the tray's Quit and File > Exit warn that the other PCs stop,
+  and Adurofie starts with Windows (`--hidden`: in the tray, no splash or window). Installed
+  copies only: a test copy never touches Windows' start list. The real-app test covers it on
+  Professional (until the recorded plans have `multiPc`, its test licences add it). Known
+  limits: a plan dropping Multi-PC is seen by the tray at the next start (the backend's gate
+  stops the PCs at once); uninstalling leaves the start entry until Windows drops it (it points
+  at a missing file). Next: part 3, the other PCs' "connect to the main PC" mode (pinned
+  certificate, stopping when it can't be reached). mDNS discovery can come after: the PCs type
+  the address the main PC shows.
 
 ## 9. Electron vs Tauri vs Kotlin
 

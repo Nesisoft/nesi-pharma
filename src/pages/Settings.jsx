@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
-import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer } from 'lucide-react';
+import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer, Network } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { isElectron } from '@/hooks/useElectron';
 import {
@@ -17,6 +17,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
 import BackupSettings from '@/components/backup/BackupSettings';
+import NetworkSettings from '@/components/network/NetworkSettings';
 import PlanComparison from '@/components/license/PlanComparison';
 import { usePlanComparison } from '@/hooks/usePlanComparison';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
@@ -134,6 +135,8 @@ export const Settings = () => {
   const { organizationId, hasPermission, isAdmin } = useAuth();
   const { hasCashReconciliation, hasNotifications, refreshFeatures } = useFeatures();
   const canManageBackups = hasPermission('settings.manage_backups');
+  // The shop network (LAN): sharing and pairing on the main PC
+  const canManageNetwork = hasPermission('settings.manage_network');
   // Activating, deactivating and checking the licence on demand are for admins
   const canManageLicence = Boolean(isAdmin);
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
@@ -620,6 +623,7 @@ export const Settings = () => {
     { id: 'features', label: 'Features', icon: Palette },
     { id: 'license', label: 'License', icon: Key },
     ...(canManageBackups ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
+    ...(canManageNetwork ? [{ id: 'network', label: 'Other PCs (LAN)', icon: Network }] : []),
     // Only show the notifications tab if the plan's Notifications feature is on
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
     // Only show printer tab in desktop app
@@ -1344,6 +1348,8 @@ export const Settings = () => {
           {activeTab === 'backup' && canManageBackups && (
             <BackupSettings onShowPlans={() => setActiveTab('license')} />
           )}
+
+          {activeTab === 'network' && canManageNetwork && <NetworkSettings />}
 
           {activeTab === 'notifications' && <NotificationSettings />}
 
