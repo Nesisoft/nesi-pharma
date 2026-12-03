@@ -251,7 +251,8 @@ Owner's decisions (2026-12-02):
 - **A PC limit per plan** (2026-12-03, owner's choice over "no separate limit"): the admin
   platform has the `multiPc` feature ("Multi-PC (LAN)") and the plan's `maxPcs` ("Max PCs
   (LAN)", the main PC included; separate from licence activations: the other PCs don't
-  activate the licence). Done in the admin platform (nesi-pharma-admin PR #11).
+  activate the licence). Done in the admin platform (nesi-pharma-admin PR #11); the live plans
+  have it since 2026-12-03 (Professional and Enterprise), and the recorded plans too.
 - LAN, part 1 (backend): the main PC's certificate (self-signed ECDSA, pinned by the PCs),
   sharing on a second HTTPS listener (`network-sharing.json`, port 47821 unless changed),
   pairing with a code that is never sent (HMAC proofs over the certificate each side sees),
@@ -265,7 +266,7 @@ Owner's decisions (2026-12-02):
   (shown once: "still running"), the tray's Quit and File > Exit warn that the other PCs stop,
   and Adurofie starts with Windows (`--hidden`: in the tray, no splash or window). Installed
   copies only: a test copy never touches Windows' start list. The real-app test covers it on
-  Professional (until the recorded plans have `multiPc`, its test licences add it). Known
+  Professional. Known
   limits: a plan dropping Multi-PC is seen by the tray at the next start (the backend's gate
   stops the PCs at once); uninstalling leaves the start entry until Windows drops it (it points
   at a missing file).

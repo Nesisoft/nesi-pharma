@@ -41,8 +41,8 @@ on the Sales page, a prescription dispensed at the till, stock returned to a sup
 Accounts Payable: purchasing joined Professional on 2026-12-02; the main PC of the shop network:
 sharing on and a pairing code, closing the window leaves it in the tray still sharing, opening
 it again shows it, sharing off, and a `--hidden` start (as Windows starts it) in the tray that
-shows its window once sharing stops; the recorded plans don't have `multiPc` yet, so
-`NOT_YET_RECORDED` in the test adds it to the Professional and Enterprise test licences until
+shows its window once sharing stops; a plan feature newer than the recorded plans goes into
+`NOT_YET_RECORDED` in the test, which adds it to that plan's test licences until
 `plans:snapshot` records it), Enterprise (nothing locked: it
 adds only features this app doesn't have yet); on each plan every menu page opens (no error page) and exactly
 the plan's locked pages (`LOCKED_PAGES`) show an upgrade page. Then closing as Windows closes
