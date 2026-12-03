@@ -140,9 +140,11 @@ describe('Licence check timer', () => {
 
   it('uses the real timings: a minute after start, then a look every hour, a check once the last is 12 hours old', async () => {
     // Fake setTimeout only (the clock and the database run for real), so
-    // wait with setImmediate
+    // wait with setImmediate, up to a real deadline: a count of turns can
+    // run out before a few PostgreSQL round trips on a busy machine
     const settle = async (condition = () => true) => {
-      for (let round = 0; round < 5000; round += 1) {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
         if (idle() && (await condition())) {
           // Let the timer's callback schedule its next look
           for (let more = 0; more < 20; more += 1) await new Promise((resolve) => setImmediate(resolve));

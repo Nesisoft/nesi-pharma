@@ -11,6 +11,7 @@ npm run electron:dev                     # Vite (5173) + Electron; Electron spaw
 npm run test:run                         # Vitest (frontend services, mocked API)
 cd backend && npm test                   # API tests: node:test, real migrations, in-memory SQLite (Node 22+)
 cd backend && npm run test:postgres      # the same tests on PostgreSQL (TEST_DATABASE_URL, see Gotchas)
+cd backend && npm run pms-migrate -- --from <backup.db>   # desktop backup -> empty PostgreSQL (DATABASE_URL)
 npm run lint                             # ESLint, 0 errors and 0 warnings (React rules for src/ only)
 npm run build                            # Vite build -> dist/
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
@@ -225,6 +226,18 @@ Renaming one of those breaks the test.
   and counts, 1/0 for booleans sent, and rows from `db.raw` (`{ changes }` without rows).
   On PostgreSQL the backend has no database file, so backups, restores and safety copies are
   skipped, as with an in-memory database.
+- `pms-migrate` (`backend/src/db/postgres/pmsMigrate.js`, command line
+  `scripts/pms-migrate.js`: `DATABASE_URL=... npm run pms-migrate -- --from <backup>`) copies a
+  desktop backup into an EMPTY PostgreSQL database: it updates a copy of the backup with the
+  migrations (never the file itself), migrates the target, copies every table and reads it
+  back in ONE transaction (counts, a checksum of every row, money and stock totals), so the
+  target is a checked copy or stays empty, and writes a manifest (never the database
+  password). Addresses and secrets come from settings, never the command line
+  (`DATABASE_URL`, `PMS_BACKUP_PASSWORD` for an encrypted copy). Values go into the target
+  column's type (`toColumnType`); one that would change meaning stops it. `sessions` is not
+  copied (the desktop PC's own secret signed them). A new table is copied as it is; a new
+  table that must not be copied goes into `SKIPPED_TABLES`. Tests: `backend/test/pmsMigrate.test.js`
+  (PostgreSQL only: `postgresOnly`, more empty databases from `createPostgresTestDatabase()`).
 - Check-then-write: SQLite runs one transaction at a time, PostgreSQL several side by side. A
   route that reads a row, checks it and then writes (a balance, an open till, the units left
   to refund, a document counter) locks what it read with `lockForUpdate(query)`

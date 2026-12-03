@@ -8,15 +8,14 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startTestServer } from './harness.js';
-import { testsRunOnPostgres } from './postgresTestDatabase.js';
+import { postgresOnly } from './postgresTestDatabase.js';
 import { migratedSqlite, sqliteTables, postgresColumnType } from '../scripts/postgres-baseline.js';
 import { ROWID_TABLES, BASELINE_MIGRATION, BASELINE_LAST_MIGRATION } from '../src/db/postgres/baselineInfo.js';
 
-const POSTGRES_ONLY = testsRunOnPostgres() ? false : 'PostgreSQL only: npm run test:postgres';
 
 const byName = (columns) => [...columns].sort((a, b) => a.name.localeCompare(b.name));
 
-describe('PostgreSQL schema', { skip: POSTGRES_ONLY }, () => {
+describe('PostgreSQL schema', { skip: postgresOnly('it checks the PostgreSQL schema') }, () => {
   let t;
   let sqlite;
 
