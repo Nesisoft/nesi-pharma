@@ -59,6 +59,13 @@ export function sqliteOnly(reason) {
   return testsRunOnPostgres() ? `SQLite only: ${reason}` : false;
 }
 
+/**
+ * The other way round, for a test of PostgreSQL itself (npm run test:postgres)
+ */
+export function postgresOnly(reason) {
+  return testsRunOnPostgres() ? false : `PostgreSQL only: ${reason}`;
+}
+
 async function onServer(serverUrl, sql) {
   const client = new pg.Client({ connectionString: serverUrl });
   await client.connect();
@@ -83,14 +90,32 @@ export function usePostgresTestDatabase() {
   created = { name, serverUrl };
   // A test file that never closes a test server (or stops early)
   process.once('exit', () => {
-    if (!created) return;
-    try {
-      onServerNow(created.serverUrl, dropSql(created.name));
-    } catch {
-      // npm run test:postgres drops what is left at the end of the run
+    for (const database of [created?.name, ...extra]) {
+      if (!database) continue;
+      try {
+        onServerNow(serverUrl, dropSql(database));
+      } catch {
+        // npm run test:postgres drops what is left at the end of the run
+      }
     }
   });
   return created;
+}
+
+const extra = [];
+
+/**
+ * One more empty database on the test server, for a test that needs several
+ * (pms-migrate's): its address. Dropped with the test file's own.
+ */
+export async function createPostgresTestDatabase() {
+  if (!created) throw new Error('Import test/harness.js first, with DB_CLIENT=postgres');
+  const name = `${created.name}_${extra.length + 1}`;
+  await onServer(created.serverUrl, `CREATE DATABASE ${name}`);
+  extra.push(name);
+  const url = new URL(created.serverUrl);
+  url.pathname = `/${name}`;
+  return url.toString();
 }
 
 export async function dropPostgresTestDatabase() {
@@ -98,5 +123,5 @@ export async function dropPostgresTestDatabase() {
   const { name, serverUrl } = created;
   created = null;
   process.env.TEST_DATABASE_URL = serverUrl;
-  await onServer(serverUrl, dropSql(name));
+  for (const database of [name, ...extra.splice(0)]) await onServer(serverUrl, dropSql(database));
 }

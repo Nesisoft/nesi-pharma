@@ -213,10 +213,9 @@ and unlocked by the licence tier - not three separate products. Growth then mean
 - LAN needs: firewall rule for the port, static IP or hostname, TLS (self-signed
   certificate pinned when a till is paired) or at least a pairing code, and login
   throttling.
-- Moving between editions: IDs are already UUIDs, so SQLite -> PostgreSQL is a table copy.
-  Build a `pms-migrate` tool that runs migrations on the target, streams tables in
-  foreign-key order normalising types, verifies row counts and money/stock checksums, and
-  writes a manifest. Its source can be a `.db` backup from the desktop app.
+- Moving between editions: IDs are already UUIDs, so SQLite -> PostgreSQL is a table copy,
+  done by `pms-migrate` (below). PostgreSQL -> SQLite (a server pharmacy back to one PC) has no
+  tool yet.
 - Prerequisites, in order (money is stored as pesewas since 1.3.0): `DB_CLIENT` config and a
   small SQL dialect helper, CI running the API tests on SQLite and PostgreSQL, then server/client
   modes, then outbox sync and the cloud edition.
@@ -234,8 +233,14 @@ Owner's decisions (2026-12-02):
   fixed the check-then-write routes that SQLite's one-at-a-time transactions had kept safe
   (row locks: refunds, supplier payments, opening a till, document counters). Backups,
   restores, safety copies and the attachments' backup track are the desktop app's (SQLite
-  files) and stay SQLite-only (skipped on PostgreSQL, saying why). Next:
-  - `pms-migrate` (below).
+  files) and stay SQLite-only (skipped on PostgreSQL, saying why). `pms-migrate`
+  (`cd backend && DATABASE_URL=... npm run pms-migrate -- --from <backup>`) copies a desktop
+  backup (or an encrypted copy, with `PMS_BACKUP_PASSWORD`) into an empty PostgreSQL database:
+  the backup is updated on a copy first, everything is copied and read back in one
+  transaction (row counts, a checksum of every row, money and stock totals), and a manifest
+  records it. It doesn't copy sign-in sessions, photos and scans (files beside the database),
+  or the licence's PC binding (the server needs its own activation), and refuses document
+  numbers used twice before 1.2.0 (PostgreSQL's unique indexes have no room for them).
 - **LAN** (after the groundwork): Professional and Enterprise only (a new plan feature, added
   in the admin platform's catalogue and Tier Configs). The main PC is the app itself, started
   with Windows and serving from the tray when its window is closed (no Windows service; the
