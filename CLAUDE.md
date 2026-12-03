@@ -92,7 +92,20 @@ Renaming one of those breaks the test.
   you started. Development runs are decided by `app.isPackaged` only (`electron/runMode.js`):
   an installed app ignores `NODE_ENV` and `BACKEND_URL`. Never decide it by an environment
   variable.
-- `HOST=0.0.0.0` on the backend is the hook for a future LAN server mode.
+- `HOST=0.0.0.0` on the backend is a development hook only. The LAN edition (roadmap
+  section 8, the `multiPc` plan feature) is the main PC sharing: a SECOND listener, HTTPS
+  with the main PC's own self-signed certificate (`backend/src/services/networkCertificate.js`,
+  `network-certificate.json` in the data folder), on a fixed port (`network-sharing.json`:
+  `{ enabled, port }`, default 47821; `services/networkSharing.js`). Requests on it are
+  `req.fromNetwork`: no client token or loopback `Host` check, but `middleware/network.js`
+  lets through only paired PCs (`X-Device-Token`, `paired_devices`, migration 047), while the
+  plan has `multiPc`, on the main PC's major.minor (`X-App-Version` vs `APP_VERSION`, which
+  Electron passes). Health and pairing are open. Pairing (`services/networkPairing.js`): a
+  10-character code from the main PC, never sent: both sides prove it with HMACs over the
+  certificate fingerprint each sees, one PC per code. The plan's `maxPcs` counts the main PC.
+  `mainPcOnly` keeps the main PC's own things there (backups, the licence's activation,
+  sharing). Tests listen on `NETWORK_HOST=127.0.0.1` (the harness sets it): never on every
+  network in a test, which asks Windows' firewall.
 - Sign-in tokens are signed with this PC's own random secret (1.5.0,
   `backend/src/services/sessionSecret.js`, `session-secret.json` in the data folder, outside
   pharmacy.db) and must also match a `sessions` row. Never read the secret from an
@@ -235,7 +248,9 @@ Renaming one of those breaks the test.
   password). Addresses and secrets come from settings, never the command line
   (`DATABASE_URL`, `PMS_BACKUP_PASSWORD` for an encrypted copy). Values go into the target
   column's type (`toColumnType`); one that would change meaning stops it. `sessions` is not
-  copied (the desktop PC's own secret signed them). A new table is copied as it is; a new
+  copied (the desktop PC's own secret signed them). Migrations after the baseline use knex's
+  `text` for text and dates (`string` and `datetime` give PostgreSQL types the schema test
+  refuses), `bigInteger` for whole numbers, and no `boolean`. A new table is copied as it is; a new
   table that must not be copied goes into `SKIPPED_TABLES`. Tests: `backend/test/pmsMigrate.test.js`
   (PostgreSQL only: `postgresOnly`, more empty databases from `createPostgresTestDatabase()`).
 - Check-then-write: SQLite runs one transaction at a time, PostgreSQL several side by side. A

@@ -248,6 +248,19 @@ Owner's decisions (2026-12-02):
   say so: no offline selling on LAN, so nothing is sold or numbered twice (offline selling
   belongs to the cloud edition's sync). All tills go through the main PC's one backend, so
   SQLite's journal mode needn't change for it.
+- **A PC limit per plan** (2026-12-03, owner's choice over "no separate limit"): the admin
+  platform has the `multiPc` feature ("Multi-PC (LAN)") and the plan's `maxPcs` ("Max PCs
+  (LAN)", the main PC included; separate from licence activations: the other PCs don't
+  activate the licence). Done in the admin platform (nesi-pharma-admin PR #11).
+- LAN, part 1 (backend): the main PC's certificate (self-signed ECDSA, pinned by the PCs),
+  sharing on a second HTTPS listener (`network-sharing.json`, port 47821 unless changed),
+  pairing with a code that is never sent (HMAC proofs over the certificate each side sees),
+  the paired PCs (`paired_devices`) and the gate that lets only them through, with the plan's
+  `multiPc` and `maxPcs` and the same version as the main PC; backups and the licence's
+  activation stay on the main PC. Next: part 2, the main PC's Settings page (share, pair,
+  rename and remove PCs), starting with Windows and staying in the tray while sharing; part 3,
+  the other PCs' "connect to the main PC" mode (pinned certificate, stopping when it can't be
+  reached). mDNS discovery can come after: the PCs type the address the main PC shows.
 
 ## 9. Electron vs Tauri vs Kotlin
 

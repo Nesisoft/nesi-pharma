@@ -48,7 +48,10 @@ import notificationsRoutes from "./routes/notifications.js";
 import feedbackRoutes from "./routes/feedback.js";
 import backupsRoutes from "./routes/backups.js";
 import attachmentsRoutes from "./routes/attachments.js";
+import networkRoutes from "./routes/network.js";
 import { maintenanceGate } from "./middleware/maintenance.js";
+import { networkGate } from "./middleware/network.js";
+import { setNetworkHandler, startSharingIfOn, stopNetworkListener } from "./services/networkSharing.js";
 import {
 	startBackupScheduler,
 	stopBackupScheduler,
@@ -63,7 +66,9 @@ const app = express();
 // Network binding. The desktop app passes HOST=127.0.0.1 and a free PORT
 // (PORT=0 lets the OS choose), then learns the actual port from the "ready"
 // IPC message sent in start(). Set HOST=0.0.0.0 to accept connections from
-// other computers (multi-user server mode).
+// other computers (multi-user server mode). The desktop app's own sharing
+// with the pharmacy's other PCs (LAN) is a second listener, HTTPS, for
+// paired PCs only (services/networkSharing.js, middleware/network.js).
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = parsePort(process.env.PORT, 3001);
 // Random id chosen by the desktop app so it can tell its own backend apart
@@ -78,9 +83,12 @@ function parsePort(value, fallback) {
 
 // When the API is only reachable from this computer, also require a loopback
 // Host header. This stops web pages from reaching it via DNS rebinding.
+// Requests from the shop network (the main PC sharing: services/
+// networkSharing.js) arrive on their own HTTPS listener and need a paired
+// PC's device token instead (middleware/network.js).
 if (LOOPBACK_HOSTNAMES.has(HOST)) {
 	app.use((req, res, next) => {
-		if (LOOPBACK_HOSTNAMES.has((req.hostname || "").toLowerCase())) {
+		if (req.fromNetwork || LOOPBACK_HOSTNAMES.has((req.hostname || "").toLowerCase())) {
 			return next();
 		}
 		res.status(403).json({
@@ -101,7 +109,8 @@ const CLIENT_TOKEN = process.env.BACKEND_CLIENT_TOKEN
 	: null;
 if (CLIENT_TOKEN) {
 	app.use((req, res, next) => {
-		if (req.method === "OPTIONS" || req.path === "/api/v1/health") {
+		// The other PCs on the shop network: their device token instead
+		if (req.fromNetwork || req.method === "OPTIONS" || req.path === "/api/v1/health") {
 			return next();
 		}
 		const sent = Buffer.from(String(req.headers["x-client-token"] || ""));
@@ -165,6 +174,8 @@ app.use(
 );
 app.use(express.json({ limit: "10mb" }));
 app.use(requestLogger);
+// The shop network: only paired PCs (and pairing) get past here
+app.use(networkGate());
 // While a backup is being restored, every other request waits outside
 app.use(maintenanceGate);
 
@@ -218,6 +229,7 @@ app.use("/api/v1/alerts", alertsRoutes);
 app.use("/api/v1/notifications", notificationsRoutes);
 app.use("/api/v1/feedback", feedbackRoutes);
 app.use("/api/v1/backups", backupsRoutes);
+app.use("/api/v1/network", networkRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {
@@ -258,6 +270,9 @@ let server = null;
 let serverReady = false;
 let shuttingDown = false;
 
+// The shop network's listener serves this same app (services/networkSharing.js)
+setNetworkHandler(app);
+
 // Message the desktop app (no-op when started standalone)
 function notifyParent(message) {
 	return new Promise((resolve) => {
@@ -294,6 +309,8 @@ async function start() {
 		// Licence re-check with the licence server (LICENSE_API_URL, passed by
 		// the desktop app): first about a minute after start
 		startLicenceCheckScheduler();
+		// The main PC sharing with the other PCs, if this PC's setting says so
+		startSharingIfOn().catch((error) => log.error({ err: error }, "Could not share on the shop network"));
 	});
 
 	server.once("error", async (error) => {
@@ -342,6 +359,7 @@ async function shutdown(reason) {
 	}
 
 	try {
+		await stopNetworkListener();
 		if (server) {
 			await new Promise((resolve) => {
 				server.close(() => resolve());

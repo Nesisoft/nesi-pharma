@@ -22,6 +22,9 @@ export { sqliteOnly } from './postgresTestDatabase.js';
 // database is never DB_PATH or DATABASE_URL (src/config/databaseConfig.js)
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = 'silent';
+// The shop network's listener (services/networkSharing.js) on this PC only:
+// listening on every network would ask Windows' firewall
+process.env.NETWORK_HOST = '127.0.0.1';
 
 // DB_CLIENT=postgres: this test file's own PostgreSQL database, made before
 // any backend module can open one (synchronously: test/postgresTestDatabase.js)
@@ -148,11 +151,18 @@ export async function startTestServer({
     'held-carts': '../src/routes/heldCarts.js',
     branches: '../src/routes/branches.js',
     feedback: '../src/routes/feedback.js',
+    network: '../src/routes/network.js',
   };
+
+  const { networkGate } = await import('../src/middleware/network.js');
+  const { setNetworkHandler, stopNetworkListener } = await import('../src/services/networkSharing.js');
 
   const app = express();
   app.use(express.json({ limit: '10mb' }));
+  // As in src/index.js: the shop network's listener serves this app too
+  app.use(networkGate(db));
   app.use(maintenanceGate);
+  setNetworkHandler(app);
   if (setupFlow) {
     const { setupGuard } = await import('../src/middleware/setupGuard.js');
     app.use('/api/v1/setup', (await import('../src/routes/setup.js')).default);
@@ -417,6 +427,7 @@ export async function startTestServer({
   }
 
   async function close() {
+    await stopNetworkListener();
     await new Promise((resolve) => server.close(resolve));
     await db.destroy();
     await dropPostgresTestDatabase();
