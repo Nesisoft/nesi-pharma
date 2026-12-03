@@ -8,7 +8,7 @@ process.env.TZ = 'Africa/Lagos';
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
 
 const ROLES = ['admin', 'cashier', 'pharmacist', 'technician', 'accountant'];
 
@@ -156,7 +156,7 @@ describe('Sales History list', () => {
     await get('/sales?status=lost', { status: 400 });
   });
 
-  it('shows old sale numbers that were used twice side by side', async () => {
+  it('shows old sale numbers that were used twice side by side', { skip: sqliteOnly('a PostgreSQL database never had sales from before migration 023') }, async () => {
     // Databases from before 1.2.0 may hold two sales with one number
     const twin = {
       id: helpers.generateId(),

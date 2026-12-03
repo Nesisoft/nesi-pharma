@@ -1,4 +1,5 @@
 import { describe, it, before, after } from 'node:test';
+import { sqliteOnly } from './postgresTestDatabase.js';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
@@ -25,7 +26,7 @@ const hash = (file) => crypto.createHash('sha256').update(fs.readFileSync(file))
 
 // The restore copies a backup INTO the live database. This is the guarantee
 // it relies on: if the process dies part-way, the old data is still there.
-describe('Restore crash safety', () => {
+describe('Restore crash safety', { skip: sqliteOnly("it starts the desktop app's backend, which runs on SQLite") }, () => {
   let root;
 
   before(() => {

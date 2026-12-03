@@ -272,11 +272,13 @@ describe('Licence enforcement', () => {
 
     const row = await activeRow();
     assert.ok(row.enforced_at, 'still downgraded');
-    assert.equal(row.rejection_count, 3);
+    assert.ok(row.rejection_count >= 2, 'the strikes are kept');
     assert.deepEqual(await featureConfig(), downgraded, 'the plan sent with the key is not applied');
-    // A check started at once
-    for (let i = 0; i < 50 && !server.calls.some((call) => call.url.endsWith('/verify')); i += 1) await new Promise((r) => setTimeout(r, 20));
+    // A check started at once, which adds a third strike (it runs beside the
+    // request: wait for it to be saved)
+    for (let i = 0; i < 100 && (await activeRow()).rejection_count !== 3; i += 1) await new Promise((r) => setTimeout(r, 20));
     assert.ok(server.calls.some((call) => call.url.endsWith('/verify')));
+    assert.equal((await activeRow()).rejection_count, 3);
 
     // Another key starts afresh
     await storeLicence('GOLD-OTHE-RKEY-0000-1111');

@@ -4,12 +4,18 @@
  * loopback port, and helpers to seed an organization, stock and suppliers.
  *
  * The database is in memory unless the test passes dbFile (a path in a
- * temporary folder), which the backup and restore tests need.
+ * temporary folder), which the backup and restore tests need. With
+ * DB_CLIENT=postgres (npm run test:postgres) it is a PostgreSQL database of
+ * this test file's own instead (test/postgresTestDatabase.js).
  *
  * Every test file runs in its own process (node --test), so each gets a fresh
  * database.
  */
 import express from 'express';
+import { testsRunOnPostgres, usePostgresTestDatabase, dropPostgresTestDatabase } from './postgresTestDatabase.js';
+import { isSqlite } from '../src/db/dialect.js';
+
+export { sqliteOnly } from './postgresTestDatabase.js';
 
 // Must be set before src/config/database.js (and the logger) are loaded,
 // which is why everything below is imported dynamically. In a test run the
@@ -17,8 +23,21 @@ import express from 'express';
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = 'silent';
 
+// DB_CLIENT=postgres: this test file's own PostgreSQL database, made before
+// any backend module can open one (synchronously: test/postgresTestDatabase.js)
+if (testsRunOnPostgres()) usePostgresTestDatabase();
+
 // Known password for every seeded user (bcrypt cost 4 keeps tests fast)
 export const TEST_PASSWORD = 'Test-password-1';
+
+/**
+ * The database refusing money that isn't a whole number of pesewas: SQLite's
+ * guard triggers (MONEY_NOT_PESEWAS, migration 029), PostgreSQL's bigint
+ * columns.
+ */
+export const NOT_WHOLE_PESEWAS = testsRunOnPostgres()
+  ? /invalid input syntax for type bigint/
+  : /MONEY_NOT_PESEWAS/;
 
 /**
  * Options:
@@ -50,6 +69,10 @@ export async function startTestServer({
 } = {}) {
   if (dbFile) process.env.TEST_DB_PATH = dbFile;
   if (dataDir) process.env.DATA_DIR = dataDir;
+  // A test of an SQLite file runs on SQLite only ({ skip: sqliteOnly(...) })
+  if (dbFile && testsRunOnPostgres()) {
+    throw new Error('This test needs an SQLite file: give it { skip: sqliteOnly(why) }');
+  }
 
   const { default: db } = await import('../src/config/database.js');
   const { generateToken } = await import('../src/middleware/auth.js');
@@ -362,9 +385,41 @@ export async function startTestServer({
     });
   }
 
+  /**
+   * A BEFORE INSERT trigger on `table` for a test, on either database:
+   * `body` is its statements (NEW is the row), or `sqlite` and `postgres`
+   * (PL/pgSQL) when they differ; `when` an optional condition on NEW.
+   * Returns the function that removes it.
+   */
+  async function addInsertTrigger(name, table, { when, body, sqlite = body, postgres = body }) {
+    const condition = when ? `WHEN (${when})` : '';
+    if (isSqlite(db)) {
+      await db.raw(`CREATE TRIGGER ${name} BEFORE INSERT ON ${table} ${condition} BEGIN ${sqlite} END`);
+      return async () => {
+        await db.raw(`DROP TRIGGER ${name}`);
+      };
+    }
+    await db.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${postgres} RETURN NEW; END $$`);
+    await db.raw(`CREATE TRIGGER ${name} BEFORE INSERT ON ${table} FOR EACH ROW ${condition} EXECUTE FUNCTION ${name}()`);
+    return async () => {
+      await db.raw(`DROP TRIGGER ${name} ON ${table}`);
+      await db.raw(`DROP FUNCTION ${name}()`);
+    };
+  }
+
+  // Every insert into `table` fails with `message` (a failure late in a
+  // transaction) until the returned function is called
+  function failInserts(table, message) {
+    return addInsertTrigger(`test_fail_${table}`, table, {
+      sqlite: `SELECT RAISE(ABORT, '${message}');`,
+      postgres: `RAISE EXCEPTION '${message}';`,
+    });
+  }
+
   async function close() {
     await new Promise((resolve) => server.close(resolve));
     await db.destroy();
+    await dropPostgresTestDatabase();
   }
 
   if (seed && plan === 'full') {
@@ -410,6 +465,8 @@ export async function startTestServer({
     setSetting,
     stockOf,
     count,
+    addInsertTrigger,
+    failInserts,
     close,
   };
 }

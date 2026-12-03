@@ -10,14 +10,16 @@ npm install && npm run backend:install   # root deps + backend/ deps
 npm run electron:dev                     # Vite (5173) + Electron; Electron spawns the backend
 npm run test:run                         # Vitest (frontend services, mocked API)
 cd backend && npm test                   # API tests: node:test, real migrations, in-memory SQLite (Node 22+)
+cd backend && npm run test:postgres      # the same tests on PostgreSQL (TEST_DATABASE_URL, see Gotchas)
 npm run lint                             # ESLint, 0 errors and 0 warnings (React rules for src/ only)
 npm run build                            # Vite build -> dist/
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 ```
 
-CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs lint, the backend tests, the
-Vitest suite and `npm run build` on every pull request and push to `main`. Lint must stay at
+CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs lint, the backend tests (on
+SQLite, and again on PostgreSQL 17 in a service container), the Vitest suite and
+`npm run build` on every pull request and push to `main`. Lint must stay at
 0 errors and 0 warnings (`npm run lint` is `eslint . --max-warnings 0`). The core
 `no-unused-vars` rule can't see a component used only in JSX (`<Icon />`), so capitalised
 names (variables and arguments) are ignored: never remove a capitalised "unused" name
@@ -197,7 +199,7 @@ Renaming one of those breaks the test.
 - The database comes from settings, never from `NODE_ENV`
   (`backend/src/config/databaseConfig.js`, also the knex command line's `knexfile.js`):
   `DB_CLIENT` is `sqlite` (default; the file in `DB_PATH`) or `postgres` (`DATABASE_URL`;
-  refused at start until the PostgreSQL schema exists, roadmap section 8). Electron, the
+  the server and cloud editions, roadmap section 8). Electron, the
   packaging check and the tests' spawned backends pass `DB_CLIENT=sqlite`, so a setting left
   in a PC's environment can't change the desktop app's database. A test run
   (`NODE_ENV=test`) never opens `DB_PATH` or `DATABASE_URL`: `TEST_DB_PATH` or memory,
@@ -210,6 +212,36 @@ Renaming one of those breaks the test.
   `whereSearch` (or `likeSql(db, column)`: LIKE on SQLite, ILIKE on PostgreSQL, with
   `escapeLike`), never knex's `'like'` (case-sensitive on PostgreSQL, and a `%` typed would
   match everything). Its header lists what is still SQLite-only.
+- PostgreSQL's schema (roadmap section 8) is one baseline, `backend/src/db/postgres/baseline.sql`,
+  generated from the SQLite migrations up to `BASELINE_LAST_MIGRATION`
+  (`src/db/postgres/baselineInfo.js`) by `npm run db:postgres-baseline`, then every later
+  migration (`src/db/postgres/migrationSource.js`), which must work on both databases. Never
+  change a migration the baseline covers (`postgresBaseline.test.js` fails);
+  `postgresSchema.test.js` checks a migrated PostgreSQL database has SQLite's tables, columns
+  and indexes. It keeps SQLite's values: text dates, bigint money (pesewas; it refuses what the
+  guard triggers refuse), double precision quantities, smallint 0/1 yes/no columns,
+  `lower(name)` where SQLite indexes `COLLATE NOCASE`, and a real `rowid` column on the
+  newest-first tables. Its client (`src/db/postgres/client.js`) gives back numbers for bigint
+  and counts, 1/0 for booleans sent, and rows from `db.raw` (`{ changes }` without rows).
+  On PostgreSQL the backend has no database file, so backups, restores and safety copies are
+  skipped, as with an in-memory database.
+- Check-then-write: SQLite runs one transaction at a time, PostgreSQL several side by side. A
+  route that reads a row, checks it and then writes (a balance, an open till, the units left
+  to refund, a document counter) locks what it read with `lockForUpdate(query)`
+  (`dialect.js`, FOR NO KEY UPDATE; nothing on SQLite). A unique index refusing a row is
+  `isUniqueViolation(error, { name, columns })`, never an SQLite error code.
+- Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
+  test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
+  `pms_test_` database while the harness loads, synchronously, and drops it when it closes;
+  a test run refuses any other database, so import the harness before any backend module.
+  A local server: `docker run -d --name adurofie-pg-test -p 127.0.0.1:55432:5432 -e
+  POSTGRES_USER=pms -e POSTGRES_PASSWORD=<any> --tmpfs /var/lib/postgresql/data
+  postgres:17-alpine -c fsync=off -c max_connections=300`. A test that can only run on SQLite
+  (backups and restores, query plans, older databases) gets `{ skip: sqliteOnly('why') }` from
+  the harness; a test trigger goes through `t.addInsertTrigger` / `t.failInserts` (both
+  databases); money the database refuses matches `NOT_WHOLE_PESEWAS`. A test of something
+  that runs beside a request (a licence check) waits for it to finish instead of assuming
+  SQLite's one connection already did.
 - Native module ABI: `backend/node_modules/better-sqlite3` is compiled by the Node that
   runs `npm run electron:prepare` (clean `npm ci` in `backend/`), but runs under the
   bundled Node (`NODE_VERSION` in `scripts/download-node.js`, Node 22 LTS). Build with the
@@ -861,7 +893,8 @@ Renaming one of those breaks the test.
     CI runner finishes the backup first and the test fails at random.
   - To prove two requests can't both pass a read-then-write check, hold the pool's only
     connection (`t.db.client.acquireConnection()`) until `t.db.client.pool.numPendingAcquires()`
-    shows both waiting, then release it; otherwise they just run one after the other.
+    shows both waiting, then release it; otherwise they just run one after the other. (On
+    PostgreSQL the pool has 10 connections and both run at once: the row lock decides.)
   - Reports tests set `process.env.TZ` in code before importing the harness: Node ignores a
     TZ variable set from Git Bash on Windows.
 - `src/main.jsx` still initialises the legacy Dexie/IndexedDB database

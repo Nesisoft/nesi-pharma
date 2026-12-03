@@ -14,7 +14,7 @@
 import { hasPermission } from '../middleware/permissions.js';
 import { ApiError, formatDocumentNumber } from '../utils/helpers.js';
 import { escapeLike, queryText } from '../utils/listQuery.js';
-import { likeSql } from '../db/dialect.js';
+import { likeSql, startsWithSql } from '../db/dialect.js';
 import { whereInScope } from './reportAccess.js';
 import { takingsTotals, paymentBreakdown } from './salesMetrics.js';
 
@@ -135,8 +135,9 @@ export async function saleSearch(db, term, scope) {
     if (FULL_NUMBER.test(text)) {
       this.orWhereIn('s.sale_number', receiptNumberForms(text));
     } else if (NUMBER_START.test(text)) {
-      // GLOB is case-sensitive, so SQLite can read the number's index
-      this.orWhereRaw('s.sale_number GLOB ?', [`${text.toUpperCase()}*`]);
+      // Case-sensitive, so the number's index can be read
+      const prefix = startsWithSql(db, 's.sale_number', text.toUpperCase());
+      this.orWhereRaw(prefix.sql, prefix.bindings);
     }
     if (receiptNumbers.length > 0) {
       this.orWhereIn('s.sale_number', receiptNumbers);

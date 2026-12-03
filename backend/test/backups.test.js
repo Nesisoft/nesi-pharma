@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer, TEST_PASSWORD } from './harness.js';
+import { startTestServer, TEST_PASSWORD, sqliteOnly } from './harness.js';
 import {
   makeTempDir,
   removeDir,
@@ -16,7 +16,7 @@ import {
 
 const NAME_PATTERN = /^adurofie-\d{8}-\d{6}-(auto|manual|pre-update|pre-restore)-[0-9a-f]{6}(-\d+)?\.db$/;
 
-describe('Backups', () => {
+describe('Backups', { skip: sqliteOnly('backups are copies of the SQLite file (better-sqlite3 backup())') }, () => {
   let t;
   let root;
   let dataDir;

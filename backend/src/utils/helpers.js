@@ -1,6 +1,7 @@
 import { roundMoney as roundMoneyShared } from '../constants/money.js';
 import { randomUUID as uuidv4 } from 'node:crypto';
 import { createLogger } from './logger.js';
+import { isSqlite, isUniqueViolation, lockForUpdate } from '../db/dialect.js';
 
 const log = createLogger('helpers');
 
@@ -220,8 +221,9 @@ async function documentNumberTaken(trx, spec, scopeId, number) {
  * The next number for a new document, e.g. SL-2026-0042 (four digits or more:
  * SL-2026-9999 is followed by SL-2026-10000). Call it inside the transaction
  * that saves the document: the counter row is updated in that transaction, so
- * a document that isn't saved gives its number back, and the single SQLite
- * connection serialises concurrent requests.
+ * a document that isn't saved gives its number back. Concurrent requests: the
+ * single SQLite connection runs them one at a time; on PostgreSQL the counter
+ * row is locked until the document is saved.
  *
  * - The counter (document_counters) starts at the highest number already
  *   used, the first time a scope and year is numbered.
@@ -252,7 +254,18 @@ export async function nextDocumentNumber(trx, type, scopeId, date = new Date()) 
 
   const year = date.getFullYear();
   const key = { document_type: type, scope_id: scopeId, year };
-  const counter = await trx('document_counters').where(key).first('last_number');
+  // Locked until the document is saved: on PostgreSQL another till waits here
+  // for this number to be taken (SQLite runs one transaction at a time)
+  let counter = await lockForUpdate(trx('document_counters').where(key)).first('last_number');
+  if (!counter && !isSqlite(trx)) {
+    // The first document of this scope and year: make its counter row (another
+    // till making it at the same moment waits for this one), then lock it
+    await trx('document_counters')
+      .insert({ ...key, last_number: await highestUsedNumber(trx, spec, scopeId, year), updated_at: now() })
+      .onConflict(['document_type', 'scope_id', 'year'])
+      .ignore();
+    counter = await lockForUpdate(trx('document_counters').where(key)).first('last_number');
+  }
   let number = (counter ? Number(counter.last_number) : await highestUsedNumber(trx, spec, scopeId, year)) + 1;
 
   let skipped = 0;
@@ -292,14 +305,12 @@ export async function nextDocumentNumber(trx, type, scopeId, date = new Date()) 
  */
 export function documentNumberConflict(error) {
   if (!error || error instanceof ApiError) return null;
-  const message = String(error.message || '');
-  if (error.code !== 'SQLITE_CONSTRAINT_UNIQUE' && !message.includes('UNIQUE constraint failed')) {
-    return null;
-  }
-  const spec = Object.values(DOCUMENT_TYPES).find(
-    (candidate) =>
-      message.includes(`${candidate.table}.${candidate.column}`) ||
-      message.includes(`'${candidate.table}_${candidate.scope}_${candidate.column}_unique'`)
+  if (!isUniqueViolation(error)) return null;
+  const spec = Object.values(DOCUMENT_TYPES).find((candidate) =>
+    isUniqueViolation(error, {
+      name: `${candidate.table}_${candidate.scope}_${candidate.column}_unique`,
+      columns: `${candidate.table}.${candidate.column}`,
+    })
   );
   if (!spec) return null;
   log.error({ err: error }, 'A document number was already used');
@@ -320,7 +331,7 @@ export async function ensureDocumentNumberIndexes(db) {
   const created = [];
   const missing = [];
   try {
-    if (!/sqlite/i.test(db.client.config.client || '')) return { created, missing: null };
+    if (!isSqlite(db)) return { created, missing: null };
     if (!(await db.schema.hasTable('document_counters'))) return { created, missing: null };
     const existing = new Set(
       await db('sqlite_master').where('type', 'index').pluck('name')

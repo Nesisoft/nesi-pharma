@@ -6,7 +6,7 @@
  */
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './harness.js';
+import { startTestServer, NOT_WHOLE_PESEWAS } from './harness.js';
 
 let t;
 
@@ -143,8 +143,8 @@ describe('Pay-ins and pay-outs', () => {
         id: 'm1', organization_id: t.organization.id, branch_id: t.branch.id, cash_session_id: till.id,
         user_id: t.users.pharmacist.id, direction: 'in', amount: 12.5, reason: 'cedis by mistake', created_at: new Date().toISOString(),
       }),
-      /MONEY_NOT_PESEWAS/
+      NOT_WHOLE_PESEWAS
     );
-    await assert.rejects(t.db('cash_sessions').where('id', till.id).update({ pay_ins: 1.5 }), /MONEY_NOT_PESEWAS/);
+    await assert.rejects(t.db('cash_sessions').where('id', till.id).update({ pay_ins: 1.5 }), NOT_WHOLE_PESEWAS);
   });
 });

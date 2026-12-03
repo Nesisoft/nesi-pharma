@@ -5,6 +5,7 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, parsePagination, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { lockForUpdate } from '../db/dialect.js';
 import { toPesewas, formatPlain, formatMoney, parseMoney } from '../constants/money.js';
 import { toDb, toApi, fromDb, rowToApi, moneyToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import {
@@ -406,6 +407,11 @@ router.post('/open', requireFeature('cashReconciliation'), requirePermission('po
     const targetBranch = tillBranch(req, branch_id, 'open a till');
 
     const session = await db.transaction(async (trx) => {
+      // The user's row is locked until the till is open: the same user
+      // opening a till twice at once gets one (PostgreSQL; SQLite runs one
+      // at a time)
+      await lockForUpdate(trx('users').where('id', req.user.id).first('id'));
+
       // Check if user already has an open session
       const existingSession = await trx('cash_sessions')
         .where('user_id', req.user.id)

@@ -1,6 +1,6 @@
 import express from 'express';
 import db from '../config/database.js';
-import { nocaseSql } from '../db/dialect.js';
+import { greatestSql, nocaseSql, orderedJoinSql } from '../db/dialect.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
@@ -83,7 +83,7 @@ function withoutCost(row) {
 function filteredBatches(req, scope, { status, search, productsFirst = false, withProduct = false, onDate, expiringWithinDays }) {
   const needsProduct = withProduct || productsFirst || Boolean(search) || status === 'low' || status === 'out';
   const query = productsFirst
-    ? db('products as p').joinRaw('CROSS JOIN inventory AS i ON i.product_id = p.id')
+    ? db('products as p').joinRaw(`${orderedJoinSql(db)} inventory AS i ON i.product_id = p.id`)
     : db('inventory as i');
   if (needsProduct && !productsFirst) query.join('products as p', 'i.product_id', 'p.id');
   if (needsProduct) query.where('p.organization_id', scope.organizationId);
@@ -97,7 +97,7 @@ function filteredBatches(req, scope, { status, search, productsFirst = false, wi
 
   if (status === 'low' || status === 'out') {
     // Sellable stock per product and branch, against the reorder level
-    const limit = status === 'out' ? '0' : `MAX(0, COALESCE(MAX(px.reorder_level), ${DEFAULT_REORDER_LEVEL}))`;
+    const limit = status === 'out' ? '0' : greatestSql(db, '0', `COALESCE(MAX(px.reorder_level), ${DEFAULT_REORDER_LEVEL})`);
     query
       .where('p.is_active', 1)
       .whereNull('p.deleted_at')

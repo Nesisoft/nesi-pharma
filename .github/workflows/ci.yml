@@ -50,6 +50,41 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  # The same tests on PostgreSQL (the server and cloud editions, docs/ROADMAP.md
+  # section 8). Tests that only work on SQLite are skipped and say why.
+  backend-postgres:
+    name: Backend API tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          # A throwaway server that lives only for this job
+          POSTGRES_USER: pms
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pms"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://pms:ci-only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run test:postgres
+
   frontend:
     name: Frontend tests and build
     runs-on: ubuntu-latest

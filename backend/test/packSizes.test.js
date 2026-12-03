@@ -6,7 +6,7 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './harness.js';
+import { startTestServer, NOT_WHOLE_PESEWAS } from './harness.js';
 
 describe('Pack sizes', () => {
   let t;
@@ -288,7 +288,7 @@ describe('Pack sizes', () => {
     const stock = await tablets();
     await assert.rejects(
       t.db('product_packs').where('id', stock.pack.id).update({ selling_price: 2000.5 }),
-      /MONEY_NOT_PESEWAS/
+      NOT_WHOLE_PESEWAS
     );
   });
 

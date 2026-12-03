@@ -5,6 +5,7 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { lockForUpdate } from '../db/dialect.js';
 import { toPesewas, formatPlain } from '../constants/money.js';
 import { fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
@@ -71,10 +72,12 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
     const paymentAmount = toPesewas(amount);
 
     const payment = await db.transaction(async trx => {
-      const invoice = await trx('supplier_invoices')
+      // Locked until the payment is saved: a payment at the same moment waits
+      // and then checks against the new balance
+      const invoice = await lockForUpdate(trx('supplier_invoices')
         .where('id', invoice_id)
         .where('organization_id', req.organizationId)
-        .first();
+        .first());
 
       if (!invoice) {
         throw new ApiError(404, 'NOT_FOUND', 'Invoice not found');

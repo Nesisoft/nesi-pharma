@@ -1,7 +1,8 @@
 import Knex from 'knex';
 import fs from 'fs';
 import path from 'path';
-import { databaseConfig, DATABASE_CLIENTS } from './databaseConfig.js';
+import { databaseConfig } from './databaseConfig.js';
+import { knexConfig } from '../db/knexConfig.js';
 import { createLogger } from '../utils/logger.js';
 import { documentNumberIndexNotice, ensureDocumentNumberIndexes } from '../utils/helpers.js';
 import { checkMoneyStorage } from '../utils/moneyDb.js';
@@ -16,15 +17,7 @@ if (process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
 }
 
 // The database the settings choose (DB_CLIENT, DB_PATH or DATABASE_URL)
-const config = databaseConfig();
-
-// The PostgreSQL schema isn't written yet (docs/ROADMAP.md section 8): the
-// SQLite migrations would fail half-way on it
-if (config.client === DATABASE_CLIENTS.postgres) {
-  throw new Error('PostgreSQL is not supported yet: use DB_CLIENT=sqlite');
-}
-
-const db = Knex(config);
+const db = Knex(knexConfig(databaseConfig()));
 
 /**
  * The SQLite file the app actually opened (null for an in-memory database or

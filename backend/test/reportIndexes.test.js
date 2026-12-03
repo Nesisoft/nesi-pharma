@@ -7,9 +7,9 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './harness.js';
+import { startTestServer, sqliteOnly } from './harness.js';
 
-describe('Report queries use the period indexes', () => {
+describe('Report queries use the period indexes', { skip: sqliteOnly('it reads SQLite query plans') }, () => {
   let t;
 
   before(async () => {

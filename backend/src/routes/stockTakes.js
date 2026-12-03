@@ -358,7 +358,7 @@ router.get('/:id/lines', requirePermission(COUNT, APPROVE), async (req, res, nex
       whereSearch(query, ['p.name', 'p.generic_name', 'l.batch_number'], list.search);
       if (filter === 'uncounted') query.whereNull('l.counted_quantity');
       if (filter === 'counted') query.whereNotNull('l.counted_quantity');
-      if (filter === 'variance') query.whereNotNull('l.counted_quantity').whereRaw('ROUND(l.counted_quantity - l.expected_quantity, 2) != 0');
+      if (filter === 'variance') query.whereNotNull('l.counted_quantity').whereRaw('ABS(l.counted_quantity - l.expected_quantity) >= 0.005');
       return query;
     };
     const { count } = await filtered().count('* as count').first();

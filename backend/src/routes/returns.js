@@ -5,6 +5,7 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
+import { lockForUpdate } from '../db/dialect.js';
 import { allocate, share, sum, formatPlain, formatMoney } from '../constants/money.js';
 import { fromDb, fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
@@ -120,12 +121,14 @@ function readReturnLines({ sale_id, items }) {
  * came in, and never to more. The refund is the sum of its lines.
  */
 async function priceReturn(trx, req, saleId, lines) {
-  const sale = await trx('sales as s')
+  // Locked until the refund is saved: a second refund of the sale waits and
+  // then counts this one's units (PostgreSQL; SQLite runs one at a time)
+  const sale = await lockForUpdate(trx('sales as s')
     .join('branches as b', 's.branch_id', 'b.id')
     .where('s.id', saleId)
     .where('b.organization_id', req.organizationId)
     .select('s.*')
-    .first();
+    .first(), 's');
   if (!sale) {
     throw new ApiError(404, 'NOT_FOUND', 'Sale not found');
   }

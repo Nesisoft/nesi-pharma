@@ -36,7 +36,7 @@ describe('Licence check timer', () => {
     root = makeTempDir('adurofie-licence-');
     dataDir = path.join(root, 'data');
     fs.mkdirSync(dataDir);
-    t = await startTestServer({ dbFile: path.join(dataDir, 'pharmacy.db'), dataDir, plan: 'free' });
+    t = await startTestServer({ dataDir, plan: 'free' });
     // After the harness: the service must open the test database
     service = await import('../src/services/licenceCheck.js');
     const stored = await t.request('POST', '/licenses/store', {
@@ -64,14 +64,20 @@ describe('Licence check timer', () => {
     await t.db('licenses').update({ last_checked_at: null });
   });
 
-  afterEach(() => {
+  // A look of the timer has finished: its check, the result saved and the
+  // enforcement after it (they take a few round trips on PostgreSQL)
+  const idle = () => !service.getCheckState().checking && !service.isLicenceCheckLookRunning();
+  const checked = (count) => () => calls.length === count && idle();
+
+  afterEach(async () => {
     service.stopLicenceCheckScheduler();
+    await waitFor(idle);
   });
 
   it('checks soon after start, sends this PC\'s device id, then waits 12 hours', async () => {
     assert.equal(service.startLicenceCheckScheduler({ firstCheckMs: 10, lookEveryMs: 20 }), true);
 
-    await waitFor(() => calls.length === 1);
+    await waitFor(checked(1));
     // The PC's own id, kept in the data folder (services/deviceId.js)
     const { id } = JSON.parse(fs.readFileSync(path.join(dataDir, 'device-id.json'), 'utf8'));
     assert.match(id, /^[0-9a-f-]{36}$/);
@@ -88,10 +94,10 @@ describe('Licence check timer', () => {
 
   it('checks again once the last check is 12 hours old', async () => {
     service.startLicenceCheckScheduler({ firstCheckMs: 10, lookEveryMs: 20 });
-    await waitFor(() => calls.length === 1);
+    await waitFor(checked(1));
 
     await t.db('licenses').update({ last_checked_at: new Date(Date.now() - 13 * 3600 * 1000).toISOString() });
-    await waitFor(() => calls.length === 2);
+    await waitFor(checked(2));
   });
 
   it('skips the first check if the last one is less than an hour old', async () => {
@@ -110,7 +116,7 @@ describe('Licence check timer', () => {
     await sleep(150);
     assert.equal(calls.length, 0);
     busy = false;
-    await waitFor(() => calls.length === 1);
+    await waitFor(checked(1));
   });
 
   it('keeps going after a failed check', async () => {
@@ -123,7 +129,7 @@ describe('Licence check timer', () => {
       },
     });
     service.startLicenceCheckScheduler({ firstCheckMs: 10, lookEveryMs: 20 });
-    await waitFor(() => calls.length === 1);
+    await waitFor(checked(1));
     const row = await t.db('licenses').where({ status: 'active' }).first();
     assert.match(row.check_error, /Could not reach the licence server/);
 
@@ -137,7 +143,7 @@ describe('Licence check timer', () => {
     // wait with setImmediate
     const settle = async (condition = () => true) => {
       for (let round = 0; round < 5000; round += 1) {
-        if (!service.getCheckState().checking && (await condition())) {
+        if (idle() && (await condition())) {
           // Let the timer's callback schedule its next look
           for (let more = 0; more < 20; more += 1) await new Promise((resolve) => setImmediate(resolve));
           return;

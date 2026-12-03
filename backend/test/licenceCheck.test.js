@@ -592,7 +592,7 @@ describe('Licence routes', () => {
   it('keeps the previous licence when storing a new one fails', async () => {
     const first = await store();
     const featuresBefore = await setting(FEATURE_CONFIG_KEY);
-    await t.db.raw("CREATE TRIGGER fail_licence_insert BEFORE INSERT ON licenses BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+    const undo = await t.failInserts('licenses', 'disk full');
     try {
       const failed = await store({
         key: 'NEWK-AAAA-BBBB-CCCC-DDDD',
@@ -601,7 +601,7 @@ describe('Licence routes', () => {
       });
       assert.equal(failed.status, 500);
     } finally {
-      await t.db.raw('DROP TRIGGER fail_licence_insert');
+      await undo();
     }
 
     const current = await t.request('GET', '/licenses/current');
