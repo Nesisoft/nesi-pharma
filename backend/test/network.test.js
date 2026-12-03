@@ -385,12 +385,22 @@ describe('Shop network (LAN)', () => {
   });
 
   it('stops listening on the shop network when sharing is turned off', async () => {
-    const off = await t.request('PUT', '/network/sharing', { body: { enabled: false } });
-    assert.equal(off.status, 200);
-    assert.equal(off.body.data.sharing.running, false);
-    assert.equal(off.body.data.sharing.enabled, false);
-    await assert.rejects(fromPc(port, 'GET', '/health'), { code: 'ECONNREFUSED' });
-    assert.equal(sharing.readSharingSettings().enabled, false);
+    // src/index.js tells the desktop app after each change (its tray and starting with Windows)
+    const seen = [];
+    const stopWatching = sharing.onSharingChange(() => seen.push({ ...sharing.readSharingSettings(), ...sharing.networkListenerState() }));
+    try {
+      const off = await t.request('PUT', '/network/sharing', { body: { enabled: false } });
+      assert.equal(off.status, 200);
+      assert.equal(off.body.data.sharing.running, false);
+      assert.equal(off.body.data.sharing.enabled, false);
+      await assert.rejects(fromPc(port, 'GET', '/health'), { code: 'ECONNREFUSED' });
+      assert.equal(sharing.readSharingSettings().enabled, false);
+      assert.ok(seen.length >= 1);
+      assert.equal(seen.at(-1).enabled, false);
+      assert.equal(seen.at(-1).running, false);
+    } finally {
+      stopWatching();
+    }
   });
 
   it('reports a port another program uses instead of failing', async () => {

@@ -30,6 +30,9 @@ export const DEFAULT_PORT = 47821;
 let handler = null;
 let server = null;
 let state = { running: false, port: null, error: null };
+// Told when the setting or the listener changes (src/index.js tells the
+// desktop app, which keeps running in the tray while sharing)
+const changeListeners = new Set();
 // No data folder (an in-memory database: tests): kept for this run
 let memorySettings = null;
 
@@ -42,6 +45,25 @@ function dataFolder() {
 function settingsFile() {
   const folder = dataFolder();
   return folder ? path.join(folder, SHARING_FILE) : null;
+}
+
+/**
+ * listener() after each change of the setting or the listener (it reads the
+ * new state itself). Returns a function that stops telling it.
+ */
+export function onSharingChange(listener) {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+function changed() {
+  for (const listener of [...changeListeners]) {
+    try {
+      listener();
+    } catch (error) {
+      log.warn({ err: error }, 'A sharing change listener failed');
+    }
+  }
 }
 
 /** A port the shop network may use: 1024 to 65535 */
@@ -73,11 +95,13 @@ export function writeSharingSettings({ enabled, port }) {
   const file = settingsFile();
   if (!file) {
     memorySettings = value;
+    changed();
     return value;
   }
   const temporary = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2));
   fs.renameSync(temporary, file);
+  changed();
   return value;
 }
 
@@ -113,12 +137,16 @@ export async function stopNetworkListener() {
   const closing = server;
   server = null;
   state = { running: false, port: null, error: null };
-  if (!closing) return;
+  if (!closing) {
+    changed();
+    return;
+  }
   await new Promise((resolve) => {
     closing.close(() => resolve());
     closing.closeAllConnections?.();
   });
   log.info('Stopped sharing on the shop network');
+  changed();
 }
 
 /**
@@ -153,6 +181,7 @@ export async function startNetworkListener({ port = readSharingSettings().port }
       resolve();
     });
   });
+  changed();
   return networkListenerState();
 }
 

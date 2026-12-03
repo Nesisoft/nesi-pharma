@@ -58,3 +58,14 @@ describe('Developer tools', () => {
     }
   });
 });
+
+describe('File > Exit', () => {
+  it('goes through main.js when it asks to (the main PC warns that the other PCs stop)', () => {
+    const onQuit = vi.fn();
+    const exit = items(createMenu(fakeWindow, { onQuit }).template).find((item) => item.label === 'Exit');
+    exit.click();
+    expect(onQuit).toHaveBeenCalledTimes(1);
+    // Without it, Exit just quits
+    expect(items(createMenu(fakeWindow).template).map((item) => item.role)).toContain('quit');
+  });
+});

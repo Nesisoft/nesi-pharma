@@ -7,6 +7,10 @@
  * for a restore. It uses no Electron API itself (main.js passes in what it
  * needs), so Vitest can drive it: src/config/__tests__/closeFlow.test.js.
  *
+ * - The window closed (X, Alt+F4, Ctrl+W) while this PC is the main PC of the
+ *   shop network (electron/mainPc.js): the window hides and Adurofie keeps
+ *   running in the tray, so the other PCs keep working. Quitting (the tray's
+ *   Quit, File > Exit) still closes, and so does Windows shutting down.
  * - Installing an update, Windows shutting down or logging off, or no
  *   backend running: close at once, without a backup. The update's installer
  *   stops the app about a second later anyway, and Windows shutdown is never
@@ -131,6 +135,8 @@ function isChecking(phase) {
  * - hideMainWindow(), showMainWindow()
  * - askAboutRestoreCheck() -> Promise of 'keep-open' | 'cancel-and-close'
  * - stopBackend() -> Promise (it kills the backend if it doesn't stop in 2 s)
+ * - keepRunningInTray() -> boolean: this PC serves the other PCs, so closing
+ *   the window only hides it (hideToTray())
  * - onApprove(): the app is about to close for good (main.js sets isQuitting)
  * - quit(): quit the app (app.quit(); this flow then lets it through)
  * - log(message)
@@ -148,6 +154,8 @@ export function createCloseFlow(deps) {
     showMainWindow = () => {},
     askAboutRestoreCheck,
     stopBackend,
+    keepRunningInTray = () => false,
+    hideToTray = () => {},
     onApprove = () => {},
     quit,
     log = () => {},
@@ -403,6 +411,11 @@ export function createCloseFlow(deps) {
         approve();
         stopBackend().catch(() => {});
         return true;
+      }
+      if (source === 'window' && keepRunningInTray()) {
+        // The main PC: the other PCs keep working while the window is closed
+        hideToTray();
+        return false;
       }
       state = 'closing';
       log(`Closing (${source})`);

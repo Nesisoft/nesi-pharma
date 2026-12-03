@@ -2,7 +2,7 @@ import crypto from "crypto";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
-import { initializeDatabase, closeConnections } from "./config/database.js";
+import db, { initializeDatabase, closeConnections } from "./config/database.js";
 import { requestLogger, createLogger, flushLogs } from "./utils/logger.js";
 
 // Load environment variables
@@ -51,7 +51,16 @@ import attachmentsRoutes from "./routes/attachments.js";
 import networkRoutes from "./routes/network.js";
 import { maintenanceGate } from "./middleware/maintenance.js";
 import { networkGate } from "./middleware/network.js";
-import { setNetworkHandler, startSharingIfOn, stopNetworkListener } from "./services/networkSharing.js";
+import {
+	setNetworkHandler,
+	startSharingIfOn,
+	stopNetworkListener,
+	onSharingChange,
+	readSharingSettings,
+	networkListenerState,
+} from "./services/networkSharing.js";
+import { planIncludes } from "./middleware/features.js";
+import { FEATURE_MODULES } from "./constants/features.js";
 import {
 	startBackupScheduler,
 	stopBackupScheduler,
@@ -281,6 +290,36 @@ function notifyParent(message) {
 	});
 }
 
+// The desktop app keeps running in the tray and starts with Windows while
+// this PC shares with the other PCs (electron/mainPc.js). It is told this
+// PC's setting, the listener's state and whether the plan includes Multi-PC
+// at start and after each change. One message at a time, each reading the
+// state as it is sent, so the last one is always the current state.
+let sharingNotices = Promise.resolve();
+function tellSharingState() {
+	if (!process.send) return;
+	sharingNotices = sharingNotices.then(async () => {
+		if (shuttingDown) return;
+		const settings = readSharingSettings();
+		const listener = networkListenerState();
+		let inPlan = false;
+		try {
+			const organization = await db("organizations").orderBy("created_at").first("id");
+			inPlan = organization ? await planIncludes(db, organization.id, [FEATURE_MODULES.MULTI_PC]) : false;
+		} catch (error) {
+			log.warn({ err: error }, "Could not read whether the plan includes Multi-PC");
+		}
+		await notifyParent({
+			type: "network",
+			enabled: settings.enabled,
+			running: listener.running,
+			port: listener.port ?? settings.port,
+			error: listener.error,
+			inPlan,
+		});
+	}).catch((error) => log.warn({ err: error }, "Could not tell the desktop app about sharing"));
+}
+
 // Initialize database and start server
 async function start() {
 	try {
@@ -310,7 +349,9 @@ async function start() {
 		// the desktop app): first about a minute after start
 		startLicenceCheckScheduler();
 		// The main PC sharing with the other PCs, if this PC's setting says so
-		startSharingIfOn().catch((error) => log.error({ err: error }, "Could not share on the shop network"));
+		startSharingIfOn()
+			.catch((error) => log.error({ err: error }, "Could not share on the shop network"))
+			.finally(() => tellSharingState());
 	});
 
 	server.once("error", async (error) => {
@@ -419,6 +460,8 @@ if (process.send) {
 	onJobChange((state) => {
 		notifyParent({ type: "job", ...state });
 	});
+	// Sharing switched on or off, or its listener started or stopped
+	onSharingChange(tellSharingState);
 	process.on("message", (message) => {
 		switch (message?.type) {
 			case "shutdown":

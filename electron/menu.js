@@ -12,8 +12,10 @@ const isMac = process.platform === 'darwin';
 /**
  * isPackaged: an installed app (app.isPackaged unless a test says otherwise)
  * has no Toggle Developer Tools item (electron/devTools.js)
+ * onQuit: File > Exit (main.js warns first on the main PC of the shop
+ * network, electron/mainPc.js); without it Exit just quits
  */
-export function createMenu(mainWindow, { isPackaged = app.isPackaged } = {}) {
+export function createMenu(mainWindow, { isPackaged = app.isPackaged, onQuit = null } = {}) {
   const template = [
     // App Menu (macOS only)
     ...(isMac ? [{
@@ -58,7 +60,7 @@ export function createMenu(mainWindow, { isPackaged = app.isPackaged } = {}) {
           }
         },
         { type: 'separator' },
-        isMac ? { role: 'close' } : { role: 'quit' }
+        isMac ? { role: 'close' } : onQuit ? { label: 'Exit', click: () => onQuit() } : { role: 'quit' }
       ]
     },
 

@@ -89,6 +89,12 @@ describe('Shop network in the backend process', { skip: sqliteOnly('the desktop 
     assert.equal((await fromPc(port, '/products', { 'X-Device-Token': 'not-a-paired-pc-token-at-all' })).body.error.code, 'DEVICE_NOT_PAIRED');
   });
 
+  it('tells the desktop app it shares, and whether the plan includes Multi-PC', async () => {
+    // electron/mainPc.js keeps the app in the tray and starts it with Windows from this
+    const notice = await backend.waitForMessage((message) => message.type === 'network' && message.running);
+    assert.deepEqual(notice, { type: 'network', enabled: true, running: true, port, error: null, inPlan: false });
+  });
+
   it('keeps the loopback listener\'s own checks', async () => {
     const { port: loopbackPort } = await backend.ready;
     const noToken = await fetch(`http://127.0.0.1:${loopbackPort}/api/v1/products`);

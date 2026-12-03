@@ -12,6 +12,7 @@ import {
   ipcMain,
   dialog,
   Tray,
+  Menu,
   nativeImage,
   Notification,
   screen,
@@ -36,9 +37,29 @@ import { licenceServerUrl } from './licenceServer.js';
 import { relayLicenceRequest } from './licenceRelay.js';
 import { createCloseFlow, closingWindowText } from './closeFlow.js';
 import { openFolderOnly } from './openFolder.js';
+import {
+  LOGIN_ITEM_ARGS,
+  STILL_RUNNING_BALLOON,
+  servesOtherPcs,
+  readSavedSharing,
+  startsHidden,
+  canStartWithWindows,
+  loginItemChange,
+  trayStatus,
+  quitWhileServingQuestion,
+} from './mainPc.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// The app's icon (windows, notifications, the tray): public/ in a development
+// run; an installed app has only dist/ (Vite copies public/ there), and
+// without it there was no tray icon at all, so the main PC of the shop network
+// couldn't stay in the tray
+const APP_ICON = [
+  path.join(__dirname, '..', 'public', 'icon.png'),
+  path.join(__dirname, '..', 'dist', 'icon.png'),
+].find((file) => fs.existsSync(file)) || null;
 
 // Keep a global reference of the window object
 let mainWindow = null;
@@ -145,6 +166,19 @@ let backendLogStream = null;
 let backendLogFailed = false;
 let isQuitting = false;
 let updateQuitRequestedAt = 0;
+
+// The main PC of the shop network (electron/mainPc.js): the backend's last
+// { enabled, running, port, error, inPlan } (null until it says)
+let networkState = null;
+// Windows started the app while this PC shares: no splash, no window until
+// someone opens it from the tray (or the backend says it doesn't serve)
+let startedHidden = false;
+// Kept hidden at start: the saved size (maximizing would show the window,
+// and its size is saved only once it has been shown) and the update check
+let pendingWindowState = null;
+let updateCheckWaiting = false;
+let windowReadyToShow = false;
+let stillRunningShown = false;
 
 function parsePort(value, fallback) {
   const port = Number.parseInt(value, 10);
@@ -431,6 +465,11 @@ function spawnBackend(nodeExecutable, port) {
         if (!settled) armTimer();
       } else if (message?.type === 'close-backup-stage' || message?.type === 'close-backup-result') {
         handleBackendAnswer(child, message);
+      } else if (message?.type === 'network') {
+        // Sharing with the other PCs switched on or off (electron/mainPc.js)
+        if (backendProcess === child) {
+          setNetworkState(message);
+        }
       } else if (message?.type === 'ready') {
         if (await isBackendHealthy(`http://${BACKEND_HOST}:${message.port}`, BACKEND_INSTANCE_ID)) {
           succeed(message.port);
@@ -853,7 +892,7 @@ function createSplashWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     }, { isPackaged: app.isPackaged }),
-    icon: path.join(__dirname, '..', 'public', 'icon.png'),
+    icon: APP_ICON || undefined,
   });
 
   splashWindow.loadFile(path.join(__dirname, 'splash.html'));
@@ -908,7 +947,7 @@ function showClosingWindow(view) {
       nodeIntegration: false,
       sandbox: true,
     }, { isPackaged: app.isPackaged }),
-    icon: path.join(__dirname, '..', 'public', 'icon.png'),
+    icon: APP_ICON || undefined,
   });
   const win = closingWindow;
   win.loadFile(path.join(__dirname, 'closing.html'));
@@ -995,6 +1034,10 @@ const closeFlow = createCloseFlow({
   showMainWindow: focusMainWindow,
   askAboutRestoreCheck,
   stopBackend,
+  // The main PC: closing the window leaves Adurofie in the tray (there must
+  // be a tray icon to open it again from)
+  keepRunningInTray: () => servesOtherPcs(networkState) && Boolean(tray),
+  hideToTray,
   onApprove: () => {
     isQuitting = true;
   },
@@ -1048,24 +1091,32 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
     }, { isPackaged: app.isPackaged }),
-    icon: path.join(__dirname, '..', 'public', 'icon.png'),
+    icon: APP_ICON || undefined,
     show: false, // Don't show until ready
     titleBarStyle: 'default',
     autoHideMenuBar: false,
   });
 
-  // Restore maximized state
-  if (windowState.isMaximized) {
-    mainWindow.maximize();
+  if (keepHiddenAtStart()) {
+    // Applied when it is first shown (focusMainWindow)
+    pendingWindowState = windowState;
+  } else {
+    applyWindowState(windowState);
   }
-
-  // Track window state changes for persistence
-  trackWindowState(mainWindow);
 
   // Show window when ready and close splash
   mainWindow.once('ready-to-show', () => {
+    windowReadyToShow = true;
     closeSplash();
-    mainWindow.show();
+    if (keepHiddenAtStart()) {
+      return;
+    }
+    if (pendingWindowState) {
+      // Started by Windows, but this PC doesn't serve the other PCs after all
+      focusMainWindow();
+    } else {
+      mainWindow.show();
+    }
     if (isDev) {
       mainWindow.webContents.openDevTools();
     }
@@ -1335,7 +1386,7 @@ function setupIpcHandlers() {
       const notification = new Notification({
         title: options.title || 'Adurofie PMS',
         body: options.body || '',
-        icon: options.icon || path.join(__dirname, '..', 'public', 'icon.png'),
+        icon: options.icon || APP_ICON || undefined,
         silent: options.silent || false,
         urgency: options.urgency || 'normal', // 'normal', 'critical', 'low'
         timeoutType: options.requireInteraction ? 'never' : 'default',
@@ -1375,17 +1426,11 @@ function setupIpcHandlers() {
 }
 
 /**
- * Create system tray icon
+ * Create system tray icon. Its menu opens or quits Adurofie, and says
+ * whether this PC is sharing with the other PCs (electron/mainPc.js).
  */
 function createTray() {
-  // Look for tray icon in various locations
-  const iconPaths = [
-    path.join(__dirname, '..', 'public', 'icon.png'),
-    path.join(__dirname, '..', 'build', 'icon.png'),
-    path.join(process.resourcesPath || '', 'icon.png'),
-  ];
-
-  let iconPath = iconPaths.find(p => fs.existsSync(p));
+  const iconPath = APP_ICON;
 
   if (!iconPath) {
     console.log('No tray icon found, skipping tray creation');
@@ -1394,21 +1439,112 @@ function createTray() {
 
   const icon = nativeImage.createFromPath(iconPath);
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip('Adurofie PMS');
+  updateTray();
 
-  tray.on('click', () => {
-    // Closing: the main window is hidden on purpose
-    if (closeFlow.focus()) {
-      return;
+  tray.on('click', openFromTray);
+}
+
+/** The tray's tooltip and menu, from the sharing state */
+function updateTray() {
+  if (!tray || tray.isDestroyed()) return;
+  const { tooltip, line } = trayStatus(networkState);
+  tray.setToolTip(tooltip);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Adurofie PMS', click: openFromTray },
+    ...(line ? [{ type: 'separator' }, { label: line, enabled: false }] : []),
+    { type: 'separator' },
+    { label: 'Quit Adurofie PMS', click: () => quitAdurofie() },
+  ]));
+}
+
+function openFromTray() {
+  // Closing: the main window is hidden on purpose
+  if (closeFlow.focus()) {
+    return;
+  }
+  focusMainWindow();
+}
+
+/**
+ * The main PC's window closed: hide it, Adurofie keeps running in the tray
+ * (the close flow decides, electron/closeFlow.js)
+ */
+function hideToTray() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  if (!stillRunningShown && tray && !tray.isDestroyed()) {
+    stillRunningShown = true;
+    try {
+      tray.displayBalloon(STILL_RUNNING_BALLOON);
+    } catch (error) {
+      console.warn('Could not show the tray notice:', error);
     }
-    if (mainWindow) {
-      if (mainWindow.isVisible()) {
-        mainWindow.focus();
-      } else {
-        mainWindow.show();
-      }
-    }
-  });
+  }
+}
+
+/**
+ * The tray's Quit and File > Exit. On the main PC it first warns that the
+ * other PCs stop; then the close flow closes as usual (the backup at closing).
+ */
+async function quitAdurofie() {
+  if (servesOtherPcs(networkState) && !closeFlow.isClosing()) {
+    const options = quitWhileServingQuestion();
+    const parent = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : null;
+    const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+    if (response !== 1) return;
+  }
+  app.quit();
+}
+
+/**
+ * The backend's sharing state (sent at start and after each change): the
+ * tray, starting with Windows, and showing a window kept hidden at start
+ * when this PC turns out not to serve the other PCs
+ */
+function setNetworkState(message) {
+  networkState = {
+    enabled: message.enabled === true,
+    running: message.running === true,
+    port: message.port ?? null,
+    error: message.error || null,
+    inPlan: message.inPlan === true,
+  };
+  updateTray();
+  applyLoginItem();
+  if (startedHidden && !servesOtherPcs(networkState) && windowReadyToShow && !closeFlow.isClosing()) {
+    focusMainWindow();
+  }
+}
+
+/**
+ * Start with Windows (in the tray) while this PC serves the other PCs, and
+ * not otherwise. Installed copies only: a development run or a test copy
+ * would replace the installed app's entry (electron/mainPc.js).
+ */
+function applyLoginItem() {
+  const allowed = canStartWithWindows({ isPackaged: app.isPackaged, userDataOverride: USER_DATA_OVERRIDE });
+  if (!allowed) return;
+  try {
+    const current = app.getLoginItemSettings({ args: LOGIN_ITEM_ARGS }).openAtLogin;
+    const change = loginItemChange({ allowed, serving: servesOtherPcs(networkState), current });
+    if (!change) return;
+    app.setLoginItemSettings(change);
+    writeBackendLog(`[${new Date().toISOString()}] Start with Windows: ${change.openAtLogin ? 'on' : 'off'}\n`);
+  } catch (error) {
+    writeBackendLog(`[${new Date().toISOString()}] Could not change starting with Windows: ${error?.message || error}\n`);
+  }
+}
+
+/** Kept hidden: started by Windows, while this PC serves (or hasn't said yet) */
+function keepHiddenAtStart() {
+  return startedHidden && (networkState === null || servesOtherPcs(networkState));
+}
+
+/** The saved size and place, and saving them from now on */
+function applyWindowState(windowState) {
+  if (windowState.isMaximized) {
+    mainWindow.maximize();
+  }
+  trackWindowState(mainWindow);
 }
 
 /**
@@ -1416,9 +1552,19 @@ function createTray() {
  */
 function focusMainWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    startedHidden = false;
+    if (pendingWindowState) {
+      const windowState = pendingWindowState;
+      pendingWindowState = null;
+      applyWindowState(windowState);
+    }
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
+    if (updateCheckWaiting) {
+      updateCheckWaiting = false;
+      setTimeout(() => checkForUpdatesSilent(), 10000);
+    }
   }
 }
 
@@ -1440,8 +1586,14 @@ async function bootstrap() {
   // Setup IPC handlers
   setupIpcHandlers();
 
+  // Windows started the app (the login item) and this PC shares with the
+  // other PCs: start in the tray, without the splash screen or the window
+  startedHidden = startsHidden({ argv: process.argv, saved: readSavedSharing(getDataPath()) });
+
   // Show splash screen while loading
-  createSplashWindow();
+  if (!startedHidden) {
+    createSplashWindow();
+  }
 
   // Start the backend server (asks the user to retry or quit on failure)
   const started = await startBackendWithRetry();
@@ -1459,8 +1611,8 @@ async function bootstrap() {
   sendSplashStatus('Loading application...');
   createWindow();
 
-  // Setup application menu
-  createMenu(mainWindow);
+  // Setup application menu (File > Exit warns on the main PC, like the tray)
+  createMenu(mainWindow, { onQuit: quitAdurofie });
 
   // Initialize auto-updater (installed copies only, see updatesEnabled)
   if (updatesEnabled) {
@@ -1482,9 +1634,15 @@ async function bootstrap() {
     } catch (error) {
       console.warn('Could not watch for update installs:', error);
     }
-    // Check for updates silently on startup (after 10 seconds)
+    // Check for updates silently on startup (after 10 seconds). Started in
+    // the tray: once someone opens the window, so its questions aren't
+    // asked of an empty screen.
     setTimeout(() => {
-      checkForUpdatesSilent();
+      if (keepHiddenAtStart()) {
+        updateCheckWaiting = true;
+      } else {
+        checkForUpdatesSilent();
+      }
     }, 10000);
   }
 
