@@ -64,6 +64,7 @@ export const FEATURE_LABELS = {
 	periodComparison: "Period Comparison",
 	salesAnalytics: "Sales Analytics",
 	backupRestore: "Backup & Restore",
+	multiPc: "Multi-PC (LAN)",
 };
 
 export const featureLabel = (key) =>

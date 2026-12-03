@@ -43,6 +43,10 @@ export const FEATURE_MODULES = {
   PERIOD_COMPARISON: 'periodComparison',
   SALES_ANALYTICS: 'salesAnalytics',
   BACKUP_RESTORE: 'backupRestore',
+  // Other PCs in the pharmacy connect to this one over the shop network
+  // (LAN, roadmap section 8; Professional and Enterprise), as many as the
+  // plan's maxPcs allows
+  MULTI_PC: 'multiPc',
 };
 
 // The plan features this app implements. The admin platform's feature
@@ -51,6 +55,9 @@ export const APP_FEATURE_KEYS = Object.values(FEATURE_MODULES);
 
 // The limits the licence server sends inside a plan's features (-1 = unlimited)
 export const PLAN_LIMIT_KEYS = ['maxUsers', 'maxBranches', 'maxProducts'];
+// Sent with them since the admin platform has it (2026-12-03), so never
+// needed for a whole plan: PCs on the shop network, the main PC included
+export const PC_LIMIT_KEY = 'maxPcs';
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -79,15 +86,19 @@ export function isCompletePlan(serverFeatures) {
 
 /**
  * The plan's limits as the app stores them, or null unless all three are
- * there (Settings > License shows users, branches and products)
+ * there (Settings > License shows users, branches and products). pcs (the
+ * PCs on the shop network) only when the plan sends it.
  */
 export function planLimits(serverFeatures) {
   if (!isCompletePlan(serverFeatures)) return null;
-  return {
+  const limits = {
     users: serverFeatures.maxUsers,
     branches: serverFeatures.maxBranches,
     products: serverFeatures.maxProducts,
   };
+  const pcs = serverFeatures[PC_LIMIT_KEY];
+  if (typeof pcs === 'number' && Number.isFinite(pcs)) limits.pcs = pcs;
+  return limits;
 }
 
 /**
@@ -137,6 +148,7 @@ export function sameAppFeatures(a, b) {
 export default {
   FEATURE_MODULES,
   APP_FEATURE_KEYS,
+  PC_LIMIT_KEY,
   PLAN_LIMIT_KEYS,
   toAppFeatures,
   isCompletePlan,

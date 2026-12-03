@@ -160,6 +160,8 @@ export const PERMISSIONS = {
     EDIT_RECEIPT: 'settings.edit_receipt',
     MANAGE_FEATURES: 'settings.manage_features',
     MANAGE_BACKUPS: 'settings.manage_backups',
+    // Other PCs on the shop network (LAN): sharing, pairing, removing a PC
+    MANAGE_NETWORK: 'settings.manage_network',
   },
 
   // Audit

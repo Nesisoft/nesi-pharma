@@ -13,6 +13,7 @@ import db from '../config/database.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
+import { mainPcOnly } from '../middleware/network.js';
 import { successResponse, handleRouteError, ApiError, createAuditLog } from '../utils/helpers.js';
 import {
   getBackupOverview,
@@ -31,6 +32,8 @@ import {
 
 const router = express.Router();
 
+// The backups, their folders and restores are the main PC's (its own files)
+router.use(mainPcOnly);
 router.use(authenticate);
 router.use(tenantIsolation);
 router.use(requirePermission('settings.manage_backups'));

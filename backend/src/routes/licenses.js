@@ -2,6 +2,7 @@ import express from 'express';
 import db from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
+import { mainPcOnly } from '../middleware/network.js';
 import {
   ApiError,
   generateId,
@@ -156,7 +157,7 @@ router.get('/features', async (req, res, next) => {
 // answer; services/licenceToken.js), and optionally activated_at, valid_from
 // and duration. The plan, tier, expiry and activation come from the signed
 // licence only: anything else in the body is not used.
-router.post('/store', requireAdmin, async (req, res, next) => {
+router.post('/store', mainPcOnly, requireAdmin, async (req, res, next) => {
   try {
     const { license_key, licence_token, activated_at, valid_from, duration } = req.body;
 
@@ -257,7 +258,7 @@ router.post('/store', requireAdmin, async (req, res, next) => {
 // Clears the licence from this PC (after the licence server deactivated it)
 // and puts the pharmacy on the free plan (free_features: the free plan's
 // features; without them the features stay as they are)
-router.post('/clear', requireAdmin, async (req, res, next) => {
+router.post('/clear', mainPcOnly, requireAdmin, async (req, res, next) => {
   try {
     const freeFeatures = featuresFromBody(req.body?.free_features);
     const freePlanCode = typeof req.body?.free_plan_code === 'string' ? req.body.free_plan_code.slice(0, 100).toLowerCase() : 'basic';
@@ -346,7 +347,7 @@ router.get('/check', async (req, res, next) => {
 // This PC's device id (services/deviceId.js), sent with an activation so
 // the licence server knows this PC by the id its checks send. Admins only,
 // like activation itself.
-router.get('/device', requireAdmin, async (req, res, next) => {
+router.get('/device', mainPcOnly, requireAdmin, async (req, res, next) => {
   try {
     res.json(successResponse({ deviceId: getDeviceId() }));
   } catch (error) {

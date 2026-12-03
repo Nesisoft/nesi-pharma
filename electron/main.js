@@ -314,6 +314,9 @@ function spawnBackend(nodeExecutable, port) {
       PORT: String(port),
       BACKEND_INSTANCE_ID,
       BACKEND_CLIENT_TOKEN,
+      // The other PCs on the shop network must have the same version
+      // (backend/src/middleware/network.js)
+      APP_VERSION: app.getVersion(),
       DB_PATH: path.join(dataPath, 'pharmacy.db'),
       DATA_DIR: dataPath,
       // The backend re-checks the licence with the licence server

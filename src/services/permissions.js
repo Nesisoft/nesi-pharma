@@ -119,6 +119,7 @@ export const PERMISSION_LABELS = {
 	"settings.edit_receipt": "Edit Receipt Settings",
 	"settings.manage_features": "Manage Feature Flags",
 	"settings.manage_backups": "Manage Backups & Restore",
+	"settings.manage_network": "Manage Other PCs (LAN)",
 
 	// Audit
 	"audit.view_logs": "View Audit Logs",
@@ -216,6 +217,7 @@ export const PERMISSION_GROUPS = {
 		"settings.edit_receipt",
 		"settings.manage_features",
 		"settings.manage_backups",
+		"settings.manage_network",
 	],
 	Audit: ["audit.view_logs"],
 };
