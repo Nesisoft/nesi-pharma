@@ -393,6 +393,12 @@ async function typeInto(selector, value, timeout) {
 }
 const fill = (placeholder, value) => typeInto(`input[placeholder="${placeholder}"]`, value);
 const clickButton = (text) => clickOn(`button::-p-text(${text})`);
+// The Sales page opens on Today. A run can cross midnight (CI's clock is UTC),
+// and then the first sale is yesterday's: list every sale before looking for it
+const openSalesAllTime = async () => {
+  await go('/sales');
+  await clickButton('All Time');
+};
 // The stored licence's plan (GET /licenses/current keeps it in lower case)
 const planOf = (licence) => String(licence?.plan_code || '').toUpperCase();
 // Open a page from the menu's routes; resolves once it has replaced the page
@@ -756,7 +762,7 @@ async function main() {
     await pageTour('PROFESSIONAL');
 
     await step('Professional: a refund on the Sales page', async () => {
-      await go('/sales');
+      await openSalesAllTime();
       await fill('Search by receipt number, customer name or phone...', firstSale);
       await waitForText(new RegExp(firstSale), 20000);
       await page.waitForFunction(() => document.querySelectorAll('button[title="Process Refund"]').length === 1, { timeout: 20000, polling: 250 });
@@ -1005,7 +1011,7 @@ async function main() {
     }
     await expectCounts();
     // The Sales page lists the first sale
-    await go('/sales');
+    await openSalesAllTime();
     await waitForText(new RegExp(String(firstSale)), 20000);
     await screenshot('second-run-sales');
     const current = await api('GET', '/licenses/current');

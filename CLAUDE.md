@@ -60,7 +60,8 @@ locally after `npx electron-builder --win --dir --config e2e/electron-builder.co
 (about 8 minutes); results, screenshots and logs go to `e2e-results/` (CI keeps them for 7 days
 when it fails). Screens it drives by placeholder or button text: the setup wizard, the sign-in
 page, the till's search, Proceed to Payment, Amount Tendered and Complete Sale, the Sales
-page's search, Process Refund, Qty to return and Refund Reason, the supplier return form, and
+page's All Time (it opens on Today, and a run can cross midnight: CI's clock is UTC) and search,
+Process Refund, Qty to return and Refund Reason, the supplier return form, and
 Settings > Other PCs' Turn On Sharing, Pair a PC (`data-testid="pairing-code"`), Cancel Code,
 Turn Off Sharing and Turn Off, and on the other PC (a second test copy, `TILL_DATA`) the
 wizard's Connect to the main PC, the pairing form's placeholders (`192.168.1.20:47821`,
