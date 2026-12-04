@@ -1,7 +1,7 @@
 import { roundMoney as roundMoneyShared } from '../constants/money.js';
 import { randomUUID as uuidv4 } from 'node:crypto';
 import { createLogger } from './logger.js';
-import { isSqlite, isUniqueViolation, lockForUpdate } from '../db/dialect.js';
+import { isSqlite, isUniqueViolation, lockForShare, lockForUpdate } from '../db/dialect.js';
 
 const log = createLogger('helpers');
 
@@ -127,8 +127,10 @@ export function parsePagination(query) {
 
 /**
  * The numbered documents: PREFIX-YYYY-NNNN, one sequence per type, scope
- * (branch or organization, as below) and year. Sales, returns and cash
- * sessions are numbered per branch; the others per organization.
+ * (branch or organization, as below) and year; PREFIX-CODE-YYYY-NNNN, a
+ * sequence of its own, once the branch has a code (constants/branchCodes.js).
+ * Sales, returns, cash sessions and stock takes are numbered per branch; the
+ * others per organization, with the code of the branch they are made in.
  * (Migration 023 has its own frozen copy of this list.)
  */
 export const DOCUMENT_TYPES = Object.freeze({
@@ -162,9 +164,23 @@ function documentType(type) {
   return spec;
 }
 
-export function formatDocumentNumber(type, year, number) {
-  return `${documentType(type).prefix}-${year}-${String(number).padStart(4, '0')}`;
+// "SL-2026-", or with the branch's code "SL-ACC-2026-": the start of every
+// number of that series
+function seriesStart(spec, year, code) {
+  return code ? `${spec.prefix}-${code}-${year}-` : `${spec.prefix}-${year}-`;
 }
+
+/**
+ * A document number: SL-2026-0042, or SL-ACC-2026-0042 for a branch with the
+ * code ACC (constants/branchCodes.js)
+ */
+export function formatDocumentNumber(type, year, number, code = null) {
+  return `${seriesStart(documentType(type), year, code)}${String(number).padStart(4, '0')}`;
+}
+
+// The counter row's document_type: one series per type, or per type and code
+// ('sale', 'sale:ACC'), so a branch's coded numbers start a series of their own
+const counterType = (type, code) => (code ? `${type}:${code}` : type);
 
 /**
  * The name of the unique (scope, number) index of a document table
@@ -185,17 +201,19 @@ function documentNumberConflictError(spec) {
 }
 
 /**
- * The highest number used for this type, scope and year, from the documents
- * themselves (0 if none). Counts only numbers in the exact PREFIX-YYYY-N
- * format with 1 to 9 digits, compared as numbers, never sorted as text.
+ * The highest number used for this type, scope, year and branch code, from
+ * the documents themselves (0 if none). Counts only numbers in the exact
+ * PREFIX-YYYY-N (or PREFIX-CODE-YYYY-N) format with 1 to 9 digits, compared
+ * as numbers, never sorted as text. (A code starts with a letter, so coded
+ * numbers never fall in the range of PREFIX-YYYY-.)
  */
-async function highestUsedNumber(trx, spec, scopeId, year) {
-  const start = `${spec.prefix}-${year}-`;
-  // Every number starting with "PREFIX-YYYY-": "." is the character after "-"
+async function highestUsedNumber(trx, spec, scopeId, year, code = null) {
+  const start = seriesStart(spec, year, code);
+  // Every number starting with the series: "." is the character after "-"
   const numbers = await trx(spec.table)
     .where(spec.scope, scopeId)
     .where(spec.column, '>=', start)
-    .where(spec.column, '<', `${spec.prefix}-${year}.`)
+    .where(spec.column, '<', `${start.slice(0, -1)}.`)
     .pluck(spec.column);
 
   let highest = 0;
@@ -218,15 +236,55 @@ async function documentNumberTaken(trx, spec, scopeId, number) {
 }
 
 /**
+ * The code that goes into a new document's number (constants/branchCodes.js),
+ * or null for the plain PREFIX-YYYY-NNNN: the scope's own code for documents
+ * numbered per branch, the code of the branch it is made in (`branchId`, of
+ * the same organization) for documents numbered per organization.
+ *
+ * The branch row is share-locked until the document is saved, so an
+ * administrator changing the code (routes/branches.js, which refuses once a
+ * document carries it) waits for this document and then sees it.
+ */
+async function branchCodeFor(trx, spec, scopeId, branchId) {
+  const branch =
+    spec.scope === 'branch_id'
+      ? trx('branches').where({ id: scopeId })
+      : branchId
+        ? trx('branches').where({ id: branchId, organization_id: scopeId })
+        : null;
+  if (!branch) return null;
+  const row = await lockForShare(branch).first('code');
+  return row?.code || null;
+}
+
+/**
+ * Whether a document number already carries this code: a counter of one of
+ * its series exists (one per type and year, made with the first document and
+ * kept even if that document is deleted). The branch's own series and its
+ * organization's are both looked at. Its code can't change once it is used:
+ * printed numbers never change.
+ */
+export async function branchCodeInUse(trx, { id, organization_id: organizationId, code }) {
+  if (!code) return false;
+  const row = await trx('document_counters')
+    .whereIn('document_type', Object.keys(DOCUMENT_TYPES).map((type) => counterType(type, code)))
+    .whereIn('scope_id', [id, organizationId].filter(Boolean))
+    .first('document_type');
+  return Boolean(row);
+}
+
+/**
  * The next number for a new document, e.g. SL-2026-0042 (four digits or more:
- * SL-2026-9999 is followed by SL-2026-10000). Call it inside the transaction
- * that saves the document: the counter row is updated in that transaction, so
- * a document that isn't saved gives its number back. Concurrent requests: the
- * single SQLite connection runs them one at a time; on PostgreSQL the counter
- * row is locked until the document is saved.
+ * SL-2026-9999 is followed by SL-2026-10000), or SL-ACC-2026-0042 once the
+ * branch has the code ACC: coded numbers are a series of their own, starting
+ * at 0001. Call it inside the transaction that saves the document: the
+ * counter row is updated in that transaction, so a document that isn't saved
+ * gives its number back. Concurrent requests: the single SQLite connection
+ * runs them one at a time; on PostgreSQL the counter row is locked until the
+ * document is saved.
  *
  * - The counter (document_counters) starts at the highest number already
- *   used, the first time a scope and year is numbered.
+ *   used, the first time a scope, year (and code) is numbered.
  * - Numbers that are already used (rows written outside the counter, e.g. by
  *   an import or a hand edit) are skipped. After DOCUMENT_NUMBER_SKIP_LIMIT
  *   of them it jumps past the highest number used; if even that is taken the
@@ -234,10 +292,13 @@ async function documentNumberTaken(trx, spec, scopeId, number) {
  *
  * @param {object} trx - Knex transaction (db.transaction(async (trx) => ...))
  * @param {string} type - A key of DOCUMENT_TYPES ('sale', 'purchase_order', ...)
- * @param {string} scopeId - The branch id (sales, returns, cash sessions) or organization id
- * @param {Date} [date] - Its year goes into the number (this computer's local year)
+ * @param {string} scopeId - The branch id (sales, returns, cash sessions, stock takes) or organization id
+ * @param {Date|{date?: Date, branchId?: string}} [options] - The date, whose
+ *   year goes into the number (this computer's local year), and for documents
+ *   numbered per organization the branch it is made in, whose code goes into
+ *   the number (none: no code)
  */
-export async function nextDocumentNumber(trx, type, scopeId, date = new Date()) {
+export async function nextDocumentNumber(trx, type, scopeId, options = {}) {
   const spec = documentType(type);
   if (!trx || !trx.isTransaction) {
     throw new Error('nextDocumentNumber() must be called with a transaction (db.transaction(async (trx) => ...))');
@@ -251,9 +312,13 @@ export async function nextDocumentNumber(trx, type, scopeId, date = new Date()) 
         : `An organization is needed to number this ${spec.label}.`
     );
   }
+  const { date = new Date(), branchId = null } = options instanceof Date ? { date: options } : options;
 
+  const code = await branchCodeFor(trx, spec, scopeId, branchId);
   const year = date.getFullYear();
-  const key = { document_type: type, scope_id: scopeId, year };
+  const key = { document_type: counterType(type, code), scope_id: scopeId, year };
+  const highest = () => highestUsedNumber(trx, spec, scopeId, year, code);
+  const numberText = (number) => formatDocumentNumber(type, year, number, code);
   // Locked until the document is saved: on PostgreSQL another till waits here
   // for this number to be taken (SQLite runs one transaction at a time)
   let counter = await lockForUpdate(trx('document_counters').where(key)).first('last_number');
@@ -261,34 +326,34 @@ export async function nextDocumentNumber(trx, type, scopeId, date = new Date()) 
     // The first document of this scope and year: make its counter row (another
     // till making it at the same moment waits for this one), then lock it
     await trx('document_counters')
-      .insert({ ...key, last_number: await highestUsedNumber(trx, spec, scopeId, year), updated_at: now() })
+      .insert({ ...key, last_number: await highest(), updated_at: now() })
       .onConflict(['document_type', 'scope_id', 'year'])
       .ignore();
     counter = await lockForUpdate(trx('document_counters').where(key)).first('last_number');
   }
-  let number = (counter ? Number(counter.last_number) : await highestUsedNumber(trx, spec, scopeId, year)) + 1;
+  let number = (counter ? Number(counter.last_number) : await highest()) + 1;
 
   let skipped = 0;
   let restarted = false;
-  while (await documentNumberTaken(trx, spec, scopeId, formatDocumentNumber(type, year, number))) {
+  while (await documentNumberTaken(trx, spec, scopeId, numberText(number))) {
     number += 1;
     skipped += 1;
     if (skipped >= DOCUMENT_NUMBER_SKIP_LIMIT) {
       // Far behind the documents: carry on after the highest number used
       if (restarted) {
-        log.error({ type, scopeId, year, number }, 'No free document number after the counter');
+        log.error({ type, code, scopeId, year, number }, 'No free document number after the counter');
         throw documentNumberConflictError(spec);
       }
       restarted = true;
       skipped = 0;
-      number = Math.max(number, (await highestUsedNumber(trx, spec, scopeId, year)) + 1);
+      number = Math.max(number, (await highest()) + 1);
     }
   }
   if (!Number.isSafeInteger(number)) {
     throw documentNumberConflictError(spec);
   }
   if (skipped > 0 || restarted) {
-    log.warn({ type, scopeId, year, number }, 'Skipped document numbers that were already used');
+    log.warn({ type, code, scopeId, year, number }, 'Skipped document numbers that were already used');
   }
 
   await trx('document_counters')
@@ -296,7 +361,7 @@ export async function nextDocumentNumber(trx, type, scopeId, date = new Date()) 
     .onConflict(['document_type', 'scope_id', 'year'])
     .merge(['last_number', 'updated_at']);
 
-  return formatDocumentNumber(type, year, number);
+  return numberText(number);
 }
 
 /**

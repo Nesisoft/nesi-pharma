@@ -287,7 +287,7 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
     // The order, its items and the audit entry are saved together, with a
     // number from the counter
     const order = await db.transaction(async (trx) => {
-      const poNumber = await nextDocumentNumber(trx, 'purchase_order', req.organizationId);
+      const poNumber = await nextDocumentNumber(trx, 'purchase_order', req.organizationId, { branchId: targetBranch });
 
       const order = {
         id: generateId(),

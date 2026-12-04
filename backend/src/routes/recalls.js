@@ -167,7 +167,7 @@ router.post('/', requirePermission('inventory.manage_batches'), async (req, res,
       const open = await trx('recalls').where({ organization_id: req.organizationId, product_id: product.id, batch_number: batchNumber, status: 'open' }).first('recall_number');
       if (open) throw new ApiError(409, 'RECALL_OPEN', `Recall ${open.recall_number} of this batch is still open`);
       const recallId = generateId();
-      const number = await nextDocumentNumber(trx, 'recall', req.organizationId);
+      const number = await nextDocumentNumber(trx, 'recall', req.organizationId, { branchId: req.branchId });
       await trx('recalls').insert({
         id: recallId,
         organization_id: req.organizationId,

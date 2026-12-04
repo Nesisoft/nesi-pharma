@@ -128,7 +128,7 @@ export async function applySupplierCredit(trx, req, { creditReturn, invoice, amo
     branch_id: req.branchId || invoice.branch_id,
     supplier_id: invoice.supplier_id,
     invoice_id: invoice.id,
-    payment_reference: await nextDocumentNumber(trx, 'supplier_payment', req.organizationId),
+    payment_reference: await nextDocumentNumber(trx, 'supplier_payment', req.organizationId, { branchId: req.branchId || invoice.branch_id }),
     amount: toDb(amount),
     payment_method: 'credit_note',
     payment_date: today(),

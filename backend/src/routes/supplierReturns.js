@@ -174,7 +174,7 @@ router.post('/', requirePermission('supplier_returns.manage'), async (req, res, 
 
     const id = await db.transaction(async (trx) => {
       const returnId = generateId();
-      const number = await nextDocumentNumber(trx, 'supplier_return', req.organizationId);
+      const number = await nextDocumentNumber(trx, 'supplier_return', req.organizationId, { branchId });
       const items = [];
       for (const line of lines) {
         const batch = await trx('inventory as i')

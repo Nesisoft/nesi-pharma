@@ -144,7 +144,7 @@ router.post('/', requirePermission('expenses.manage'), async (req, res, next) =>
 
     const id = await db.transaction(async (trx) => {
       const expenseId = generateId();
-      const number = await nextDocumentNumber(trx, 'expense', req.organizationId);
+      const number = await nextDocumentNumber(trx, 'expense', req.organizationId, { branchId });
       let movementId = null;
       if (paidFromTill) {
         const session = await trx('cash_sessions')

@@ -115,7 +115,7 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
         throw new ApiError(409, 'CONFLICT', 'The invoice was changed by another payment; reload it and try again');
       }
 
-      const paymentRef = await nextDocumentNumber(trx, 'supplier_payment', req.organizationId);
+      const paymentRef = await nextDocumentNumber(trx, 'supplier_payment', req.organizationId, { branchId: req.branchId || invoice.branch_id });
 
       const payment = {
         id: generateId(),

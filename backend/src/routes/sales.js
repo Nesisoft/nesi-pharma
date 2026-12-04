@@ -143,7 +143,7 @@ async function salesListQuery(req, viewer) {
 
 // GET /api/v1/sales - Sales History, newest first, every status unless
 // ?status= names some (completed, partially_refunded, refunded).
-// ?search= finds a receipt by number (SL-2026-0006, or just 6) or sales by
+// ?search= finds a receipt by number (SL-2026-0006, SL-ACC-2026-0006, or just 6) or sales by
 // customer name or phone; ?period= or ?date_from=&date_to= (local days)
 // limit the dates; ?payment_method=cash|card|mobile_money|bank_transfer.
 // Branch as in reports (another branch for admins only); users without

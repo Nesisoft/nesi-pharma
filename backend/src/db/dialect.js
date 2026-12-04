@@ -123,6 +123,16 @@ export function lockForUpdate(query, ...tables) {
 }
 
 /**
+ * Lock the rows a query reads against changes until its transaction ends,
+ * while letting other readers that only share the lock go on (FOR SHARE): a
+ * change to them waits, and so does this read for a change not yet saved.
+ * Nothing on SQLite (one transaction at a time).
+ */
+export function lockForShare(query, ...tables) {
+  return isSqlite(query) ? query : query.forShare(...tables);
+}
+
+/**
  * The error is a UNIQUE index or primary key refusing a row. `name` (an
  * index name) narrows it on PostgreSQL, which names the index; SQLite names
  * the columns instead ("UNIQUE constraint failed: sales.idempotency_key"),
