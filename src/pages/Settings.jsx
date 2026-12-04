@@ -39,6 +39,7 @@ import {
 } from '@/services/license';
 import { NotificationSettings } from '@/components/features/NotificationSettings';
 import { ReceiptLogoSetting } from '@/components/features/ReceiptLogoSetting';
+import { BranchCodeSetting } from '@/components/branches/BranchCodeSetting';
 import toast from 'react-hot-toast';
 
 // The settings the System tab edits, with their defaults
@@ -134,7 +135,7 @@ const formatDateTime = (value) => {
 };
 
 export const Settings = () => {
-  const { organizationId, hasPermission, isAdmin } = useAuth();
+  const { organizationId, branchId, hasPermission, isAdmin } = useAuth();
   const { hasCashReconciliation, hasNotifications, refreshFeatures } = useFeatures();
   const canManageBackups = hasPermission('settings.manage_backups');
   // The shop network (LAN): sharing and pairing on the main PC
@@ -751,6 +752,8 @@ export const Settings = () => {
                     {loading ? 'Saving...' : 'Save Changes'}
                   </Button>
                 </div>
+                {/* This PC's branch: its code for document numbers (there is no Branches screen yet) */}
+                <BranchCodeSetting branchId={branchId} canEdit={Boolean(isAdmin)} />
               </div>
             </Card>
           )}

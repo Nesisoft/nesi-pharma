@@ -43,10 +43,10 @@ These produce wrong numbers or lost data today. Do them before new features.
    `APP_JOURNAL_MODE = 'wal'` in `backend/src/services/backups.js`; checkpoint
    (TRUNCATE) after a restore and at shutdown; add `.partial-wal`/`.partial-shm` to
    `PARTIAL_SUFFIXES`; run the crash-safety, restore and backup tests in WAL mode on
-   Windows. Document numbers (counters, unique for new documents) shipped in 1.2.0;
-   follow-ups: a branch code in branch-numbered documents before multi-branch/LAN,
-   organization counters that would collide between offline nodes, two open cash sessions
-   per user left by older versions.
+   Windows. Document numbers (counters, unique for new documents) shipped in 1.2.0.
+   Branch codes (2026-12-04, section 8: SL-ACC-2026-0001 once a branch has one, also in the
+   documents numbered per organization) cover the follow-ups for branches that number apart;
+   still to do: two open cash sessions per user left by older versions.
 4. **Product import (follow-ups)**: Products > Import CSV with opening stock shipped
    (`POST /products/bulk`, `backend/src/services/productImport.js`). Still to do: choose
    the branch for the opening stock (today: the importing user's branch); update existing
@@ -296,11 +296,29 @@ Owner's decisions (2026-12-03), after LAN:
 - **Cloud: Enterprise only**, through a new plan feature that the owner adds in the admin
   platform's catalogue and Tier Configs, as with Multi-PC. Professional's branches then share
   one shop's network.
-- Still to decide when the design starts: how the cloud keeps pharmacies apart (the
-  recommendation is a database per pharmacy; `pms-migrate` already fills an empty one),
-  hosting and its monthly cost, and who may change products and prices once there are several
-  branches. Before any sync: the document number follow-ups in section 1 (a branch code in
-  branch-numbered documents, organization counters that would collide between offline nodes).
+
+Owner's decisions (2026-12-04), the cloud design:
+
+- **One shared database** for every pharmacy (chosen over a database per pharmacy): every
+  query filters by pharmacy, with PostgreSQL row-level security as a second guard, and
+  `pms-migrate` gets a mode that adds a pharmacy to it.
+- **Hosting: compare quotes when going live.** Until then it is built and tested on a local
+  PostgreSQL.
+- **Products and pack sizes are changed once, online, for every branch; each branch sets the
+  selling prices of its own stock.** Batch prices are already per branch; pack prices are per
+  product today, so they get a price per branch.
+- The plan, five phases (about 14 PRs): (1) branch codes in document numbers, per-branch pack
+  prices; (2) the shared database: scoping, row-level security, settings per pharmacy,
+  `pms-migrate` into it; (3) the outbox, sync, and which data goes where; (4) the owner's
+  online view and reports across branches; (5) the admin platform, hosting, tests, release.
+- **Branch codes** (phase 1, done): optional, so a one-PC or LAN pharmacy keeps SL-2026-0001;
+  once a branch has one, every kind of document it numbers carries it (SL-ACC-2026-0001, a
+  series of its own from 0001; documents numbered per organization take the code of the
+  branch they are made in). 2 to 5 letters or digits starting with a letter, different for
+  each branch of a pharmacy, suggested from the branch's name (Accra Central: ACC). An
+  administrator can change it until a number carries it; then it stays (printed numbers
+  never change). A branch needs one before it joins the cloud. Set on Settings > Pharmacy
+  Info for the PC's own branch: the app has no Branches screen yet.
 
 ## 9. Electron vs Tauri vs Kotlin
 

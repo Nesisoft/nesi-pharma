@@ -260,7 +260,7 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
         throw new ApiError(400, 'VALIDATION_ERROR', 'Supplier not found');
       }
 
-      const invoiceNumber = await nextDocumentNumber(trx, 'supplier_invoice', req.organizationId);
+      const invoiceNumber = await nextDocumentNumber(trx, 'supplier_invoice', req.organizationId, { branchId: targetBranch });
 
       const invoice = {
         id: generateId(),

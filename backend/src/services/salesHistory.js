@@ -85,25 +85,29 @@ export function wherePaymentMethod(db, query, method) {
   });
 }
 
-const FULL_NUMBER = /^[a-z]{1,6}-\d{4}-\d{1,9}$/i; // SL-2026-0006 (or SL-2026-6)
-const NUMBER_START = /^[a-z]{1,6}-\d{4}-?$/i; // SL-2026 or SL-2026-
+// With a branch's code (constants/branchCodes.js): SL-ACC-2026-0006
+const FULL_NUMBER = /^[a-z]{1,6}-(?:[a-z][a-z0-9]{1,4}-)?\d{4}-\d{1,9}$/i; // SL-2026-0006 (or SL-2026-6), SL-ACC-2026-0006
+const NUMBER_START = /^[a-z]{1,6}-(?:\d{4}|[a-z][a-z0-9]{1,4}(?:-\d{4})?)-?$/i; // SL-2026 or SL-2026-, SL-ACC, SL-ACC-2026
 const DIGITS = /^\d{1,9}$/; // 6, 0006, or part of a phone number
 
 // A whole receipt number as typed and as printed (upper case, at least four
-// digits: SL-2026-6 is SL-2026-0006)
+// digits: SL-2026-6 is SL-2026-0006, sl-acc-2026-6 is SL-ACC-2026-0006)
 function receiptNumberForms(text) {
-  const [prefix, year, number] = text.split('-');
-  const printed = `${prefix.toUpperCase()}-${year}-${number.padStart(4, '0')}`;
-  return [...new Set([printed, `${prefix.toUpperCase()}-${year}-${number}`, text])];
+  const parts = text.split('-');
+  const number = parts.pop();
+  const head = parts.join('-').toUpperCase();
+  return [...new Set([`${head}-${number.padStart(4, '0')}`, `${head}-${number}`, text])];
 }
 
 /**
  * Receipt and customer search. Every branch of it can use an index, so it
  * works over all dates without reading every sale:
- * - a whole receipt number (SL-2026-0006, or SL-2026-6): that number;
- * - a prefix and year (SL-2026): that year's numbers;
- * - digits only (6 or 0006): sale number 6 of each year the branch has
- *   numbered sales in, and customers whose phone contains the digits;
+ * - a whole receipt number (SL-2026-0006, or SL-2026-6, or with the
+ *   branch's code SL-ACC-2026-0006): that number;
+ * - a prefix and year (SL-2026), or with a code (SL-ACC, SL-ACC-2026): those
+ *   numbers;
+ * - digits only (6 or 0006): sale number 6 of each year (and code) the branch
+ *   has numbered sales in, and customers whose phone contains the digits;
  * - anything else: customers whose name or phone contains it.
  * The query must not offer SQLite the branch or user columns as an index
  * while searching (see salesListQuery in routes/sales.js), or it walks every
@@ -128,7 +132,9 @@ export async function saleSearch(db, term, scope) {
 
   let receiptNumbers = [];
   if (DIGITS.test(text)) {
-    receiptNumbers = (await saleNumberYears(db, scope)).map((year) => formatDocumentNumber('sale', year, Number(text)));
+    receiptNumbers = (await saleNumberSeries(db, scope)).map(({ year, code }) =>
+      formatDocumentNumber('sale', year, Number(text), code)
+    );
   }
 
   return (query) => query.where(function receiptOrCustomer() {
@@ -150,13 +156,27 @@ export async function saleSearch(db, term, scope) {
   });
 }
 
-// Years the scope's branches have numbered sales in, and this year
-async function saleNumberYears(db, scope) {
-  const query = db('document_counters').where('document_type', 'sale').distinct('year');
+// The sale number series the scope's branches have numbered sales in, from
+// their counters ('sale', or 'sale:ACC' with a branch code), as
+// { year, code }, and the same series this year
+async function saleNumberSeries(db, scope) {
+  const coded = startsWithSql(db, 'document_type', 'sale:');
+  const query = db('document_counters')
+    .where(function saleCounters() {
+      this.where('document_type', 'sale').orWhereRaw(coded.sql, coded.bindings);
+    })
+    .distinct('document_type', 'year');
   whereInScope(query, scope, 'scope_id');
-  const years = new Set((await query).map((row) => Number(row.year)).filter(Number.isInteger));
-  years.add(new Date().getFullYear());
-  return [...years].sort((a, b) => b - a);
+  const series = new Map();
+  const add = (year, code) => series.set(`${year}:${code || ''}`, { year, code });
+  for (const row of await query) {
+    const year = Number(row.year);
+    if (Number.isInteger(year)) add(year, String(row.document_type).split(':')[1] || null);
+  }
+  const thisYear = new Date().getFullYear();
+  for (const { code } of [...series.values()]) add(thisYear, code);
+  add(thisYear, null);
+  return [...series.values()];
 }
 
 /**

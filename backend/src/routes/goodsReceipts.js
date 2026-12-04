@@ -334,7 +334,7 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
     const targetBranch = await writeBranch(db, req, branch_id);
 
     const receipt = await db.transaction(async trx => {
-      const grnNumber = await nextDocumentNumber(trx, 'goods_receipt', req.organizationId);
+      const grnNumber = await nextDocumentNumber(trx, 'goods_receipt', req.organizationId, { branchId: targetBranch });
 
       const receipt = {
         id: generateId(),
@@ -603,7 +603,7 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
       const subtotal = sum(lineTotals);
 
       // Generate invoice number
-      const invoiceNumber = await nextDocumentNumber(trx, 'supplier_invoice', req.organizationId);
+      const invoiceNumber = await nextDocumentNumber(trx, 'supplier_invoice', req.organizationId, { branchId: receipt.branch_id });
 
       // Create the invoice
       const invoice = {

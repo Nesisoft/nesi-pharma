@@ -201,7 +201,7 @@ router.post('/', requirePermission('prescriptions.create'), async (req, res, nex
     // The prescription, its items and the audit entry are saved together,
     // with a number from the counter
     const prescription = await db.transaction(async (trx) => {
-      const prescriptionNumber = await nextDocumentNumber(trx, 'prescription', req.organizationId);
+      const prescriptionNumber = await nextDocumentNumber(trx, 'prescription', req.organizationId, { branchId: targetBranch });
 
       const prescription = {
         id: generateId(),

@@ -563,7 +563,8 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   hangs the request. Throw `ApiError` to roll back and answer with an error (catch with
   `handleRouteError`). Change stock with guarded updates (`where quantity_in_stock >= n`)
   and statuses with conditional ones (`where status = 'draft'`), then check the row count.
-- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-, ST-, SR-, EXP-, RC-YYYY-NNNN) come only from
+- Document numbers (SL-, RET-, CS-, RX-, PO-, GRN-, SI-, PAY-, ST-, SR-, EXP-, RC-YYYY-NNNN, or
+  PREFIX-CODE-YYYY-NNNN with a branch code, below) come only from
   `nextDocumentNumber(trx, type, scopeId)` (`backend/src/utils/helpers.js`, types in
   `DOCUMENT_TYPES`), called inside the transaction that inserts the document. It bumps
   `document_counters` (migration 023: one row per type, branch or organization, and year),
@@ -574,6 +575,20 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   plain UNIQUE on these columns and always set `created_at` with `now()`. A number taken
   anyway becomes a 409 `DOCUMENT_NUMBER_CONFLICT`. `initializeDatabase()` re-creates a
   missing index at each start and shows `DOCUMENT_NUMBER_CHECK_OFF` while it can't.
+- Branch codes (2026-12-04, migration 048, rules shared with the app in
+  `backend/src/constants/branchCodes.js`; owner's decisions, roadmap section 8): `branches.code`
+  is optional (2 to 5 letters or digits starting with a letter, so never mistaken for a year;
+  unique per organization). With one, the branch's documents are SL-ACC-2026-0001, a series of
+  its own (counter `document_type` `sale:ACC`); documents numbered per organization take the
+  code of the branch they are made in, so pass it: `nextDocumentNumber(trx, type, orgId,
+  { branchId })` (the 4th argument can still be a Date, or `{ date, branchId }`). A new call
+  site of an organization type passes its branch too. It share-locks the branch row
+  (`lockForShare`) while numbering, and `PUT /branches/:id` locks it before checking
+  `branchCodeInUse` (a counter of one of its series exists): a code can change only until a
+  number carries it (409 `BRANCH_CODE_FIXED`); `GET /branches/:id` gives `code_fixed` and,
+  without a code, `suggested_code`. The Sales search knows the coded forms (SL-ACC-2026-6,
+  SL-ACC, digits alone). The app's field is `BranchCodeSetting` on Settings > Pharmacy Info,
+  for the PC's own branch (no Branches screen yet).
 - Cash-up (`backend/src/services/cashSessions.js`, migration 025): `POST /sales` and
   `POST /returns` save the till's open session in `cash_session_id` inside their transaction
   (`findTillSession(trx, ...)`: the user's own open session in the branch, otherwise the
