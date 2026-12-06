@@ -5,6 +5,12 @@
  */
 import { api } from "@/api/client";
 
+/** The pharmacy's active branches (at most 100: { id, name, code, ... }) */
+export async function listActiveBranches() {
+	const response = await api.get("/branches", { status: "active", limit: 100 });
+	return response.data || [];
+}
+
 /** A branch with `code_fixed` and, without a code, `suggested_code` */
 export async function getBranch(id) {
 	const response = await api.get(`/branches/${id}`);

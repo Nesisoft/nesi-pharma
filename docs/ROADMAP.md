@@ -319,6 +319,12 @@ Owner's decisions (2026-12-04), the cloud design:
   administrator can change it until a number carries it; then it stays (printed numbers
   never change). A branch needs one before it joins the cloud. Set on Settings > Pharmacy
   Info for the PC's own branch: the app has no Branches screen yet.
+- **Pack prices per branch** (phase 1, done; owner's decisions 2026-12-04): a pack keeps one
+  price for the whole pharmacy (or none: size x the batch's price), and a branch can set its
+  own, which replaces it at that branch only, so a pharmacy with one branch sees no change.
+  Set on the product form ("Price at <branch>" beside each pack's price, for the user's own
+  branch, shown only with more than one branch). The product import's pack price columns
+  keep setting the pharmacy's price. This finishes phase 1.
 
 ## 9. Electron vs Tauri vs Kotlin
 

@@ -682,7 +682,16 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   and ordered in (a Strip of 10, a Pack of 100; at most 5, sizes and names different, `packs`
   in the product's body, `null` removes them). A pack has its own price for every batch
   (`selling_price`, needs `inventory.edit_prices`) or costs size x the batch's price
-  (`packPrice`); a pack barcode can't be another product's or pack's (400 `BARCODE_IN_USE`),
+  (`packPrice`). A branch can set its own price for a pack (2026-12-04, migration 049
+  `branch_pack_prices`, one row per pack and branch; owner's decisions, roadmap section 8),
+  which replaces the pharmacy's price at that branch only: `packPrice` takes `branch_price`
+  first. `packsOf` / `withPacks` / `linePack(..., { branchId })` read it for a branch (the
+  till's list and `POST /sales` for the till's branch, the products routes for the user's);
+  a pack's `branch_price` in a product's body sets it for the user's own branch (left out:
+  unchanged; null: back to the pharmacy's price; needs `inventory.edit_prices`), and the
+  product form shows that column (`PackSizesEditor` `branchName`) only with more than one
+  active branch or while a pack has one. The CSV import sets the pharmacy's price only.
+  A pack barcode can't be another product's or pack's (400 `BARCODE_IN_USE`),
   and scanning it sells or receives that pack (`scanned_pack_id` on `GET /products?barcode=`
   and `/sales/pos-products?barcode=`).
   - Lines carry `pack_id` (400 `PACK_NOT_FOUND` when it isn't the product's), whole packs

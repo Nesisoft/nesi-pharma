@@ -23,16 +23,23 @@ export const packLabel = (pack) => `${pack.name} (${pack.size})`;
 /** The unit a line is counted in: its pack, or the product's smallest unit */
 export const lineUnitLabel = (product, pack) => (pack ? packLabel(pack) : unitNameOf(product));
 
+const pesewasOrNull = (cedis) => (cedis === null || cedis === undefined || cedis === '' ? null : toPesewas(cedis));
+
 /**
  * The price of one pack in cedis from a batch's price of one unit in cedis
- * (worked out in pesewas, as the server does); no pack: the batch's price.
+ * (worked out in pesewas, as the server does): this branch's price of the
+ * pack, else the pharmacy's, else size x the batch's price; no pack: the
+ * batch's price.
  */
 export function packPriceCedis(batchPrice, pack) {
   if (!pack) return fromPesewas(toPesewas(batchPrice || 0));
-  const own = pack.selling_price === null || pack.selling_price === undefined || pack.selling_price === ''
-    ? null
-    : toPesewas(pack.selling_price);
-  return fromPesewas(packPrice(toPesewas(batchPrice || 0), { size: pack.size, selling_price: own }));
+  return fromPesewas(
+    packPrice(toPesewas(batchPrice || 0), {
+      size: pack.size,
+      selling_price: pesewasOrNull(pack.selling_price),
+      branch_price: pesewasOrNull(pack.branch_price),
+    })
+  );
 }
 
 /**
@@ -100,26 +107,44 @@ export const packFieldsOf = (product) => ({
   packs: product?.packs || [],
 });
 
+const priceText = (price) => (price === null || price === undefined ? '' : String(price));
+
 let nextPackRowKey = 0;
-/** A new row of the pack sizes editor ({ key, id, name, size, selling_price, barcode }, text fields) */
+/**
+ * A new row of the pack sizes editor ({ key, id, name, size, selling_price,
+ * branch_price, barcode }, text fields; branch_price: this branch's own)
+ */
 export const packRow = (pack = {}) => ({
   key: `pack-${(nextPackRowKey += 1)}`,
   id: pack.id || null,
   name: pack.name || '',
   size: pack.size ? String(pack.size) : '',
-  selling_price: pack.selling_price === null || pack.selling_price === undefined ? '' : String(pack.selling_price),
+  selling_price: priceText(pack.selling_price),
+  branch_price: priceText(pack.branch_price),
   barcode: pack.barcode || '',
 });
 
-/** The editor's rows as the products API takes them (`packs`) */
-export const packsForApi = (rows) =>
+/**
+ * The editor's rows as the products API takes them (`packs`). This branch's
+ * prices go only when the form shows them (withBranchPrices); left out, the
+ * server keeps them as they are.
+ */
+export const packsForApi = (rows, { withBranchPrices = false } = {}) =>
   rows.map((row) => ({
     ...(row.id ? { id: row.id } : {}),
     name: row.name.trim(),
     size: Number(row.size),
     selling_price: row.selling_price === '' ? null : row.selling_price,
+    ...(withBranchPrices ? { branch_price: row.branch_price === '' ? null : row.branch_price } : {}),
     barcode: row.barcode.trim() || null,
   }));
+
+/**
+ * Whether the product form shows this branch's pack prices: with more than
+ * one active branch, or when a pack already has one (so it can be cleared)
+ */
+export const showsBranchPackPrices = (activeBranches, packs = []) =>
+  activeBranches > 1 || packs.some((pack) => pack.branch_price !== null && pack.branch_price !== undefined);
 
 /** The options of a unit picker: the smallest unit ('') and each pack (its id) */
 export const unitOptions = (product) => [
