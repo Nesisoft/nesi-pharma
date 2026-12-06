@@ -16,16 +16,29 @@ import { PackSizesEditor } from '@/components/features/PackSizesEditor';
 import { ProductPhotoField } from '@/components/features/ProductPhotoField';
 import { AttachmentImage } from '@/components/features/AttachmentImage';
 import { uploadAttachment } from '@/services/attachments';
-import { packsProblem, packLabel, packRow, packsForApi } from '@/utils/packSizes';
+import { packsProblem, packLabel, packRow, packsForApi, showsBranchPackPrices } from '@/utils/packSizes';
+import { listActiveBranches } from '@/services/branches';
 
 // The smallest unit stock is counted in (pack sizes hold a number of it)
 const UNITS_OF_MEASURE = ['Pieces', 'Tablets', 'Capsules', 'Bottles', 'Sachets', 'Tubes', 'Vials', 'Ampoules', 'Strips', 'Boxes'];
 
 export const Products = () => {
-  const { organizationId, hasPermission } = useAuth();
+  const { organizationId, branchId, hasPermission } = useAuth();
   const canImport = hasPermission('products.create');
   // Pack sizes of the product in the form (1.5.0)
   const [packRows, setPackRows] = useState([]);
+  // The pharmacy's active branches: with more than one, the form also sets
+  // the pack prices of the user's own branch (2026-12-04)
+  const [activeBranches, setActiveBranches] = useState([]);
+  useEffect(() => {
+    let current = true;
+    listActiveBranches()
+      .then((rows) => current && setActiveBranches(rows))
+      .catch(() => current && setActiveBranches([]));
+    return () => {
+      current = false;
+    };
+  }, []);
   // Its photo (1.5.0): an existing product's, or one chosen for a new product
   const [productPhoto, setProductPhoto] = useState(null);
   const [pendingPhoto, setPendingPhoto] = useState(null);
@@ -48,6 +61,11 @@ export const Products = () => {
   const [showImportModal, setShowImportModal] = useState(false);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
+  // The column for this branch's pack prices, named after the branch, or none
+  const packBranchName =
+    branchId && showsBranchPackPrices(activeBranches.length, editingProduct?.packs)
+      ? activeBranches.find((branch) => branch.id === branchId)?.name || 'this branch'
+      : null;
   // A new product starts with Settings > System "Default Reorder Level"
   // (resetForm, used before Add Product opens, reads it each time)
   const { defaultReorderLevel } = useStockSettings();
@@ -83,7 +101,7 @@ export const Products = () => {
     async (formValues) => {
       try {
         // Note: organization_id is derived from JWT on backend
-        const packs = packsForApi(packRows);
+        const packs = packsForApi(packRows, { withBranchPrices: Boolean(packBranchName) });
         const problem = packsProblem(packs, formValues.unit_of_measure);
         if (problem) {
           toast.error(problem);
@@ -444,6 +462,7 @@ export const Products = () => {
             onChange={setPackRows}
             unitName={productValidation.values.unit_of_measure}
             canEditPrices={hasPermission('inventory.edit_prices')}
+            branchName={packBranchName}
           />
 
           <Input

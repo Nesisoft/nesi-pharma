@@ -3,7 +3,8 @@
  * smallest unit (its unit of measure, such as a tablet), and a product can
  * also be sold, received and ordered in packs of it (a Strip of 10, a Pack
  * of 100). A pack has a price of its own for every batch, or costs size x
- * the batch's price of one unit.
+ * the batch's price of one unit. A branch can set its own price for a pack
+ * (2026-12-04, branch_pack_prices), which replaces the pharmacy's there.
  * Shared with the app (src/utils/packSizes.js): no imports.
  */
 
@@ -62,13 +63,17 @@ export function packsProblem(packs, unitName = '') {
   return null;
 }
 
+const isPrice = (value) => value !== null && value !== undefined;
+
 /**
- * The price of one pack in pesewas: its own price, or size x the batch's
- * price of one unit (pesewas). No pack: the batch's price.
+ * The price of one pack in pesewas at a branch: the branch's own price
+ * (`branch_price`), else the pharmacy's (`selling_price`), else size x the
+ * batch's price of one unit (pesewas). No pack: the batch's price.
  */
 export function packPrice(batchPrice, pack) {
   if (!pack) return batchPrice;
-  if (pack.selling_price !== null && pack.selling_price !== undefined) return pack.selling_price;
+  if (isPrice(pack.branch_price)) return pack.branch_price;
+  if (isPrice(pack.selling_price)) return pack.selling_price;
   return batchPrice * Number(pack.size);
 }
 

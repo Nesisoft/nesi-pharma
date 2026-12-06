@@ -412,8 +412,9 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 		}
 
 		// Their pack sizes (migration 044): the till sells a line by the unit or
-		// by a pack, priced by the pack's own price or size x the batch's price
-		const packs = await packsOf(db, productIds);
+		// by a pack, priced by this branch's price of the pack, else the
+		// pharmacy's, else size x the batch's price (packPrice)
+		const packs = await packsOf(db, productIds, { branchId: targetBranch });
 		// ...and their photos (1.5.0), shown on the till's product cards
 		const photos = await photosOf(db, "product", productIds);
 		for (const product of productMap.values()) {
@@ -792,10 +793,11 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 				}
 
 				// Sold by the unit, or by one of the product's packs (migration
-				// 044): a pack's own price, else size x the batch's price.
+				// 044): the branch's price of the pack (migration 049), else the
+				// pharmacy's, else size x the batch's price.
 				// quantity from here on counts the smallest unit (stock,
 				// prescriptions, reports); soldQuantity the line's own unit.
-				const pack = await linePack(trx, line.product_id, line.pack_id);
+				const pack = await linePack(trx, line.product_id, line.pack_id, { branchId: targetBranch });
 				assertWholePacks(line.quantity, pack, `The quantity of ${batch.product_name}`);
 				const unitPrice = packPrice(fromDbOr0(batch.selling_price), pack);
 				const lineTotal = multiply(unitPrice, line.quantity);

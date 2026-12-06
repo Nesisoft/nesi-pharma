@@ -10,6 +10,9 @@ import {
   packsBiggestFirst,
   packCountTexts,
   quantityFromPackCounts,
+  packRow,
+  packsForApi,
+  showsBranchPackPrices,
 } from '../packSizes';
 
 const product = {
@@ -27,6 +30,26 @@ describe('pack sizes in the app', () => {
     // 1.15 x 30 in pesewas, never 34.4999...
     expect(packPriceCedis(1.15, { size: 30, selling_price: '' })).toBe(34.5);
     expect(packPriceCedis(0.25, null)).toBe(0.25);
+  });
+
+  it('prices a pack at this branch: its own price first, then the pharmacy\'s (2026-12-04)', () => {
+    expect(packPriceCedis(0.25, { ...product.packs[1], branch_price: 22.5 })).toBe(22.5);
+    expect(packPriceCedis(0.25, { ...product.packs[0], branch_price: 2.6 })).toBe(2.6);
+    expect(packPriceCedis(0.25, { ...product.packs[1], branch_price: null })).toBe(20);
+    expect(packPriceCedis(0.25, { ...product.packs[0], branch_price: '' })).toBe(2.5);
+  });
+
+  it('sends this branch\'s pack prices only when the form shows them', () => {
+    const rows = [packRow({ id: 'b', name: 'Pack', size: 100, selling_price: 20, branch_price: 22.5 }), packRow({ name: 'Strip', size: 10 })];
+    expect(rows.map((row) => [row.selling_price, row.branch_price])).toEqual([['20', '22.5'], ['', '']]);
+    expect(packsForApi(rows).every((pack) => !('branch_price' in pack))).toBe(true);
+    expect(packsForApi(rows, { withBranchPrices: true }).map((pack) => pack.branch_price)).toEqual(['22.5', null]);
+
+    // Shown with more than one branch, or while a pack has one (to clear it)
+    expect(showsBranchPackPrices(1, product.packs)).toBe(false);
+    expect(showsBranchPackPrices(2, product.packs)).toBe(true);
+    expect(showsBranchPackPrices(1, [{ ...product.packs[0], branch_price: 2.6 }])).toBe(true);
+    expect(showsBranchPackPrices(0, undefined)).toBe(false);
   });
 
   it('shows stock in packs, biggest first', () => {

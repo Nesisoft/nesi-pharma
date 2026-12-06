@@ -11,10 +11,19 @@ const inputClass =
  * and ordered in, each holding `size` of its unit of measure. A blank price
  * means size x the batch's price; prices need the Change Selling Prices
  * permission (canEditPrices), like a batch's.
+ *
+ * branchName (pharmacies with several branches, 2026-12-04): a column for
+ * the price at the user's own branch, which replaces the pharmacy's price
+ * there only; blank, the branch sells at the pharmacy's price.
  */
-export const PackSizesEditor = ({ rows, onChange, unitName, canEditPrices }) => {
+export const PackSizesEditor = ({ rows, onChange, unitName, canEditPrices, branchName = null }) => {
   const update = (key, field, value) => onChange(rows.map((row) => (row.key === key ? { ...row, [field]: value } : row)));
   const unit = unitName || 'unit';
+  const branch = Boolean(branchName);
+  // 12 columns: with the branch's price, the price and barcode give up one each
+  const priceSpan = branch ? 'col-span-2' : 'col-span-3';
+  const barcodeSpan = branch ? 'col-span-2' : 'col-span-3';
+  const noPriceTitle = canEditPrices ? undefined : 'Setting a pack price needs the Change Selling Prices permission';
 
   return (
     <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-3" data-testid="pack-sizes">
@@ -41,9 +50,16 @@ export const PackSizesEditor = ({ rows, onChange, unitName, canEditPrices }) => 
           <div className="grid grid-cols-12 gap-2 text-xs font-medium text-slate-500">
             <span className="col-span-3">Name</span>
             <span className="col-span-2">Holds ({unit})</span>
-            <span className="col-span-3">Price (blank: worked out)</span>
-            <span className="col-span-3">Barcode</span>
+            <span className={priceSpan}>{branch ? 'Pharmacy price' : 'Price (blank: worked out)'}</span>
+            {branch && <span className="col-span-2">Price at {branchName}</span>}
+            <span className={barcodeSpan}>Barcode</span>
           </div>
+          {branch && (
+            <p className="text-xs text-slate-500">
+              A blank pharmacy price is worked out from the batch&apos;s price. A price at {branchName} is used at
+              that branch only; blank, it sells at the pharmacy price.
+            </p>
+          )}
           {rows.map((row, index) => (
             <div key={row.key} className="grid grid-cols-12 gap-2 items-center">
               <input
@@ -66,19 +82,33 @@ export const PackSizesEditor = ({ rows, onChange, unitName, canEditPrices }) => 
               />
               <input
                 aria-label={`Pack ${index + 1} price`}
-                className={`${inputClass} col-span-3`}
+                className={`${inputClass} ${priceSpan}`}
                 type="number"
                 min="0.01"
                 step="0.01"
                 value={row.selling_price}
                 placeholder={row.size ? `${row.size} x batch price` : ''}
                 disabled={!canEditPrices}
-                title={canEditPrices ? undefined : 'Setting a pack price needs the Change Selling Prices permission'}
+                title={noPriceTitle}
                 onChange={(e) => update(row.key, 'selling_price', e.target.value)}
               />
+              {branch && (
+                <input
+                  aria-label={`Pack ${index + 1} price at ${branchName}`}
+                  className={`${inputClass} col-span-2`}
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={row.branch_price ?? ''}
+                  placeholder={row.selling_price || 'Pharmacy price'}
+                  disabled={!canEditPrices}
+                  title={noPriceTitle}
+                  onChange={(e) => update(row.key, 'branch_price', e.target.value)}
+                />
+              )}
               <input
                 aria-label={`Pack ${index + 1} barcode`}
-                className={`${inputClass} col-span-3`}
+                className={`${inputClass} ${barcodeSpan}`}
                 value={row.barcode}
                 onChange={(e) => update(row.key, 'barcode', e.target.value)}
               />
