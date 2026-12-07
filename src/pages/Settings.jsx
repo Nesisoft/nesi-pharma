@@ -20,6 +20,7 @@ import BackupSettings from '@/components/backup/BackupSettings';
 import NetworkSettings from '@/components/network/NetworkSettings';
 import TillConnectionSettings from '@/components/network/TillConnectionSettings';
 import { isTill } from '@/services/mainPc';
+import { isCloud } from '@/api/cloud';
 import PlanComparison from '@/components/license/PlanComparison';
 import { usePlanComparison } from '@/hooks/usePlanComparison';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
@@ -75,8 +76,25 @@ const CHECK_STATUS_LABELS = {
 };
 
 // Signed licences, on the License tab (getCurrentLicense().trust)
-const trustLine = (trust) => {
+const trustLine = (trust, { onCloud = false } = {}) => {
   const date = (value) => (value ? new Date(value).toLocaleDateString() : '');
+  // On the cloud it is the main PC's licence, signed for the main PC
+  if (onCloud) {
+    const label = 'Counts on the cloud';
+    switch (trust?.state) {
+      case 'signed':
+        return { label: `${label} until`, value: date(trust.until), problem: false };
+      case 'unsigned':
+        return { label, value: "not yet: the licence server hasn't confirmed the main PC's licence", problem: true };
+      case 'lease_ended':
+        return { label, value: `no, its confirmation ran out on ${date(trust.until)}: the main PC must check its licence`, problem: true };
+      case undefined:
+      case null:
+        return null;
+      default:
+        return { label, value: 'no, it could not be checked: contact Adurofie support', problem: true };
+    }
+  }
   switch (trust?.state) {
     case 'signed':
       return { label: 'Confirmed for this PC until', value: date(trust.until), problem: false };
@@ -143,6 +161,10 @@ export const Settings = () => {
   // A PC using the main PC's data (LAN part 3): the backups and the licence's
   // activation are the main PC's, and this tab shows the connection instead
   const usesMainPc = isTill();
+  // The app on the cloud (api/cloud.js): the licence, its checks, backups and
+  // the shop network are the main PC's too
+  const onCloud = isCloud();
+  const licenceOnMainPc = usesMainPc || onCloud;
   // Activating, deactivating and checking the licence on demand are for admins
   const canManageLicence = Boolean(isAdmin);
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
@@ -447,7 +469,8 @@ export const Settings = () => {
   // Plans on offer (Settings > License)
   const refreshPlans = async () => {
     const latest = await refreshPlanComparison();
-    if (latest?.source !== 'server') return;
+    // (The cloud never checks the licence: the main PC does)
+    if (latest?.source !== 'server' || onCloud) return;
     // The admin platform's latest plans: a PC without a licence follows its
     // free plan (the backend's licence check applies it; an admin's check
     // asks the licence server for it again), and the licence card shows that
@@ -628,8 +651,8 @@ export const Settings = () => {
     { id: 'system', label: 'System', icon: Database },
     { id: 'features', label: 'Features', icon: Palette },
     { id: 'license', label: 'License', icon: Key },
-    ...(canManageBackups && !usesMainPc ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
-    ...(canManageNetwork ? [{ id: 'network', label: usesMainPc ? 'Main PC (LAN)' : 'Other PCs (LAN)', icon: Network }] : []),
+    ...(canManageBackups && !licenceOnMainPc ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
+    ...(canManageNetwork && !onCloud ? [{ id: 'network', label: usesMainPc ? 'Main PC (LAN)' : 'Other PCs (LAN)', icon: Network }] : []),
     // Only show the notifications tab if the plan's Notifications feature is on
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
     // Only show printer tab in desktop app
@@ -1029,7 +1052,9 @@ export const Settings = () => {
                                 </span>
                               ) : licenseInfo.unconfirmed ? (
                                 <span className="text-red-600 font-medium">
-                                  On the free plan until the licence server confirms this licence for this PC
+                                  {onCloud
+                                    ? "On the free plan on the cloud until it has the main PC's licence, confirmed by the licence server"
+                                    : 'On the free plan until the licence server confirms this licence for this PC'}
                                 </span>
                               ) : licenseInfo.active ? (
                                 <>
@@ -1048,7 +1073,7 @@ export const Settings = () => {
                             </p>
                           </div>
                         </div>
-                        {licenseInfo.licensed && canManageLicence && !usesMainPc && (
+                        {licenseInfo.licensed && canManageLicence && !licenceOnMainPc && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1139,17 +1164,18 @@ export const Settings = () => {
                                   <span className="font-medium">{enforcementLine(licenseInfo.enforcement).value}</span>
                                 </p>
                               )}
-                              {trustLine(licenseInfo.trust) && (
+                              {trustLine(licenseInfo.trust, { onCloud }) && (
                                 <p
-                                  className={trustLine(licenseInfo.trust).problem ? 'text-red-700 dark:text-red-300' : 'text-slate-600 dark:text-slate-300'}
+                                  className={trustLine(licenseInfo.trust, { onCloud }).problem ? 'text-red-700 dark:text-red-300' : 'text-slate-600 dark:text-slate-300'}
                                   data-testid="licence-trust"
                                 >
-                                  {trustLine(licenseInfo.trust).label}:{' '}
-                                  <span className="font-medium">{trustLine(licenseInfo.trust).value}</span>
+                                  {trustLine(licenseInfo.trust, { onCloud }).label}:{' '}
+                                  <span className="font-medium">{trustLine(licenseInfo.trust, { onCloud }).value}</span>
                                 </p>
                               )}
                             </div>
-                            {canManageLicence && (
+                            {/* The cloud never checks: the main PC does */}
+                            {canManageLicence && !onCloud && (
                               <Button
                                 variant="secondary"
                                 size="sm"
@@ -1162,7 +1188,9 @@ export const Settings = () => {
                             )}
                           </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            The app checks the licence with the licence server when someone signs in (at most once an hour) and every 12 hours while it runs. If the licence server keeps refusing the licence, features outside the free plan are switched off after 14 days (your data and backups are kept), and come back on as soon as it confirms the licence.
+                            {onCloud
+                              ? "On the cloud the pharmacy uses its main PC's licence. The main PC checks it with the licence server; the cloud uses its plan until the main PC's last confirmation runs out (60 days after it)."
+                              : 'The app checks the licence with the licence server when someone signs in (at most once an hour) and every 12 hours while it runs. If the licence server keeps refusing the licence, features outside the free plan are switched off after 14 days (your data and backups are kept), and come back on as soon as it confirms the licence.'}
                           </p>
                         </div>
                       )}
@@ -1176,11 +1204,15 @@ export const Settings = () => {
               </Card>
 
               {/* Activate License (admins only, on the main PC) */}
-              {usesMainPc ? (
+              {licenceOnMainPc ? (
                 <Card title="Activate License" subtitle="The licence belongs to the main PC">
                   <Alert
                     type="info"
-                    message="This PC uses the main PC's data and its licence. Activate, change or deactivate the licence in Settings > License on the main PC."
+                    message={
+                      onCloud
+                        ? "On the cloud the pharmacy uses its main PC's licence and plan. Activate, change or deactivate the licence in Settings > License on the main PC (the desktop app)."
+                        : "This PC uses the main PC's data and its licence. Activate, change or deactivate the licence in Settings > License on the main PC."
+                    }
                   />
                 </Card>
               ) : !canManageLicence ? (
@@ -1360,11 +1392,11 @@ export const Settings = () => {
             </div>
           )}
 
-          {activeTab === 'backup' && canManageBackups && !usesMainPc && (
+          {activeTab === 'backup' && canManageBackups && !licenceOnMainPc && (
             <BackupSettings onShowPlans={() => setActiveTab('license')} />
           )}
 
-          {activeTab === 'network' && canManageNetwork && (usesMainPc ? <TillConnectionSettings /> : <NetworkSettings />)}
+          {activeTab === 'network' && canManageNetwork && !onCloud && (usesMainPc ? <TillConnectionSettings /> : <NetworkSettings />)}
 
           {activeTab === 'notifications' && <NotificationSettings />}
 

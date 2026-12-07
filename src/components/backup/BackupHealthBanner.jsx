@@ -4,6 +4,7 @@ import { AlertTriangle, X } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { getBackupStatus, BACKUP_HEALTH_EVENT } from '@/services/backup';
 import { isTill } from '@/services/mainPc';
+import { isCloud } from '@/api/cloud';
 
 const CHECK_EVERY_MS = 30 * 60 * 1000;
 const DISMISS_KEY = 'backup_banner_dismissed_on';
@@ -44,8 +45,9 @@ export function BackupHealthBanner() {
       return false;
     }
   });
-  // A PC using the main PC's data has no backups: they are the main PC's
-  const allowed = hasPermission('settings.manage_backups') && !isTill();
+  // A PC using the main PC's data, and the cloud, have no backups: they are
+  // the main PC's
+  const allowed = hasPermission('settings.manage_backups') && !isTill() && !isCloud();
 
   useEffect(() => {
     if (!allowed) return undefined;

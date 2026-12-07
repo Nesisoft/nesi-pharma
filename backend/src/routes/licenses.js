@@ -1,5 +1,5 @@
 import express from 'express';
-import db from '../config/database.js';
+import db, { isCloudServer } from '../config/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { mainPcOnly } from '../middleware/network.js';
@@ -304,6 +304,12 @@ router.post('/clear', mainPcOnly, requireAdmin, async (req, res, next) => {
   }
 });
 
+// On the cloud server the licence check is the main PC's (it checks the
+// licence it was activated on; the cloud uses that licence, services/
+// entitlement.js), so the cloud never runs one: both check routes answer at
+// once, as a finished check with the outcome 'cloud' that changed nothing
+const CLOUD_CHECK = Object.freeze({ checking: false, runId: 0, result: Object.freeze({ id: 0, ran: false, changed: false, switchedOff: [], outcome: 'cloud' }) });
+
 // POST /api/v1/licenses/check
 // Ask the licence server about this PC's licence now (any signed-in user;
 // it runs at most once an hour unless an admin forces it with
@@ -312,6 +318,9 @@ router.post('/clear', mainPcOnly, requireAdmin, async (req, res, next) => {
 // server - ask GET /licenses/check until checking is false.
 router.post('/check', async (req, res, next) => {
   try {
+    if (isCloudServer) {
+      return res.json(successResponse({ ...CLOUD_CHECK, licence: await getLicenceCheckSummary(db, req.organizationId) }));
+    }
     const force = req.body?.force === true && isAdmin(req);
     const { runId, promise } = startLicenceCheck({ force });
     let waitTimer;
@@ -336,7 +345,7 @@ router.post('/check', async (req, res, next) => {
 // The state of the licence check: { checking, runId, result, licence }
 router.get('/check', async (req, res, next) => {
   try {
-    const state = getCheckState();
+    const state = isCloudServer ? CLOUD_CHECK : getCheckState();
     res.json(successResponse({ ...state, licence: await getLicenceCheckSummary(db, req.organizationId) }));
   } catch (error) {
     next(error);

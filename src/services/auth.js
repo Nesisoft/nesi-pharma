@@ -6,6 +6,8 @@
  */
 
 import { api } from "../api/client";
+import { isCloud, setPharmacyCode } from "../api/cloud";
+import { normalizePharmacyCode, pharmacyCodeProblem } from "../../backend/src/constants/pharmacyCodes.js";
 import { createLogger } from "../utils/logger";
 import { clearRuntimeSettingsCache } from "./runtimeSettings";
 import { passwordProblem } from "../../backend/src/constants/passwordRules.js";
@@ -23,12 +25,18 @@ export const mustChangePassword = (user) => {
 };
 
 /**
- * Login user via API
+ * Login user via API. On the cloud, pharmacyCode says which pharmacy (kept
+ * in this browser for every request after, and for the next sign-in).
  */
-export async function login(username, password) {
+export async function login(username, password, { pharmacyCode } = {}) {
 	try {
 		if (!username || !password) {
 			throw new Error("Username and password are required");
+		}
+		if (isCloud()) {
+			const problem = pharmacyCodeProblem(normalizePharmacyCode(pharmacyCode));
+			if (problem) throw new Error(problem);
+			setPharmacyCode(pharmacyCode);
 		}
 
 		const response = await api.auth.login(username, password);

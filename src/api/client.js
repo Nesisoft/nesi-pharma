@@ -3,10 +3,13 @@
  *
  * This client makes API calls to the Express backend.
  * IndexedDB is used as a cache layer for offline support.
+ * On the cloud every request also names its pharmacy (api/cloud.js).
  */
+import { withPharmacyCode } from "./cloud";
 
 // In the desktop app the backend port is picked at startup, and the preload
-// script hands us the resulting URL. VITE_API_URL covers browser development.
+// script hands us the resulting URL. VITE_API_URL covers browser development,
+// and the cloud's web build (/api/v1: the cloud server serves the app too).
 const API_URL =
 	(typeof window !== "undefined" && window.electronAPI?.apiUrl) ||
 	import.meta.env.VITE_API_URL ||
@@ -18,10 +21,10 @@ const API_URL =
 async function request(endpoint, options = {}) {
 	const token = localStorage.getItem("auth_token");
 
-	const headers = {
+	const headers = withPharmacyCode({
 		"Content-Type": "application/json",
 		...options.headers,
-	};
+	});
 
 	if (token) {
 		headers.Authorization = `Bearer ${token}`;
@@ -58,7 +61,7 @@ async function request(endpoint, options = {}) {
  */
 async function requestBlob(endpoint) {
 	const token = localStorage.getItem("auth_token");
-	const headers = {};
+	const headers = withPharmacyCode({});
 	if (token) headers.Authorization = `Bearer ${token}`;
 	if (typeof window !== "undefined" && window.electronAPI?.apiClientToken) {
 		headers["X-Client-Token"] = window.electronAPI.apiClientToken;

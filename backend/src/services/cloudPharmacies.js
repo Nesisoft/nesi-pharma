@@ -24,6 +24,7 @@ import { preparePharmacyDatabase, openDatabaseNames, closeDatabaseIfUnused } fro
 import { migrateToPostgres } from '../db/postgres/pmsMigrate.js';
 import { normalizePharmacyCode, pharmacyCodeProblem } from '../constants/pharmacyCodes.js';
 import { ApiError } from '../utils/helpers.js';
+import { entitlement } from './entitlement.js';
 
 function cloud() {
   const config = cloudConfig();
@@ -74,7 +75,9 @@ async function joiningPharmacy(conn) {
  * Add a pharmacy to the cloud from its desktop backup (`source`: a .db, or an
  * encrypted .db.enc with `secret`, the backup password or recovery key), under
  * `code`, named `name` (default: the pharmacy's name in the backup). Returns
- * { pharmacy: its directory row, manifest: pms-migrate's }. 400 for a code
+ * { pharmacy: its directory row, manifest: pms-migrate's, plan: its plan on
+ * the cloud, from the main PC's licence: { source, planCode, trust }
+ * (services/entitlement.js) }. 400 for a code
  * that can't be one, a backup of several pharmacies or a branch without a
  * code; 409 PHARMACY_TAKEN for a code listed, DATABASE_EXISTS when its
  * database's name is in use (that database is left alone).
@@ -104,18 +107,22 @@ export async function addPharmacyFromBackup({ code, name, source, secret = null,
       targetUrl: config.pharmacy(databaseName).connection.connectionString,
       secret,
       manifestPath,
+      cloud: true,
       log,
     });
     const conn = Knex(knexConfig(config.pharmacy(databaseName)));
     let organization;
+    let plan;
     try {
       organization = await joiningPharmacy(conn);
+      const { source, planCode, trust } = await entitlement(conn, organization.id, { anyDevice: true });
+      plan = { source, planCode, trust };
     } finally {
       await conn.destroy();
     }
     pharmacy = await addPharmacy({ code: normal, name: name || organization.name, organizationId: organization.id, databaseName });
     log(`Listed ${pharmacy.code} (${pharmacy.name}): database ${databaseName}`);
-    return { pharmacy, manifest };
+    return { pharmacy, manifest, plan };
   } catch (error) {
     if (!pharmacy) {
       try {

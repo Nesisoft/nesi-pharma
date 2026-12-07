@@ -15,6 +15,7 @@ import {
 import * as licenseApi from "./licenseApi";
 import { isTill } from "./mainPc";
 import api from "../api/client";
+import { isCloud } from "../api/cloud";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("license");
@@ -733,6 +734,50 @@ const SWITCH_OFF = "features outside the free plan";
 export const LEASE_WARNING_DAYS = 14;
 
 /**
+ * On the cloud (api/cloud.js) the licence is the main PC's, signed for the
+ * main PC: it counts on the cloud until the main PC's last confirmation runs
+ * out, and only the main PC can check it (roadmap section 8)
+ */
+const cloudTrustWarning = (state, until, now) => {
+	const off = "so features outside the free plan are switched off on the cloud";
+	const back = "They come back on once the main PC checks its licence and the cloud has it.";
+	switch (state) {
+		case "unsigned":
+			return {
+				kind: "licence_unconfirmed",
+				severity: "error",
+				dismissible: false,
+				message: `The licence server hasn't confirmed the main PC's licence yet, ${off}. ${back}`,
+			};
+		case "lease_ended":
+			return {
+				kind: "licence_lease_ended",
+				severity: "error",
+				dismissible: false,
+				message: `The main PC's licence was last confirmed on ${formatDate(new Date(new Date(until).getTime() - LEASE_DAYS_MS))}, ${off}. ${back}`,
+			};
+		case "signed": {
+			const daysLeft = daysUntil(until, now);
+			if (daysLeft === null || daysLeft > LEASE_WARNING_DAYS) return null;
+			return {
+				kind: "licence_lease_ending",
+				severity: "warning",
+				daysLeft,
+				dismissible: daysLeft > COUNTDOWN_ALWAYS_SHOWN_DAYS,
+				message: `The main PC's licence hasn't been confirmed for a while. Features outside the free plan switch off on the cloud on ${formatDate(until)} (in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}), unless the main PC checks its licence before then.`,
+			};
+		}
+		default:
+			return {
+				kind: "licence_invalid",
+				severity: "error",
+				dismissible: false,
+				message: `The main PC's licence on the cloud could not be checked, ${off}. Contact Adurofie support.`,
+			};
+	}
+};
+
+/**
  * The warning about a licence the licence server hasn't confirmed for this
  * PC, or whose confirmation runs out soon (info.trust), or null. Not while
  * enforcement already put the PC on the free plan (that warning says why).
@@ -740,6 +785,7 @@ export const LEASE_WARNING_DAYS = 14;
 const trustWarning = (info, now) => {
 	const { state, until } = info.trust || {};
 	if (!state || info.downgraded) return null;
+	if (isCloud()) return cloudTrustWarning(state, until, now);
 	const off = "Features outside the free plan are switched off on this PC";
 	switch (state) {
 		case "unsigned":
@@ -890,9 +936,9 @@ export const licenceWarnings = (info, now = new Date()) => {
 			message: `The licence server has not confirmed this licence since ${since}: this PC could not reach the licence server at its last check. Connect this PC to the internet so the licence can be checked.`,
 		});
 	}
-	// A PC using the main PC's data (LAN part 3): the licence is the main
-	// PC's, which checks it and is where it is activated
-	return isTill() ? warnings.map((warning) => ({ ...warning, message: aboutMainPc(warning.message) })) : warnings;
+	// A PC using the main PC's data (LAN part 3), and the cloud: the licence is
+	// the main PC's, which checks it and is where it is activated
+	return isTill() || isCloud() ? warnings.map((warning) => ({ ...warning, message: aboutMainPc(warning.message) })) : warnings;
 };
 
 /** A licence message about "this PC", said of the main PC (pure) */

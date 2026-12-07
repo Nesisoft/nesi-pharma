@@ -13,6 +13,7 @@
     "scripts": {
         "dev": "vite",
         "build": "vite build",
+        "build:cloud": "vite build --mode cloud --outDir dist-cloud",
         "lint": "eslint . --max-warnings 0",
         "preview": "vite preview",
         "test": "vitest",

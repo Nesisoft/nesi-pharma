@@ -25,7 +25,8 @@
  * users sign in again). Not in the database at all, so not copied: photos and
  * scans (files beside the desktop database; the manifest counts them), and
  * the PC's device id, session secret and backup key. The desktop licence is
- * bound to its PC: the server needs its own activation.
+ * bound to its PC: a server of the pharmacy's own needs its own activation,
+ * while the cloud server uses the main PC's licence (services/entitlement.js).
  *
  * No import of src/config/database.js: this opens its own two databases.
  */
@@ -412,9 +413,10 @@ async function totals(read, tables) {
  * PostgreSQL database at `targetUrl`, check it, and write the manifest to
  * `manifestPath` (also when it fails). Returns the manifest; throws a
  * MigrateError (or the database's own error) when nothing was copied.
- * `log` gets a line per step.
+ * `log` gets a line per step. cloud: the target is a pharmacy's database on
+ * the cloud server, where the main PC's licence counts (its note says so).
  */
-export async function migrateToPostgres({ source, targetUrl, secret = null, manifestPath = null, log = () => {} }) {
+export async function migrateToPostgres({ source, targetUrl, secret = null, manifestPath = null, cloud = false, log = () => {} }) {
   const manifest = {
     tool: 'pms-migrate',
     startedAt: new Date().toISOString(),
@@ -507,7 +509,11 @@ export async function migrateToPostgres({ source, targetUrl, secret = null, mani
       );
     }
     if (manifest.tables.licenses?.rows) {
-      manifest.notes.push('The desktop licence is bound to its PC: activate the licence again for the server.');
+      manifest.notes.push(
+        cloud
+          ? "The main PC's licence was copied: the cloud uses its plan until its lease ends (60 days after the main PC's last licence check)."
+          : 'The desktop licence is bound to its PC: activate the licence again for the server.'
+      );
     }
     manifest.ok = true;
     log(`Copied and checked ${Object.keys(manifest.tables).length} tables`);

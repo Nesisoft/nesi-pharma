@@ -1,32 +1,44 @@
 import React, { useState } from 'react';
 import { Input, Button, Alert } from '@/components/common';
-import { Lock, User } from 'lucide-react';
+import { Building2, Lock, User } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useNavigate, Link } from 'react-router-dom';
 import { useFormValidation } from '@/hooks/useFormValidation';
 import { CommonSchemas } from '@/utils/validation';
+import { isCloud, getPharmacyCode } from '@/api/cloud';
+import { normalizePharmacyCode, pharmacyCodeProblem } from '../../backend/src/constants/pharmacyCodes.js';
 import appIcon from '/icon.png';
+
+// On the cloud the pharmacy code comes first (api/cloud.js)
+const CLOUD_LOGIN_SCHEMA = {
+  pharmacyCode: [(value) => pharmacyCodeProblem(normalizePharmacyCode(value))],
+  ...CommonSchemas.login,
+};
 
 export const Login = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showForgotHelp, setShowForgotHelp] = useState(false);
+  // Known before this page shows (the app's first request): fixed for the page
+  const [onCloud] = useState(isCloud);
   const { login } = useAuth();
   const navigate = useNavigate();
 
   // Login form validation
   const loginValidation = useFormValidation(
     {
+      // The code this browser signed in with last time
+      pharmacyCode: onCloud ? getPharmacyCode() : '',
       username: '',
       password: '',
     },
-    CommonSchemas.login,
+    onCloud ? CLOUD_LOGIN_SCHEMA : CommonSchemas.login,
     async (formValues) => {
       setError('');
       setLoading(true);
 
       try {
-        await login(formValues.username, formValues.password);
+        await login(formValues.username, formValues.password, onCloud ? { pharmacyCode: formValues.pharmacyCode } : undefined);
         navigate('/');
       } catch (err) {
         setError(err.message || 'Login failed. Please check your credentials.');
@@ -62,6 +74,19 @@ export const Login = () => {
 
           {/* Login Form */}
           <form onSubmit={loginValidation.handleSubmit} className="space-y-4">
+            {onCloud && (
+              <Input
+                label="Pharmacy code"
+                type="text"
+                placeholder="e.g. agnes-pharmacy"
+                icon={Building2}
+                autoComplete="organization"
+                helperText="Your pharmacy's code on the Adurofie cloud. Ask your administrator if you don't know it."
+                {...loginValidation.getFieldProps('pharmacyCode')}
+                required
+              />
+            )}
+
             <Input
               label="Username"
               type="text"

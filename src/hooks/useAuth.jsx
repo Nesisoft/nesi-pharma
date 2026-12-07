@@ -22,8 +22,9 @@ export function AuthProvider({ children }) {
 		loadUser();
 	}, []);
 
-	const login = async (username, password) => {
-		const result = await authService.login(username, password);
+	// options: { pharmacyCode } on the cloud (services/auth.js)
+	const login = async (username, password, options) => {
+		const result = await authService.login(username, password, options);
 		setUser(result.user);
 		return result;
 	};

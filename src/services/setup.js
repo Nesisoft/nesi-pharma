@@ -6,6 +6,7 @@
  */
 
 import { api } from '../api/client';
+import { setCloud } from '../api/cloud';
 import { createLogger } from '../utils/logger';
 import { passwordProblem } from '../../backend/src/constants/passwordRules.js';
 
@@ -18,13 +19,17 @@ export const SETUP_STATUS = {
 };
 
 /**
- * Get the current setup status of the system
- * @returns {Promise<{status: string, initialized: boolean}>}
+ * Get the current setup status of the system. The cloud server answers
+ * READY with cloud: true (it has no first-run wizard), which tells the app it
+ * is on the cloud (api/cloud.js).
+ * @returns {Promise<{status: string, initialized: boolean, cloud?: boolean}>}
  */
 export const getSetupStatus = async () => {
   try {
     const response = await api.get('/setup/status');
-    return response.data || { status: SETUP_STATUS.UNINITIALIZED, initialized: false };
+    const status = response.data || { status: SETUP_STATUS.UNINITIALIZED, initialized: false };
+    setCloud(status.cloud === true);
+    return status;
   } catch (error) {
     log.error('Error checking setup status:', error);
     // If we can't reach the server, assume uninitialized

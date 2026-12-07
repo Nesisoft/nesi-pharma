@@ -39,6 +39,9 @@ const pcRole = vi.hoisted(() => ({ till: false }));
 vi.mock('@/services/mainPc', () => ({ isTill: () => pcRole.till }));
 vi.mock('@/components/network/NetworkSettings', () => ({ default: () => <p>Sharing with the other PCs</p> }));
 vi.mock('@/components/network/TillConnectionSettings', () => ({ default: () => <p>Connected to the main PC</p> }));
+// The app on the cloud: the licence, backups and the shop network are the main PC's
+const place = vi.hoisted(() => ({ cloud: false }));
+vi.mock('@/api/cloud', () => ({ isCloud: () => place.cloud }));
 const license = vi.hoisted(() => ({ current: null, usage: null }));
 vi.mock('@/services/license', async () => {
   const actual = await vi.importActual('@/services/license');
@@ -129,6 +132,7 @@ describe('Settings', () => {
     toast.error.mockReset();
     auth.isAdmin = true;
     pcRole.till = false;
+    place.cloud = false;
     license.current = { active: false, tier: 'basic', planCode: 'basic', tierName: 'Basic (Free)', features: {}, limits: { users: 1, branches: 1, products: 500 } };
     plans.comparison = { plans: [], groups: [], source: 'server' };
   });
@@ -581,6 +585,48 @@ describe('Settings', () => {
       expect(screen.getByText(/This licence expired on/)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Deactivate' })).toBeInTheDocument();
       expect(screen.queryByText('Free tier - No license')).not.toBeInTheDocument();
+    });
+
+    it("on the cloud: uses the main PC's licence, which the main PC activates and checks, and has no backups or shop network", async () => {
+      place.cloud = true;
+      useBackend({});
+      const until = new Date(Date.now() + 40 * 24 * 3600 * 1000).toISOString();
+      license.current = goldLicence({ trust: { state: 'signed', until } });
+
+      renderTab('license');
+
+      expect(await screen.findByTestId('licence-trust')).toHaveTextContent(`Counts on the cloud until: ${new Date(until).toLocaleDateString()}`);
+      expect(screen.getByText(/On the cloud the pharmacy uses its main PC's licence and plan\. Activate, change or deactivate the licence in Settings > License on the main PC/)).toBeInTheDocument();
+      expect(screen.getByText(/The main PC checks it with the licence server/)).toBeInTheDocument();
+      expect(screen.getByText('Active')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /check now/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Deactivate' })).not.toBeInTheDocument();
+      expect(screen.queryByPlaceholderText('XXXX-XXXX-XXXX-XXXX-XXXX')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Backup & Restore/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /\(LAN\)/ })).not.toBeInTheDocument();
+    });
+
+    it("on the cloud: says when the main PC's licence stopped counting there", async () => {
+      place.cloud = true;
+      useBackend({});
+      license.current = goldLicence({ active: false, unconfirmed: true, onFreePlan: true, trust: { state: 'lease_ended', until: '2026-11-01T00:00:00.000Z' } });
+
+      renderTab('license');
+
+      expect(await screen.findByText("On the free plan on the cloud until it has the main PC's licence, confirmed by the licence server")).toBeInTheDocument();
+      expect(screen.getByTestId('licence-trust')).toHaveTextContent('Counts on the cloud: no, its confirmation ran out on');
+      expect(screen.getByText(/The main PC's licence was last confirmed on .+, so features outside the free plan are switched off on the cloud\./)).toBeInTheDocument();
+    });
+
+    it('opens no backups or shop network on the cloud, even from a link', async () => {
+      place.cloud = true;
+      useBackend({});
+
+      renderTab('network');
+
+      expect(await screen.findByRole('button', { name: /Pharmacy Info/ })).toBeInTheDocument();
+      expect(screen.queryByText('Sharing with the other PCs')).not.toBeInTheDocument();
+      expect(screen.queryByText('Connected to the main PC')).not.toBeInTheDocument();
     });
 
     it('lets other staff see the licence but not activate, deactivate or force a check', async () => {

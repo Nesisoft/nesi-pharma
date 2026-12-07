@@ -72,6 +72,24 @@ describe('Reading a signed licence', () => {
     assert.equal(token.checkLicenceToken(signed, { licenseKey: KEY, deviceId: 'pc-1', now: at('2020-01-01T00:00:00Z') }).valid, true);
   });
 
+  it("is good for whichever PC it names on the cloud server (the main PC's licence), still only for its key and lease", () => {
+    const signed = signTestToken(claims());
+    const check = (options) => token.checkLicenceToken(signed, { licenseKey: KEY, anyDevice: true, now: at('2027-01-01T00:00:00Z'), ...options });
+    assert.equal(check({}).valid, true);
+    assert.equal(check({ deviceId: 'the-cloud' }).valid, true);
+    assert.equal(check({ licenseKey: 'OTHE-RKEY-0000-0000-0000' }).reason, 'other_licence');
+    assert.equal(check({ now: at('2027-01-30T00:00:00Z') }).reason, 'lease_ended');
+    assert.equal(token.checkLicenceToken(null, { licenseKey: KEY, anyDevice: true }).reason, 'missing');
+
+    // As the entitlement reads a licence row: off the cloud server, this PC's device id
+    const row = { license_key: KEY, licence_token: signed };
+    const trust = (options) => entitlementModule.licenceTrust(row, { now: at('2027-01-01T00:00:00Z'), ...options });
+    assert.equal(trust({}).state, 'other_device');
+    assert.equal(trust({ anyDevice: true }).state, 'signed');
+    assert.equal(trust({ anyDevice: true }).until, '2027-01-30T00:00:00.000Z');
+    assert.equal(trust({ anyDevice: true, now: at('2027-02-01T00:00:00Z') }).state, 'lease_ended');
+  });
+
   it('is refused when missing, malformed, signed by an unknown key or changed', () => {
     const check = (value) => token.checkLicenceToken(value, { licenseKey: KEY, deviceId: 'pc-1', now: at('2027-01-01T00:00:00Z') }).reason;
     assert.equal(check(null), 'missing');

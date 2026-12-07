@@ -14,6 +14,7 @@ cd backend && npm run test:postgres      # the same tests on PostgreSQL (TEST_DA
 cd backend && npm run pms-migrate -- --from <backup.db>   # desktop backup -> empty PostgreSQL (DATABASE_URL)
 npm run lint                             # ESLint, 0 errors and 0 warnings (React rules for src/ only)
 npm run build                            # Vite build -> dist/
+npm run build:cloud                      # the cloud's web build -> dist-cloud/ (.env.cloud), served by npm run cloud
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 cd backend && npm run cloud              # the cloud server (DB_CLIENT=postgres, PHARMACY_DIRECTORY_URL, DATA_DIR; see Gotchas)
@@ -342,9 +343,20 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   request (pool `PHARMACY_POOL_SIZE`, default 5) and closes it after 10 minutes unused. The
   routes are `backend/src/apiRoutes.js`, mounted by both `src/index.js` and cloud.js: add a
   router there, not in index.js. The cloud leaves out `DESKTOP_ONLY_ROUTES` (backups, network);
-  the setup routes and guard stay in index.js. Set `DATA_DIR` on the cloud (the session secret,
-  the device id and attachments live there; without it the secret is new at every start).
-  Until phase 2 step 4 its plans are the free plan (licences are signed for the main PC).
+  the setup routes and guard stay in index.js. Set `DATA_DIR` on the cloud (the session secret
+  and attachments live there; without it the secret is new at every start). The cloud never
+  makes a device id of its own.
+  The app on the cloud (phase 2 step 4): cloud.js serves the web build (`npm run build:cloud`,
+  `dist-cloud/`, or `CLOUD_WEB_DIR`) at `/`, and answers `/api/v1/setup/status` without a code
+  as `{ status: 'READY', cloud: true }` (every other `/setup` route: 404 `NOT_ON_CLOUD`). That
+  answer sets `isCloud()` in `src/api/cloud.js`; the sign-in then asks for the pharmacy code,
+  kept in localStorage (`pharmacy_code`), and `api/client.js` sends it on every request. Check
+  `isCloud()` (beside `isTill()`) before showing anything that is one PC's: backups, the shop
+  network, activating or checking the licence. Each pharmacy's plan is its main PC's licence:
+  `licenceTrust` in `services/entitlement.js` takes `anyDevice` (default `isCloudServer`), so
+  a licence signed for another PC counts there within its lease and for its key; `mainPcOnly`
+  (`middleware/network.js`) refuses on the cloud (403 `MAIN_PC_ONLY`: licence store, clear,
+  device), and `/licenses/check` answers at once with outcome `cloud` (never the PC's check).
   Pharmacies join from their desktop backups (phase 2 step 3, `services/cloudPharmacies.js`,
   command line `scripts/cloud-pharmacy.js`: `npm run cloud:pharmacy -- add | list | suspend |
   activate | update`): `addPharmacyFromBackup` makes the database (`databaseNameFor(code)`:

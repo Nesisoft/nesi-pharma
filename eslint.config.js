@@ -9,7 +9,7 @@ import { defineConfig, globalIgnores } from 'eslint/config'
 const unusedVars = (extra = {}) => ['error', { varsIgnorePattern: '^[A-Z_]', argsIgnorePattern: '^[A-Z_]', caughtErrorsIgnorePattern: '^_', ...extra }]
 
 export default defineConfig([
-  globalIgnores(['dist', 'release', 'resources', 'coverage']),
+  globalIgnores(['dist', 'dist-cloud', 'release', 'resources', 'coverage']),
   {
     files: ['**/*.{js,jsx,cjs}'],
     extends: [js.configs.recommended],
