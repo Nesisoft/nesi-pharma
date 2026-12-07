@@ -159,6 +159,7 @@ export async function startTestServer({
     branches: '../src/routes/branches.js',
     feedback: '../src/routes/feedback.js',
     network: '../src/routes/network.js',
+    cloud: '../src/routes/cloud.js',
   };
 
   const { networkGate } = await import('../src/middleware/network.js');

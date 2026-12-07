@@ -1,0 +1,388 @@
+/**
+ * The main PC joining the cloud with an invite code (roadmap section 8, phase
+ * 3 step 2; owner's decision 2026-12-07): Settings > Cloud (routes/cloud.js).
+ * The cloud's side is services/cloudJoin.js.
+ *
+ * 1. The owner types the invite code from Adurofie. The cloud says which
+ *    pharmacy code it joins as (checkInviteCode), before anything is sent.
+ * 2. Joining (joinCloud), with the plan's Cloud Sync and a code on every
+ *    active branch: the database is copied on the app's only connection, and
+ *    in the same moment sync's record of changes is turned on
+ *    (sync/changeCapture.js), so every change after the copy is recorded and
+ *    nothing sold meanwhile is missed. The copy is sent to the cloud, which
+ *    adds the pharmacy and answers this PC's device token.
+ * 3. If the cloud refuses (a wrong or used invite, a plan without Cloud
+ *    Sync...), nothing was added there: recording stops and its records go.
+ *    If no answer comes (the connection dropped, the cloud timed out), the
+ *    PC can't tell whether it joined, so it keeps recording and keeps the
+ *    invite: joining again asks the cloud, which either gives this PC its
+ *    token (it had joined) or takes a new copy (it hadn't). The owner can also
+ *    stop joining (stopJoining).
+ *
+ * Kept in the data folder (cloud-link.json), outside pharmacy.db like the
+ * device id and the session secret, so a backup carries no device token:
+ *   { state: 'joining', cloudUrl, invite, pharmacyCode, name, startedAt }
+ *   { state: 'joined', cloudUrl, pharmacy: { code, name }, device, token, joinedAt }
+ *
+ * The cloud's address is ADUROFIE_CLOUD_URL (electron/cloudServer.js passes
+ * it; none in an installed app until the cloud is hosted, phase 5). Sending
+ * the recorded changes is phase 3 step 3.
+ */
+import fs from 'fs';
+import fsp from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { getDatabaseFile } from '../config/database.js';
+import { copyDatabaseForCloud, getCurrentJob } from './backups.js';
+import { getDeviceId } from './deviceId.js';
+import { assertPlanIncludes, planIncludes } from '../middleware/features.js';
+import { ensureChangeCapture, setCapture, captureState } from '../sync/changeCapture.js';
+import { normalizeInviteCode, formatInviteCode } from '../constants/inviteCodes.js';
+import { readCloudLinkIn, writeCloudLinkIn, clearCloudLinkIn } from '../sync/cloudLinkFile.js';
+import { FEATURE_MODULES } from '../constants/features.js';
+import { ApiError, createAuditLog, now } from '../utils/helpers.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('cloud-link');
+const REQUEST_MS = 20 * 1000;
+const UPLOAD_MS = 60 * 60 * 1000;
+const HELLO_MS = 10 * 1000;
+
+let memoryLink = null;
+let joining = false;
+
+function dataFolder() {
+  if (process.env.DATA_DIR) return process.env.DATA_DIR;
+  const file = getDatabaseFile();
+  return file ? path.dirname(file) : null;
+}
+
+/** The cloud's address (ADUROFIE_CLOUD_URL), or null while there is none */
+export function cloudUrl(env = process.env) {
+  const value = String(env.ADUROFIE_CLOUD_URL || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[^\s/]+/i.test(value) ? value : null;
+}
+
+/** This PC's link to the cloud (cloud-link.json, sync/cloudLinkFile.js), or null */
+export function readLink() {
+  const folder = dataFolder();
+  return folder ? readCloudLinkIn(folder) : memoryLink;
+}
+
+function writeLink(link) {
+  const folder = dataFolder();
+  if (folder) writeCloudLinkIn(folder, link);
+  else memoryLink = link;
+}
+
+function clearLink() {
+  memoryLink = null;
+  clearCloudLinkIn(dataFolder());
+}
+
+/** Forget the link kept in memory (tests without a data folder) */
+export function forgetLinkForTests() {
+  memoryLink = null;
+  joining = false;
+}
+
+// --- Talking to the cloud ---------------------------------------------------
+
+function cloudError(status, body) {
+  const code = body?.error?.code || 'CLOUD_ERROR';
+  const message = body?.error?.message || `The cloud answered ${status}`;
+  return new ApiError(status >= 400 && status < 500 ? status : 502, code, message);
+}
+
+const unreachable = () =>
+  new ApiError(502, 'CLOUD_UNREACHABLE', "Adurofie couldn't reach the cloud. Check this PC's internet connection and try again.");
+
+/**
+ * A request to the cloud: { status, body } (body: the parsed JSON, or null),
+ * or { error } when no answer came. Never rejects.
+ */
+async function cloudRequest(url, apiPath, { method = 'GET', json = undefined, body = undefined, headers = {}, timeoutMs = REQUEST_MS } = {}) {
+  try {
+    const response = await fetch(`${url}/api/v1${apiPath}`, {
+      method,
+      headers: { Accept: 'application/json', ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      body: json !== undefined ? JSON.stringify(json) : body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      // A proxy's error page, say
+    }
+    return { status: response.status, body: parsed };
+  } catch (error) {
+    return { error };
+  }
+}
+
+/** The cloud's answer, or the ApiError to throw */
+function answerOf(result) {
+  if (result.error) throw unreachable();
+  if (result.status >= 200 && result.status < 300 && result.body?.success) return result.body.data;
+  throw cloudError(result.status, result.body);
+}
+
+// A refusal means the cloud added nothing; anything else (no answer, a
+// server error, a gateway that gave up, this PC's own join still being
+// added: JOIN_UNDER_WAY) leaves it unknown
+const isRefusal = (result) =>
+  !result.error && result.status >= 400 && result.status < 500 && Boolean(result.body?.error) && result.body.error.code !== 'JOIN_UNDER_WAY';
+
+function requireCloudUrl() {
+  const url = cloudUrl();
+  if (!url) throw new ApiError(503, 'CLOUD_NOT_AVAILABLE', "The Adurofie cloud isn't open yet.");
+  return url;
+}
+
+// --- What Settings > Cloud shows --------------------------------------------
+
+async function branchesWithoutCode(conn, organizationId) {
+  return conn('branches')
+    .where('organization_id', organizationId)
+    .where((query) => query.where('is_active', 1).orWhereNull('is_active'))
+    .where((query) => query.whereNull('code').orWhere('code', ''))
+    .orderBy('name')
+    .pluck('name');
+}
+
+async function waitingChanges(conn) {
+  const row = await conn('sync_outbox').count({ count: '*' }).first();
+  return Number(row?.count) || 0;
+}
+
+/**
+ * { available, inPlan, state: 'not_joined' | 'joining' | 'joined',
+ *   branchesWithoutCode, recording, invite?: { pharmacyCode, name, startedAt },
+ *   pharmacy?, device?, joinedAt?, waitingChanges? }
+ */
+export async function cloudOverview(conn, organizationId) {
+  const link = readLink();
+  const [inPlan, withoutCode, state] = await Promise.all([
+    planIncludes(conn, organizationId, [FEATURE_MODULES.CLOUD_SYNC]),
+    branchesWithoutCode(conn, organizationId),
+    captureState(conn),
+  ]);
+  const overview = {
+    available: Boolean(cloudUrl()),
+    inPlan,
+    state: link?.state || 'not_joined',
+    branchesWithoutCode: withoutCode,
+    recording: state.capture,
+  };
+  if (link?.state === 'joining') {
+    overview.invite = { pharmacyCode: link.pharmacyCode, name: link.name || null, startedAt: link.startedAt };
+  }
+  if (link?.state === 'joining' || link?.state === 'joined') overview.waitingChanges = await waitingChanges(conn);
+  if (link?.state === 'joined') {
+    overview.pharmacy = link.pharmacy;
+    overview.device = { id: link.device?.id, name: link.device?.name || null };
+    overview.joinedAt = link.joinedAt;
+  }
+  return overview;
+}
+
+/**
+ * Is the cloud reachable with this PC's token? { ok, checkedAt, pharmacy? ,
+ * error? } (joined PCs only)
+ */
+export async function cloudConnection() {
+  const link = readLink();
+  if (link?.state !== 'joined') throw new ApiError(409, 'NOT_JOINED', "This PC hasn't joined the cloud.");
+  const result = await cloudRequest(link.cloudUrl, '/sync/hello', { headers: { Authorization: `Bearer ${link.token}` }, timeoutMs: HELLO_MS });
+  const checkedAt = new Date().toISOString();
+  if (result.error) return { ok: false, checkedAt, error: { code: 'CLOUD_UNREACHABLE', message: "Can't reach the cloud from this PC at the moment." } };
+  if (result.status === 200 && result.body?.success) return { ok: true, checkedAt, pharmacy: result.body.data.pharmacy };
+  const error = cloudError(result.status, result.body);
+  return { ok: false, checkedAt, error: { code: error.code, message: error.message } };
+}
+
+// --- Joining ------------------------------------------------------------------
+
+// The database file's size, sent with the invite check so the cloud refuses
+// data too big before it is sent (undefined for an in-memory database)
+function databaseBytes() {
+  const file = getDatabaseFile();
+  try {
+    return file ? fs.statSync(file).size : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function inviteOrThrow(invite) {
+  const code = normalizeInviteCode(invite);
+  if (!code) throw new ApiError(400, 'VALIDATION_ERROR', 'An invite code has 16 letters and digits, like ABCD-EFGH-JKMN-PQRS.');
+  return formatInviteCode(code);
+}
+
+async function assertCanJoin(conn, organizationId) {
+  await assertPlanIncludes(conn, organizationId, FEATURE_MODULES.CLOUD_SYNC);
+  const withoutCode = await branchesWithoutCode(conn, organizationId);
+  if (withoutCode.length) {
+    throw new ApiError(
+      400,
+      'BRANCH_CODE_REQUIRED',
+      `Every branch needs a code before the pharmacy joins the cloud (Settings > Pharmacy Info). Without one: ${withoutCode.join(', ')}.`
+    );
+  }
+}
+
+/**
+ * What an invite code joins, from the cloud: { pharmacyCode, name,
+ * expiresAt, joined }. The cloud's refusals come back as they are (404
+ * INVITE_NOT_FOUND, 409 INVITE_USED, 410 INVITE_EXPIRED).
+ */
+export async function checkInviteCode(conn, organizationId, invite) {
+  const url = requireCloudUrl();
+  const code = inviteOrThrow(invite);
+  await assertPlanIncludes(conn, organizationId, FEATURE_MODULES.CLOUD_SYNC);
+  return answerOf(await cloudRequest(url, '/join/invite', { method: 'POST', json: { invite: code, deviceId: getDeviceId(), bytes: databaseBytes() } }));
+}
+
+// Recording stops and its records go: the cloud has nothing of this PC's
+async function stopRecording(conn) {
+  await setCapture(conn, false);
+  await conn('sync_outbox').del();
+}
+
+async function saveJoined(conn, { url, answer, organizationId, userId, ipAddress, again }) {
+  writeLink({
+    state: 'joined',
+    cloudUrl: url,
+    pharmacy: answer.pharmacy,
+    device: { id: answer.device.id, name: answer.device.name || null, branchIds: answer.device.branchIds || [] },
+    token: answer.token,
+    joinedAt: now(),
+  });
+  await createAuditLog(conn, {
+    organizationId,
+    userId,
+    entityType: 'cloud',
+    action: 'join',
+    description: `Joined the cloud as ${answer.pharmacy.code}${again ? ' (its link sent again)' : ''}`,
+    newValues: { pharmacyCode: answer.pharmacy.code, device: answer.device.id },
+    ipAddress,
+  });
+  // The cloud notes this PC has its token: the invite can't make another now
+  const hello = await cloudConnection().catch(() => null);
+  if (!hello?.ok) log.warn({ error: hello?.error }, 'Joined the cloud, but its first hello got no answer');
+}
+
+/**
+ * Join the cloud with an invite code (or, while joining, the one kept).
+ * Returns cloudOverview. Throws the cloud's refusals as they are, 400
+ * BRANCH_CODE_REQUIRED, 403 FEATURE_NOT_IN_PLAN, 409 ALREADY_JOINED or
+ * JOIN_IN_PROGRESS, 502 CLOUD_UNREACHABLE (nothing was sent) or
+ * CLOUD_JOIN_UNSURE (sent, but no answer: join again to finish).
+ */
+export async function joinCloud(conn, { organizationId, invite = null, userId = null, ipAddress = null }) {
+  if (joining) throw new ApiError(409, 'JOIN_IN_PROGRESS', 'This PC is joining the cloud already.');
+  joining = true;
+  try {
+    const url = requireCloudUrl();
+    const link = readLink();
+    if (link?.state === 'joined') throw new ApiError(409, 'ALREADY_JOINED', 'This PC has joined the cloud already.');
+    const code = inviteOrThrow(invite || (link?.state === 'joining' ? link.invite : null));
+    if (getCurrentJob() === 'restore') throw new ApiError(409, 'JOB_IN_PROGRESS', 'A backup is being restored. Wait for it to finish.');
+    await assertCanJoin(conn, organizationId);
+    // The triggers that record changes, made again now: joining must never
+    // go ahead without them (the start only logs if they can't be made)
+    await ensureChangeCapture(conn);
+
+    const deviceId = getDeviceId();
+    const deviceName = os.hostname().slice(0, 100);
+    const checked = await cloudRequest(url, '/join/invite', { method: 'POST', json: { invite: code, deviceId, bytes: databaseBytes() } });
+    if (isRefusal(checked)) {
+      // An earlier try that got no answer didn't join for this PC either
+      if (link?.state === 'joining') {
+        await stopRecording(conn);
+        clearLink();
+      }
+      throw cloudError(checked.status, checked.body);
+    }
+    const answer = answerOf(checked);
+    if (answer.joined) {
+      // It had joined: only this PC's token went missing
+      const again = answerOf(await cloudRequest(url, '/join/again', { method: 'POST', json: { invite: code, deviceId, name: deviceName } }));
+      await saveJoined(conn, { url, answer: again, organizationId, userId, ipAddress, again: true });
+      return cloudOverview(conn, organizationId);
+    }
+
+    writeLink({ state: 'joining', cloudUrl: url, invite: code, pharmacyCode: answer.pharmacyCode, name: answer.name || null, startedAt: now() });
+    const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'adurofie-cloud-'));
+    try {
+      const file = path.join(folder, 'pharmacy.db');
+      // The copy and the start of recording in one moment (see the top)
+      try {
+        await copyDatabaseForCloud(file, {
+          before: (connection) => {
+            connection.prepare('DELETE FROM sync_outbox').run();
+            connection.prepare('UPDATE sync_state SET capture = 1, applying = 0, updated_at = ? WHERE id = 1').run(now());
+          },
+        });
+      } catch (error) {
+        // Nothing was sent (a backup running, the disk full): back to how it
+        // was. A PC that was joining already stays so, still recording
+        if (link?.state !== 'joining') {
+          await stopRecording(conn);
+          clearLink();
+        }
+        throw error;
+      }
+      const sent = await cloudRequest(url, '/join', {
+        method: 'PUT',
+        body: await fs.openAsBlob(file),
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Invite-Code': code, 'X-Device-Id': deviceId, 'X-Device-Name': deviceName },
+        timeoutMs: UPLOAD_MS,
+      });
+      if (isRefusal(sent)) {
+        await stopRecording(conn);
+        clearLink();
+        throw cloudError(sent.status, sent.body);
+      }
+      if (sent.error || sent.status !== 201 || !sent.body?.success) {
+        log.warn({ status: sent.status, err: sent.error }, 'Sent the data to the cloud, but no answer came');
+        throw new ApiError(
+          502,
+          'CLOUD_JOIN_UNSURE',
+          "The pharmacy's data was sent, but the cloud's answer didn't arrive, so this PC can't tell whether it joined. Check the internet connection and choose Try again."
+        );
+      }
+      await saveJoined(conn, { url, answer: sent.body.data, organizationId, userId, ipAddress, again: false });
+      return cloudOverview(conn, organizationId);
+    } finally {
+      await fsp.rm(folder, { recursive: true, force: true }).catch(() => {});
+    }
+  } finally {
+    joining = false;
+  }
+}
+
+/**
+ * Give up a join that got no answer: recording stops and the invite is
+ * forgotten. If the pharmacy did join, the cloud keeps the copy it got, and
+ * Adurofie support removes it before the pharmacy can join again.
+ */
+export async function stopJoining(conn, { organizationId, userId = null, ipAddress = null }) {
+  if (joining) throw new ApiError(409, 'JOIN_IN_PROGRESS', 'This PC is joining the cloud right now.');
+  const link = readLink();
+  if (link?.state !== 'joining') throw new ApiError(409, 'NOT_JOINING', "This PC isn't joining the cloud.");
+  await stopRecording(conn);
+  clearLink();
+  await createAuditLog(conn, {
+    organizationId,
+    userId,
+    entityType: 'cloud',
+    action: 'stop_joining',
+    description: `Stopped joining the cloud as ${link.pharmacyCode}`,
+    ipAddress,
+  });
+  return cloudOverview(conn, organizationId);
+}

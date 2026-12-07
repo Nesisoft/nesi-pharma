@@ -47,6 +47,8 @@ import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 import { checkMoneyStorage } from '../utils/moneyDb.js';
 import db, { getDatabaseFile, getMigrationNames } from '../config/database.js';
+import { pauseCapture, ensureChangeCapture } from '../sync/changeCapture.js';
+import { recordsForCloud } from '../sync/cloudLinkFile.js';
 import { clearSetupCache } from '../middleware/setupGuard.js';
 import { clearPermissionCache } from '../middleware/permissions.js';
 import { runInMaintenance, isInMaintenance, getInFlightCount } from '../middleware/maintenance.js';
@@ -785,12 +787,14 @@ function totalChanges(connection) {
  * Snapshot the live database into file while holding the app's only pooled
  * connection, so no request can write in between. Returns the row counts and
  * migrations seen at that moment, to check the copy against, and the change
- * count the copy holds (see changedSinceLastBackup).
+ * count the copy holds (see changedSinceLastBackup). before(connection):
+ * run on that connection right before the copy (copyDatabaseForCloud).
  */
-async function snapshotLiveDatabase(file) {
+async function snapshotLiveDatabase(file, { before = null } = {}) {
   const connection = await db.client.acquireConnection();
   try {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
+      if (before) before(connection);
       // totalPages 0: another program held a lock and nothing was copied
       const result = await connection.backup(file, { progress: () => PAGES_PER_STEP });
       if (result.totalPages > 0) {
@@ -911,7 +915,9 @@ export async function withJobLock(kind, fn, { phase = null } = {}) {
       'JOB_IN_PROGRESS',
       currentJob === 'restore'
         ? 'A backup is being restored. Wait for it to finish.'
-        : 'A backup is being made right now. Wait a minute and try again.'
+        : currentJob === 'cloud'
+          ? "The pharmacy's data is being copied for the cloud. Wait a minute and try again."
+          : 'A backup is being made right now. Wait a minute and try again.'
     );
   }
   currentJob = kind;
@@ -1484,6 +1490,37 @@ async function createBackupUnlocked(kind, { protect = [], mirror: mirrorOptions 
     log.error({ err: error, kind }, 'Backup failed');
     throw apiError;
   }
+}
+
+/**
+ * Sync's record of changes (cloud phase 3) after the data was replaced: the
+ * triggers made again from the restored tables, and recording on for a PC
+ * that joined the cloud (a backup from before it joined has it off). Logged,
+ * not thrown, as at the start: sync checks they are there before it sends.
+ */
+async function remakeChangeCapture() {
+  try {
+    await ensureChangeCapture(db, recordsForCloud(getDataDir()) ? { capture: true } : {});
+  } catch (error) {
+    log.error({ err: error }, "Could not make sync's change records after the restore");
+  }
+}
+
+/**
+ * A checked copy of the live database in `file`, for the cloud (phase 3: the
+ * main PC joining, services/cloudLink.js). before(connection) runs on the
+ * app's only pooled connection right before the copy, so nothing is saved in
+ * between: joining turns on sync's record of changes there, so every change
+ * after the copy is recorded. Under the job lock (kind 'cloud', a few
+ * seconds), so no backup or restore runs meanwhile; it is not a backup and
+ * leaves no backup records.
+ */
+export function copyDatabaseForCloud(file, { before = null } = {}) {
+  return withJobLock('cloud', async () => {
+    const expected = await snapshotLiveDatabase(file, { before });
+    normalizeJournalMode(file);
+    await verifyCopy(file, expected);
+  });
 }
 
 export function createBackup(kind) {
@@ -2233,8 +2270,12 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
               },
             });
             step = 'update';
+            // As at the start: the migrations without sync's triggers, then
+            // the triggers made again from the restored tables
+            await pauseCapture(db);
             await db.migrate.latest();
             await checkMoneyStorage(db);
+            await remakeChangeCapture();
             step = 'sign-out';
             // Everyone signs in again; cached setup state and permissions are stale
             await db('sessions').delete();
@@ -2249,8 +2290,10 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
             log.error({ err: error, step }, 'Restore failed; putting the previous data back');
             try {
               await copyIntoLiveDatabase(safetyCopy.path);
+              await pauseCapture(db);
               await db.migrate.latest();
               await checkMoneyStorage(db);
+              await remakeChangeCapture();
             } catch (rollbackError) {
               log.fatal({ err: rollbackError, safetyCopy: safetyCopy.path }, 'Could not put the previous data back after a failed restore');
               throw new ApiError(

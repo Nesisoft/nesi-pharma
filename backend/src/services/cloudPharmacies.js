@@ -19,7 +19,7 @@
 import Knex from 'knex';
 import { cloudConfig } from '../config/databaseConfig.js';
 import { knexConfig } from '../db/knexConfig.js';
-import { openDirectory, migrateDirectory, addPharmacy, listPharmacies } from '../db/directory/directory.js';
+import { openDirectory, migrateDirectory, addPharmacy, listPharmacies, forgetPharmacyLookups } from '../db/directory/directory.js';
 import { preparePharmacyDatabase, openDatabaseNames, closeDatabaseIfUnused } from '../db/pharmacyDatabases.js';
 import { migrateToPostgres } from '../db/postgres/pmsMigrate.js';
 import { normalizePharmacyCode, pharmacyCodeProblem } from '../constants/pharmacyCodes.js';
@@ -81,8 +81,25 @@ async function joiningPharmacy(conn) {
  * that can't be one, a backup of several pharmacies or a branch without a
  * code; 409 PHARMACY_TAKEN for a code listed, DATABASE_EXISTS when its
  * database's name is in use (that database is left alone).
+ *
+ * Joining with an invite (services/cloudJoin.js) adds two steps:
+ * - beforeListing({ conn, organization, entitled }): after the checks above,
+ *   on the copied database (entitled: services/entitlement.js's answer, its
+ *   features included); throwing stops the join. What it returns is given
+ *   to alsoInDirectory.
+ * - alsoInDirectory(trx, pharmacy, context): in the directory transaction
+ *   that lists the pharmacy, so both are saved or neither is.
  */
-export async function addPharmacyFromBackup({ code, name, source, secret = null, manifestPath = null, log = () => {} }) {
+export async function addPharmacyFromBackup({
+  code,
+  name,
+  source,
+  secret = null,
+  manifestPath = null,
+  log = () => {},
+  beforeListing = null,
+  alsoInDirectory = null,
+}) {
   const config = cloud();
   const normal = normalizePharmacyCode(code);
   const problem = pharmacyCodeProblem(normal);
@@ -113,14 +130,23 @@ export async function addPharmacyFromBackup({ code, name, source, secret = null,
     const conn = Knex(knexConfig(config.pharmacy(databaseName)));
     let organization;
     let plan;
+    let context = null;
     try {
       organization = await joiningPharmacy(conn);
-      const { source, planCode, trust } = await entitlement(conn, organization.id, { anyDevice: true });
+      const entitled = await entitlement(conn, organization.id, { anyDevice: true });
+      const { source, planCode, trust } = entitled;
       plan = { source, planCode, trust };
+      if (beforeListing) context = await beforeListing({ conn, organization, entitled });
     } finally {
       await conn.destroy();
     }
-    pharmacy = await addPharmacy({ code: normal, name: name || organization.name, organizationId: organization.id, databaseName });
+    pharmacy = await directory.transaction(async (trx) => {
+      const listed = await addPharmacy({ code: normal, name: name || organization.name, organizationId: organization.id, databaseName }, trx);
+      if (alsoInDirectory) await alsoInDirectory(trx, listed, context);
+      return listed;
+    });
+    // A look-up of the code before it was listed isn't kept
+    forgetPharmacyLookups();
     log(`Listed ${pharmacy.code} (${pharmacy.name}): database ${databaseName}`);
     return { pharmacy, manifest, plan };
   } catch (error) {

@@ -48,6 +48,8 @@ function waitingDetail(job) {
       return 'A backup is being copied to your extra copy folder. Adurofie closes as soon as it is finished.';
     case 'setup':
       return 'Adurofie is finishing setting up the pharmacy, and closes as soon as it is done.';
+    case 'cloud':
+      return 'Adurofie is copying the pharmacy\'s data for the cloud, and closes as soon as it is done.';
     default:
       return 'A backup was already running. Adurofie closes as soon as it is finished.';
   }
@@ -99,8 +101,8 @@ export function closingWindowText(view = {}) {
       };
     case 'waiting':
       return {
-        windowTitle: view.job === 'setup' ? 'Adurofie PMS - closing' : 'Adurofie PMS - backing up before closing',
-        title: view.job === 'setup' ? 'Finishing before closing' : 'Backing up before closing',
+        windowTitle: view.job === 'setup' || view.job === 'cloud' ? 'Adurofie PMS - closing' : 'Adurofie PMS - backing up before closing',
+        title: view.job === 'setup' || view.job === 'cloud' ? 'Finishing before closing' : 'Backing up before closing',
         detail: waitingDetail(view.job),
         button: 'Close now',
         note: NEXT_START_BACKS_UP,

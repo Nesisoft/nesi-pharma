@@ -35,6 +35,7 @@ import { backupFolders, describeBackup, restoreAtStartup } from './startupRestor
 import { initUpdater, checkForUpdates, checkForUpdatesSilent } from './updater.js';
 import { loadWindowState, trackWindowState } from './windowState.js';
 import { licenceServerUrl } from './licenceServer.js';
+import { cloudServerUrl } from './cloudServer.js';
 import { relayLicenceRequest } from './licenceRelay.js';
 import { createCloseFlow, closingWindowText } from './closeFlow.js';
 import { openFolderOnly } from './openFolder.js';
@@ -427,6 +428,9 @@ function spawnBackend(nodeExecutable, port) {
       // (backend/src/services/licenceCheck.js): the address the renderer
       // was built with
       LICENSE_API_URL: licenceServerUrl({ isPackaged: app.isPackaged, env: process.env }),
+      // The cloud the main PC joins (backend/src/services/cloudLink.js):
+      // none in an installed app until it is hosted; empty means none
+      ADUROFIE_CLOUD_URL: cloudServerUrl({ isPackaged: app.isPackaged, env: process.env }) || '',
       // The backend's licence requests come back here to be sent with
       // Electron's network stack, so Windows' proxy settings apply
       // (electron/licenceRelay.js)

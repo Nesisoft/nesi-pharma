@@ -1,0 +1,155 @@
+/**
+ * The cloud server's routes for a pharmacy's PCs (roadmap section 8, phase 3),
+ * mounted by src/cloud.js before the pharmacy-code routes. A PC never signs
+ * in: an invite code lets its main PC join, and then its device token is its
+ * pass.
+ *
+ * Joining (services/cloudJoin.js says how), with an invite code:
+ *   POST /api/v1/join/invite  { invite, deviceId, bytes? }: what it joins
+ *                             (bytes: the database's size, refused if too big)
+ *   PUT  /api/v1/join         the PC's database as the body
+ *                             (application/octet-stream), with X-Invite-Code,
+ *                             X-Device-Id and X-Device-Name
+ *   POST /api/v1/join/again   { invite, deviceId, name }: a new device token
+ *                             for a PC that never heard the answer
+ *
+ * Syncing, with the PC's device token (middleware/deviceContext.js):
+ *   GET  /api/v1/sync/hello   the pharmacy and this PC, as the cloud has them
+ */
+import fs from 'fs';
+import fsp from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { once } from 'events';
+import { finished } from 'stream/promises';
+import express from 'express';
+import { checkInvite, joinWithInvite, rejoinWithInvite } from '../services/cloudJoin.js';
+import { deviceContext } from '../middleware/deviceContext.js';
+import { publicDevice } from '../db/directory/devices.js';
+import { MigrateError } from '../db/postgres/pmsMigrate.js';
+import { successResponse, handleRouteError, ApiError } from '../utils/helpers.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('cloud-join');
+
+/** The largest database a PC may send: CLOUD_MAX_UPLOAD_MB, default 2 GB */
+export function maxUploadBytes(env = process.env) {
+  const megabytes = Number(env.CLOUD_MAX_UPLOAD_MB);
+  return (Number.isFinite(megabytes) && megabytes > 0 ? megabytes : 2048) * 1024 * 1024;
+}
+
+function tooBig(maxBytes) {
+  return new ApiError(413, 'UPLOAD_TOO_BIG', `The pharmacy's data is bigger than the cloud takes (${Math.round(maxBytes / 1024 / 1024)} MB). Contact Adurofie support.`);
+}
+
+/**
+ * The request's body into `file`, refused past maxBytes. The body is always
+ * read to its end, the part past maxBytes thrown away, so the PC hears the
+ * answer: a connection closed while it is still sending reads as no answer
+ * there, which it can't tell from a join that may have happened. The PC
+ * says its size when it checks the invite, so this is rare.
+ */
+async function receiveUpload(req, file, maxBytes) {
+  let received = 0;
+  const out = fs.createWriteStream(file, { mode: 0o600 });
+  try {
+    for await (const chunk of req) {
+      received += chunk.length;
+      if (received > maxBytes) continue;
+      if (!out.write(chunk)) await once(out, 'drain');
+    }
+  } finally {
+    out.end();
+    await finished(out).catch(() => {});
+  }
+  if (received > maxBytes) throw tooBig(maxBytes);
+  if (received === 0) throw new ApiError(400, 'NO_DATA', "No data came with the request: the PC's database is the body");
+  return received;
+}
+
+// Read and throw away the rest of a refused request, for the same reason
+async function drain(req) {
+  if (req.complete) return;
+  for await (const _chunk of req);
+}
+
+// pms-migrate's refusals of the data itself (damaged, not a database, checks
+// that didn't match)
+function asJoinError(error) {
+  if (error instanceof MigrateError) {
+    return new ApiError(422, 'DATA_NOT_USABLE', `The cloud couldn't use this PC's data: ${error.message}`);
+  }
+  return error;
+}
+
+export function joinRouter({ maxBytes = maxUploadBytes() } = {}) {
+  const router = express.Router();
+
+  // bytes (optional): the size of the PC's database, so data too big is
+  // refused before it is sent
+  router.post('/invite', async (req, res, next) => {
+    try {
+      const { invite, deviceId, bytes } = req.body || {};
+      const answer = await checkInvite({ invite, deviceId });
+      if (!answer.joined && Number(bytes) > maxBytes) throw tooBig(maxBytes);
+      res.json(successResponse(answer));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  router.put('/', async (req, res, next) => {
+    const invite = req.get('X-Invite-Code');
+    const deviceId = req.get('X-Device-Id');
+    const deviceName = req.get('X-Device-Name') || null;
+    let folder = null;
+    try {
+      // Refused before any data is kept: a wrong or used invite, a PC that
+      // joined already (it asks for its token again instead), data said to
+      // be too big
+      const answer = await checkInvite({ invite, deviceId });
+      if (answer.joined) throw new ApiError(409, 'ALREADY_JOINED', 'This PC has joined with that invite already: ask for its token again (POST /join/again).');
+      if (Number(req.get('Content-Length')) > maxBytes) throw tooBig(maxBytes);
+      folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'adurofie-join-'));
+      const file = path.join(folder, 'pharmacy.db');
+      const bytes = await receiveUpload(req, file, maxBytes);
+      (req.log || log).info({ pharmacy: answer.pharmacyCode, bytes }, 'A pharmacy is joining the cloud');
+      const joined = await joinWithInvite({ invite, deviceId, deviceName, source: file });
+      (req.log || log).info({ pharmacy: joined.pharmacy.code, plan: joined.plan.planCode }, 'A pharmacy joined the cloud');
+      res.status(201).json(successResponse(joined));
+    } catch (error) {
+      await drain(req).catch(() => {});
+      handleRouteError(asJoinError(error), res, next);
+    } finally {
+      if (folder) await fsp.rm(folder, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  router.post('/again', async (req, res, next) => {
+    try {
+      const { invite, deviceId, name } = req.body || {};
+      res.json(successResponse(await rejoinWithInvite({ invite, deviceId, deviceName: name || null })));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  return router;
+}
+
+export function syncRouter() {
+  const router = express.Router();
+  router.use(deviceContext());
+
+  router.get('/hello', (req, res) => {
+    res.json(
+      successResponse({
+        pharmacy: { code: req.pharmacy.code, name: req.pharmacy.name },
+        device: publicDevice(req.device),
+        serverTime: new Date().toISOString(),
+      })
+    );
+  });
+
+  return router;
+}

@@ -390,6 +390,30 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   `withoutCapture`; on the cloud, a PC's changes inside `withOrigin`. The test harness turns
   capture on (`capture: false` to leave it off), so every test's writes go through the
   triggers. pms-migrate never copies `sync_outbox` or `sync_state`.
+- Joining the cloud with an invite code (cloud phase 3 step 2): Adurofie makes the invite
+  (`npm run cloud:pharmacy -- invite --code <pharmacy code>`; directory table `invites`, only
+  the code's SHA-256, 7 days, used once, `src/db/directory/invites.js`). On the main PC,
+  Settings > Cloud (`routes/cloud.js`, `services/cloudLink.js`, permission
+  `settings.manage_cloud`, plan feature `cloudSync`) checks it with the cloud
+  (`POST /join/invite`), then copies the database with `copyDatabaseForCloud` (backups.js, job
+  lock `cloud`), turning capture on and emptying the outbox on the same held connection right
+  before the copy, so nothing is missed, and sends it (`PUT /join`, `routes/cloudJoin.js`,
+  `services/cloudJoin.js`: `addPharmacyFromBackup` with `beforeListing`/`alsoInDirectory`, so the
+  plan check runs and the device token is made in the directory transaction that lists it). A
+  4xx refusal = nothing added: the PC stops recording. No answer (or 5xx, or `JOIN_UNDER_WAY`)
+  = unknown: the PC keeps recording and the invite (`cloud-link.json`, state `joining`); trying
+  again either gets its token again (`POST /join/again`, only while none of that PC's tokens
+  has been used) or sends a new copy. The cloud reads every upload to its end before refusing,
+  so the PC always hears a refusal. The link and its token live in `<data>/cloud-link.json`,
+  never pharmacy.db, and a PC with that file (joined or joining) always records: the start
+  and every restore turn capture on whatever the data says (`recordsForCloud` in
+  `sync/cloudLinkFile.js`; a backup from before it joined has it off; tested in
+  `test/cloudRecordingRestore.test.js`). Sync requests send the token (`Authorization: Bearer`,
+  `middleware/deviceContext.js`, directory table `devices` with the branches the PC writes
+  for); `GET /api/v1/sync/hello` is the only one so far. The cloud's address is
+  `ADUROFIE_CLOUD_URL` (`electron/cloudServer.js`: none in an installed app until phase 5).
+  `cloudSync` is in `NOT_YET_RECORDED` (builtinPlans test, e2e) until the owner adds it to
+  the admin platform's catalogue for Enterprise and `npm run plans:snapshot` runs.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;
@@ -1083,6 +1107,7 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
     TZ variable set from Git Bash on Windows.
 - `src/main.jsx` still initialises the legacy Dexie/IndexedDB database
   (`src/services/database/db.js`); the backend is the real data store.
-- There is no `/api/v1/sync` any more (1.5.0): its last read-only routes were unused, and
-  its writes went in 1.3.0. Never add raw table access: it bypasses permissions, plan
-  features, plan limits and the money conversion.
+- The desktop backend has no `/api/v1/sync` any more (1.5.0): its last read-only routes were
+  unused, and its writes went in 1.3.0. The cloud's `/api/v1/sync` (phase 3, above) is for
+  linked PCs' device tokens only. Never add raw table access for the app: it bypasses
+  permissions, plan features, plan limits and the money conversion.

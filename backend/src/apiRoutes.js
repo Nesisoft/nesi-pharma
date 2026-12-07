@@ -38,6 +38,7 @@ import feedbackRoutes from './routes/feedback.js';
 import backupsRoutes from './routes/backups.js';
 import attachmentsRoutes from './routes/attachments.js';
 import networkRoutes from './routes/network.js';
+import cloudRoutes from './routes/cloud.js';
 
 // [path under /api/v1, router], in the order they are mounted
 export const API_ROUTES = Object.freeze([
@@ -75,6 +76,7 @@ export const API_ROUTES = Object.freeze([
   ['feedback', feedbackRoutes],
   ['backups', backupsRoutes],
   ['network', networkRoutes],
+  ['cloud', cloudRoutes],
 ]);
 
 /** Mount the API's routes, leaving out those named in leaveOut */

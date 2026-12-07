@@ -65,16 +65,15 @@ export async function findPharmacy(code, { at = Date.now() } = {}) {
 /**
  * List a pharmacy whose database is ready (adding one: roadmap section 8,
  * phase 2 step 3). 400 for a code or database name that can't be used, 409
- * for one already listed.
+ * for one already listed. conn: the directory, or a transaction on it.
  */
-export async function addPharmacy({ code, name, organizationId, databaseName, status = 'active' }) {
+export async function addPharmacy({ code, name, organizationId, databaseName, status = 'active' }, conn = openDirectory()) {
   const normal = normalizePharmacyCode(code);
   const problem = pharmacyCodeProblem(normal);
   if (problem) throw new ApiError(400, 'VALIDATION_ERROR', problem);
   if (!DATABASE_NAME.test(String(databaseName))) throw new ApiError(400, 'VALIDATION_ERROR', 'Not a database name');
   if (!organizationId) throw new ApiError(400, 'VALIDATION_ERROR', "The pharmacy's organization is needed");
   if (!PHARMACY_STATUSES.includes(status)) throw new ApiError(400, 'VALIDATION_ERROR', 'Unknown status');
-  const conn = openDirectory();
   const taken = await conn('pharmacies').where('code', normal).orWhere('database_name', databaseName).first('code');
   if (taken) {
     throw new ApiError(409, 'PHARMACY_TAKEN', taken.code === normal ? `The code ${normal} is taken` : 'That database is already listed');

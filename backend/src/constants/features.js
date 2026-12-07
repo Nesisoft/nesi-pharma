@@ -47,6 +47,9 @@ export const FEATURE_MODULES = {
   // (LAN, roadmap section 8; Professional and Enterprise), as many as the
   // plan's maxPcs allows
   MULTI_PC: 'multiPc',
+  // The cloud (roadmap section 8; Enterprise only, owner's decision): the main
+  // PC joins with an invite code and its branches sync with the cloud
+  CLOUD_SYNC: 'cloudSync',
 };
 
 // The plan features this app implements. The admin platform's feature

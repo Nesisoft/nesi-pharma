@@ -65,6 +65,7 @@ export const FEATURE_LABELS = {
 	salesAnalytics: "Sales Analytics",
 	backupRestore: "Backup & Restore",
 	multiPc: "Multi-PC (LAN)",
+	cloudSync: "Cloud Sync",
 };
 
 export const featureLabel = (key) =>
