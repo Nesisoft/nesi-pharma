@@ -18,6 +18,7 @@ import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import { testsRunOnPostgres, postgresOnly } from './postgresTestDatabase.js';
 import { makeTempDir, removeDir, buildPharmacyDatabase, editFile } from './backupFixtures.js';
+import { licenceToken, FULL_PLAN, TEST_KID, TEST_PUBLIC_KEY } from './licenceSigning.js';
 
 const BACKEND_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -90,6 +91,8 @@ describe('Pharmacies joining the cloud', { skip: postgresOnly('the cloud server 
   }
 
   before(async () => {
+    // Licences signed by this test run's key, as the licence server signs them
+    (await import('../src/services/licenceToken.js')).trustLicencePublicKeysForTests({ [TEST_KID]: TEST_PUBLIC_KEY });
     cloud = await import('../src/services/cloudPharmacies.js');
     directory = await import('../src/db/directory/directory.js');
     pharmacies = await import('../src/db/pharmacyDatabases.js');
@@ -97,6 +100,15 @@ describe('Pharmacies joining the cloud', { skip: postgresOnly('the cloud server 
     const { createCloudApp } = await import('../src/cloud.js');
 
     backups.alpha = await desktopBackup('Alpha Pharmacy', { products: 3 });
+    // Alpha's main PC activated a licence: signed for that PC
+    editFile(backups.alpha.file, (c) => {
+      const stamp = new Date().toISOString();
+      const key = 'ALPH-AMAI-NPCK-EY00-0001';
+      c.prepare(
+        `INSERT INTO licenses (id, organization_id, license_key, tier, plan_code, status, activated_at, features, limits, licence_token, created_at, updated_at)
+         VALUES (?, ?, ?, 'professional', 'professional', 'active', ?, '{}', '{}', ?, ?, ?)`
+      ).run('alpha-licence', backups.alpha.owner.organizationId, key, stamp, licenceToken({ licenseKey: key, deviceId: 'alpha-main-pc', plan: 'professional', features: FULL_PLAN }), stamp, stamp);
+    });
     backups.bravo = await desktopBackup('Bravo Pharmacy');
     backups.noCode = await desktopBackup('No Code Pharmacy', { branchCode: null });
     backups.two = await desktopBackup('Two Pharmacies');
@@ -127,7 +139,7 @@ describe('Pharmacies joining the cloud', { skip: postgresOnly('the cloud server 
   it('adds a pharmacy from its desktop backup, which then signs in with its code', async () => {
     const lines = [];
     const manifestPath = path.join(DIR, 'alpha-manifest.json');
-    const { pharmacy, manifest } = await cloud.addPharmacyFromBackup({
+    const { pharmacy, manifest, plan } = await cloud.addPharmacyFromBackup({
       code: ' Alpha-One ',
       source: backups.alpha.file,
       manifestPath,
@@ -149,9 +161,19 @@ describe('Pharmacies joining the cloud', { skip: postgresOnly('the cloud server 
     assert.equal(products.status, 200);
     assert.deepEqual(products.body.data.map((product) => product.name).sort(), [1, 2, 3].map((n) => `Alpha Pharmacy product ${n}`));
 
-    // Another, under a name of the operator's
+    // Its plan on the cloud: its main PC's licence, signed for that PC
+    assert.equal(plan.source, 'licence');
+    assert.equal(plan.planCode, 'professional');
+    assert.equal(plan.trust.state, 'signed');
+    assert.ok(manifest.notes.includes("The main PC's licence was copied: the cloud uses its plan until its lease ends (60 days after the main PC's last licence check)."));
+    const licence = await call('GET', '/licenses/current', { code: 'alpha-one', token });
+    assert.equal(licence.body.data.entitlement.source, 'licence');
+    assert.equal(licence.body.data.entitlement.trust.until, plan.trust.until);
+
+    // Another, under a name of the operator's; no licence in its backup
     const bravo = await cloud.addPharmacyFromBackup({ code: 'bravo', name: 'Bravo Kumasi', source: backups.bravo.file });
     assert.equal(bravo.pharmacy.name, 'Bravo Kumasi');
+    assert.deepEqual(bravo.plan, { source: 'free', planCode: 'basic', trust: null });
     await signIn('bravo');
   });
 
@@ -239,6 +261,7 @@ describe('Pharmacies joining the cloud', { skip: postgresOnly('the cloud server 
   it('is run from the command line: add, list, suspend, activate and update', async () => {
     let run = await cloudPharmacyCommand(['add', '--code', 'charlie', '--from', backups.bravo.file, '--name', 'Charlie Tema', '--manifest', path.join(DIR, 'charlie.json')]);
     assert.equal(run.code, 0, run.stderr);
+    assert.match(run.stdout, /^Plan on the cloud: the free plan \(no licence in the backup\)$/m);
     assert.match(run.stdout, /Done: charlie is on the cloud/);
     assert.ok(fs.existsSync(path.join(DIR, 'charlie.json')));
 

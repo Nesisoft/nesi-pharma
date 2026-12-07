@@ -35,6 +35,7 @@ import {
   toAppFeatures,
 } from '@/config/features';
 import { builtinPlan } from '@/config/builtinPlans';
+import { setCloud } from '../../api/cloud';
 
 // A licence token as the licence server signs one ("v1.<payload>.<signature>";
 // the app only passes it on, the backend checks the signature)
@@ -586,6 +587,31 @@ describe('License service', () => {
           expect(ended.message).not.toMatch(/this PC/i);
         } finally {
           delete window.electronAPI;
+        }
+      });
+
+      it("speaks of the main PC's licence on the cloud, which counts there until its confirmation runs out", () => {
+        setCloud(true);
+        try {
+          const [soon] = licenceWarnings(trusted('signed', '2026-11-21T12:00:00.000Z'), now);
+          expect(soon).toMatchObject({ kind: 'licence_lease_ending', severity: 'warning', daysLeft: 10, dismissible: true });
+          expect(soon.message).toMatch(
+            /^The main PC's licence hasn't been confirmed for a while\. Features outside the free plan switch off on the cloud on .+ \(in 10 days\), unless the main PC checks its licence before then\.$/
+          );
+          expect(licenceWarnings(trusted('signed', '2026-12-31T12:00:00.000Z'), now)).toEqual([]);
+          for (const [state, kind, text] of [
+            ['unsigned', 'licence_unconfirmed', /^The licence server hasn't confirmed the main PC's licence yet/],
+            ['lease_ended', 'licence_lease_ended', /^The main PC's licence was last confirmed on /],
+            ['invalid', 'licence_invalid', /could not be checked, .+ Contact Adurofie support\.$/],
+          ]) {
+            const [warning] = licenceWarnings(trusted(state, '2026-11-01T00:00:00.000Z'), now);
+            expect(warning).toMatchObject({ kind, severity: 'error', dismissible: false });
+            expect(warning.message).toMatch(text);
+            expect(warning.message).toMatch(/features outside the free plan are switched off on the cloud/);
+            expect(warning.message).not.toMatch(/this PC/i);
+          }
+        } finally {
+          setCloud(false);
         }
       });
 

@@ -10,9 +10,10 @@
  *   includes Multi-PC (LAN), from a PC on the same version (major.minor) as
  *   the main PC (X-App-Version). Users then sign in as on the main PC.
  * - mainPcOnly: what only makes sense on the main PC itself (its backups and
- *   their folders, the licence bound to it, sharing and pairing).
+ *   their folders, the licence bound to it, sharing and pairing), so refused
+ *   on the cloud server too (roadmap section 8).
  */
-import db from '../config/database.js';
+import db, { isCloudServer } from '../config/database.js';
 import { getNetworkIdentity } from '../services/networkCertificate.js';
 import { deviceForToken, noteDeviceSeen } from '../services/networkPairing.js';
 import { planIncludes } from './features.js';
@@ -94,8 +95,16 @@ export function networkGate(conn = db) {
   };
 }
 
-/** Refuses requests from the shop network: only the main PC may do this */
+/**
+ * Refuses requests from the shop network, and every request on the cloud
+ * server: only the main PC may do this
+ */
 export function mainPcOnly(req, res, next) {
+  if (isCloudServer) {
+    return res
+      .status(403)
+      .json(errorResponse('MAIN_PC_ONLY', "This is done on the pharmacy's main PC (the desktop app), not on the cloud."));
+  }
   if (!req.fromNetwork) return next();
   return res.status(403).json(errorResponse('MAIN_PC_ONLY', 'This can only be done on the main PC.'));
 }

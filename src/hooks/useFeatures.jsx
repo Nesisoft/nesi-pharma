@@ -11,6 +11,7 @@ import {
   finishPendingActivation,
   runLicenceCheck,
 } from '@/services/license';
+import { isCloud } from '@/api/cloud';
 
 const FeaturesContext = createContext(null);
 
@@ -56,7 +57,9 @@ export function FeaturesProvider({ children }) {
         if (!cancelled) setLoading(false);
       }
 
-      // Then, in the background (nobody waits for these):
+      // Then, in the background (nobody waits for these). Not on the cloud:
+      // its licence is the main PC's, which activates and checks it
+      if (isCloud()) return;
       // - a licence an admin activated but this PC could not save yet
       if (isAdmin) {
         try {

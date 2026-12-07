@@ -21,6 +21,7 @@ import bcrypt from 'bcryptjs';
 import { testsRunOnPostgres, postgresOnly, createPostgresTestDatabase } from './postgresTestDatabase.js';
 import { normalizePharmacyCode, pharmacyCodeProblem, PHARMACY_CODE_PATTERN } from '../src/constants/pharmacyCodes.js';
 import { cloudConfig, DATABASE_NAME } from '../src/config/databaseConfig.js';
+import { licenceToken, FULL_PLAN, TEST_KID, TEST_PUBLIC_KEY } from './licenceSigning.js';
 
 // The cloud's settings before the backend loads (in before(), below):
 // src/config/database.js decides at load whether it is the cloud server
@@ -33,6 +34,7 @@ if (DATA_DIR) {
 }
 
 const PASSWORDS = { alpha: 'Alpha-password-1', bravo: 'Bravo-password-2' };
+const DAY = 24 * 60 * 60 * 1000;
 
 describe('Pharmacy codes', () => {
   it('takes 3 to 30 lowercase letters, digits and single hyphens, starting with a letter', () => {
@@ -163,7 +165,10 @@ describe('The cloud server', { skip: postgresOnly('the cloud server runs on Post
       database: await import('../src/config/database.js'),
       helpers: await import('../src/utils/helpers.js'),
       cloud: await import('../src/cloud.js'),
+      licenceCheck: await import('../src/services/licenceCheck.js'),
     };
+    // Licences signed by this test run's key, as the licence server signs them
+    (await import('../src/services/licenceToken.js')).trustLicencePublicKeysForTests({ [TEST_KID]: TEST_PUBLIC_KEY });
     directory = await import('../src/db/directory/directory.js');
     pharmacies = await import('../src/db/pharmacyDatabases.js');
     await directory.migrateDirectory();
@@ -260,14 +265,167 @@ describe('The cloud server', { skip: postgresOnly('the cloud server runs on Post
   it('answers its health without a code, and has no desktop-only routes', async () => {
     const health = await fetch(`${baseUrl}/health`);
     assert.equal(health.status, 200);
-    assert.equal((await health.json()).success, true);
+    assert.deepEqual(Object.keys(await health.json()).filter((key) => key !== 'timestamp'), ['success', 'cloud', 'message']);
     for (const route of ['/backups', '/network/status']) {
       const answer = await call('GET', route, { code: 'alpha', token: tokens.alpha });
       assert.equal(answer.status, 404, route);
       assert.equal(answer.body.error.code, 'NOT_FOUND');
     }
-    // The first-run wizard isn't on the cloud
-    assert.equal((await call('GET', '/setup/status', { code: 'alpha' })).status, 404);
+  });
+
+  it('tells the app it is on the cloud, and has no first-run wizard', async () => {
+    for (const code of [undefined, 'alpha']) {
+      const status = await call('GET', '/setup/status', { code });
+      assert.equal(status.status, 200);
+      assert.deepEqual(status.body.data, { status: 'READY', initialized: true, cloud: true });
+      for (const [method, route] of [['POST', '/setup/initialize'], ['GET', '/setup/requirements'], ['POST', '/setup/restore']]) {
+        const refused = await call(method, route, { code, body: method === 'POST' ? { organization: { name: 'Another' } } : undefined });
+        assert.equal(refused.status, 404, route);
+        assert.equal(refused.body.error.code, 'NOT_ON_CLOUD');
+        assert.match(refused.body.error.message, /desktop app only/);
+      }
+    }
+    assert.deepEqual(await databaseOf('alpha')('organizations').pluck('name'), ['alpha pharmacy']);
+  });
+
+  // Alpha's main PC's licence (its key, a plan with limits), as a backup brings it
+  const ALPHA_KEY = 'ALPH-AMAI-NPCK-EY00-0001';
+  const PROFESSIONAL = { ...FULL_PLAN, maxUsers: 10, maxBranches: 3, maxProducts: -1 };
+
+  async function giveAlphaLicence(signing = {}) {
+    const { generateId, now } = backend.helpers;
+    const conn = databaseOf('alpha');
+    await conn('licenses').delete();
+    await conn('licenses').insert({
+      id: generateId(),
+      organization_id: rows.alpha.organization_id,
+      license_key: ALPHA_KEY,
+      tier: 'professional',
+      plan_code: 'professional',
+      status: 'active',
+      activated_at: now(),
+      features: JSON.stringify(PROFESSIONAL),
+      limits: '{}',
+      licence_token: licenceToken({ licenseKey: ALPHA_KEY, deviceId: 'alpha-main-pc', plan: 'professional', tier: 'PROFESSIONAL', features: PROFESSIONAL, ...signing }),
+      created_at: now(),
+      updated_at: now(),
+    });
+    // The plan's features, as the main PC switched them on at activation
+    const switches = Object.fromEntries(Object.entries(PROFESSIONAL).filter(([key]) => !key.startsWith('max')));
+    await backend.licenceCheck.writeSetting(conn, rows.alpha.organization_id, backend.licenceCheck.FEATURE_CONFIG_KEY, switches);
+  }
+
+  const licenceOf = async (code) => (await call('GET', '/licenses/current', { code, token: tokens[code] })).body.data;
+  const featuresOf = async (code) => (await call('GET', '/licenses/features', { code, token: tokens[code] })).body.data.features;
+
+  it("gives each pharmacy its main PC's plan, whichever PC the licence was signed for", async () => {
+    await giveAlphaLicence();
+
+    const { entitlement } = await licenceOf('alpha');
+    assert.equal(entitlement.source, 'licence');
+    assert.equal(entitlement.planCode, 'professional');
+    assert.equal(entitlement.trust.state, 'signed');
+    assert.ok(Date.parse(entitlement.trust.until) > Date.now() + 59 * DAY);
+    assert.equal((await featuresOf('alpha')).advancedReporting, true);
+    const limits = (await call('GET', '/licenses/limits', { code: 'alpha', token: tokens.alpha })).body.data;
+    assert.equal(limits.users.limit, 10);
+    assert.equal(limits.branches.limit, 3);
+    assert.equal(limits.products.limit, -1);
+
+    // Bravo's backup had no licence: the free plan
+    assert.equal(await licenceOf('bravo'), null);
+    const bravoLimits = (await call('GET', '/licenses/limits', { code: 'bravo', token: tokens.bravo })).body.data;
+    assert.equal(bravoLimits.planCode, 'basic');
+    assert.notEqual(bravoLimits.users.limit, 10);
+
+    // The cloud has no PC of its own: no device id was made for it
+    assert.equal(fs.existsSync(path.join(DATA_DIR, 'device-id.json')), false);
+  });
+
+  it("doesn't count a licence whose lease ended, or one signed for another key", async () => {
+    await giveAlphaLicence({ iat: new Date(Date.now() - 61 * DAY) });
+    let { entitlement } = await licenceOf('alpha');
+    assert.equal(entitlement.source, 'unconfirmed');
+    assert.equal(entitlement.trust.state, 'lease_ended');
+    assert.equal((await featuresOf('alpha')).advancedReporting, false);
+
+    await giveAlphaLicence({ licenseKey: 'OTHE-RPHA-RMAC-YKEY-0002' });
+    ({ entitlement } = await licenceOf('alpha'));
+    assert.equal(entitlement.source, 'unconfirmed');
+    assert.equal(entitlement.trust.state, 'invalid');
+    assert.equal((await featuresOf('alpha')).advancedReporting, false);
+  });
+
+  it('leaves activating, deactivating and checking the licence to the main PC', async () => {
+    await giveAlphaLicence();
+    for (const [method, route, body] of [
+      ['POST', '/licenses/store', { license_key: ALPHA_KEY, licence_token: 'v1.x.y' }],
+      ['POST', '/licenses/clear', {}],
+      ['GET', '/licenses/device'],
+    ]) {
+      const refused = await call(method, route, { code: 'alpha', token: tokens.alpha, body });
+      assert.equal(refused.status, 403, route);
+      assert.equal(refused.body.error.code, 'MAIN_PC_ONLY');
+      assert.match(refused.body.error.message, /main PC \(the desktop app\), not on the cloud/);
+    }
+
+    // A check is answered at once: done, by the main PC
+    const checked = await call('POST', '/licenses/check', { code: 'alpha', token: tokens.alpha, body: { force: true } });
+    assert.equal(checked.status, 200);
+    assert.equal(checked.body.data.checking, false);
+    assert.equal(checked.body.data.result.outcome, 'cloud');
+    assert.equal(checked.body.data.result.changed, false);
+    assert.equal(checked.body.data.licence.planCode, 'professional');
+    const state = await call('GET', '/licenses/check', { code: 'bravo', token: tokens.bravo });
+    assert.equal(state.body.data.result.outcome, 'cloud');
+    assert.equal(state.body.data.licence, null);
+
+    const row = await databaseOf('alpha')('licenses').first();
+    assert.equal(row.status, 'active');
+    assert.equal(row.last_checked_at, null);
+    assert.equal((await licenceOf('alpha')).entitlement.source, 'licence');
+  });
+
+  it('serves the web build at /, beside the API', async () => {
+    async function listen(app) {
+      const listening = await new Promise((resolve) => {
+        const started = app.listen(0, '127.0.0.1', () => resolve(started));
+      });
+      return { url: `http://127.0.0.1:${listening.address().port}`, close: () => new Promise((resolve) => listening.close(resolve)) };
+    }
+    const webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adurofie-web-'));
+    fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><title>Adurofie cloud test page</title>');
+    fs.mkdirSync(path.join(webDir, 'assets'));
+    fs.writeFileSync(path.join(webDir, 'assets', 'index-abc123.js'), 'console.log("app")');
+
+    const web = await listen(backend.cloud.createCloudApp({ webDir }));
+    const bare = await listen(backend.cloud.createCloudApp({ webDir: path.join(webDir, 'not-built') }));
+    try {
+      const page = await fetch(`${web.url}/`);
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get('content-type'), /text\/html/);
+      assert.equal(page.headers.get('cache-control'), 'no-cache');
+      assert.match(await page.text(), /Adurofie cloud test page/);
+      const script = await fetch(`${web.url}/assets/index-abc123.js`);
+      assert.equal(script.status, 200);
+      assert.equal(await script.text(), 'console.log("app")');
+      // The API as before
+      assert.equal((await (await fetch(`${web.url}/api/v1/health`)).json()).cloud, true);
+      const noCode = await fetch(`${web.url}/api/v1/products`);
+      assert.equal(noCode.status, 400);
+      assert.equal((await noCode.json()).error.code, 'PHARMACY_REQUIRED');
+
+      // Without a web build: the API only
+      const nothing = await fetch(`${bare.url}/`);
+      assert.equal(nothing.status, 404);
+      assert.equal((await nothing.json()).error.code, 'NOT_FOUND');
+    } finally {
+      await web.close();
+      await bare.close();
+      fs.rmSync(webDir, { recursive: true, force: true });
+    }
+    assert.equal(backend.cloud.webAppFolder({ CLOUD_WEB_DIR: webDir }), path.resolve(webDir));
+    assert.equal(backend.cloud.webAppFolder({}), path.resolve(import.meta.dirname, '..', '..', 'dist-cloud'));
   });
 
   it("keeps requests side by side in their own pharmacy's database", async () => {

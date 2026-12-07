@@ -65,6 +65,20 @@ const { addPharmacyFromBackup, prepareEveryPharmacy } = await import('../src/ser
 const here = process.env.INIT_CWD || process.cwd();
 const command = process.argv[2];
 
+const day = (value) => String(value).slice(0, 10);
+
+// The plan the pharmacy has on the cloud, from its main PC's licence
+function planLine({ source, planCode, trust }) {
+  if (source === 'licence') return `${planCode || 'its plan'}, from the main PC's licence until ${day(trust.until)} (its lease)`;
+  if (source === 'free') return 'the free plan (no licence in the backup)';
+  if (source === 'enforced') return "the free plan: the main PC's licence was downgraded by licence enforcement";
+  const why = {
+    lease_ended: `its lease ended on ${trust.until ? day(trust.until) : 'an earlier date'}: the main PC must check its licence`,
+    unsigned: 'the licence server has not signed it yet: the main PC must check its licence',
+  }[trust?.state] || 'it could not be checked';
+  return `the free plan: the main PC's licence doesn't count yet (${why})`;
+}
+
 async function add() {
   const code = option('code');
   const from = option('from') ? path.resolve(here, option('from')) : null;
@@ -72,7 +86,7 @@ async function add() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const manifestPath = path.resolve(here, option('manifest') || `pms-migrate-${code}-${stamp}.json`);
   if (!fs.existsSync(path.dirname(manifestPath))) stop(`The folder for the manifest doesn't exist: ${path.dirname(manifestPath)}`);
-  const { pharmacy, manifest } = await addPharmacyFromBackup({
+  const { pharmacy, manifest, plan } = await addPharmacyFromBackup({
     code,
     name: option('name'),
     source: from,
@@ -81,6 +95,7 @@ async function add() {
     log: (line) => console.log(line),
   });
   for (const note of manifest.notes) console.log(`Note: ${note}`);
+  console.log(`Plan on the cloud: ${planLine(plan)}`);
   console.log(`Done: ${pharmacy.code} is on the cloud. Manifest: ${manifestPath}`);
 }
 

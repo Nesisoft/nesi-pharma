@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createMockUser } from '../../test/utils';
+import { setCloud } from '../../api/cloud';
 import {
   login,
   logout,
@@ -97,6 +98,41 @@ describe('Auth Service', () => {
       });
 
       expect((await login('user', 'password')).passwordResetRequired).toBe(true);
+    });
+  });
+
+  describe('login on the cloud (api/cloud.js)', () => {
+    const signedIn = () => ({ data: { token: 'token', user: createMockUser(), permissions: [], organization: {}, branch: {} } });
+
+    afterEach(() => setCloud(false));
+
+    it('keeps the pharmacy code typed, for every request after and the next sign-in', async () => {
+      setCloud(true);
+      api.auth.login.mockResolvedValue(signedIn());
+
+      await login('admin', 'password123', { pharmacyCode: '  Agnes-Pharmacy ' });
+
+      expect(localStorage.setItem).toHaveBeenCalledWith('pharmacy_code', 'agnes-pharmacy');
+      expect(api.auth.login).toHaveBeenCalledWith('admin', 'password123');
+      expect(localStorage.setItem).toHaveBeenCalledWith('auth_token', 'token');
+    });
+
+    it("refuses a code that can't be one, without asking the server", async () => {
+      setCloud(true);
+
+      await expect(login('admin', 'password123', {})).rejects.toThrow('Enter the pharmacy code');
+      await expect(login('admin', 'password123', { pharmacyCode: 'ab' })).rejects.toThrow('A pharmacy code has 3 to 30 characters');
+      expect(api.auth.login).not.toHaveBeenCalled();
+      expect(localStorage.setItem).not.toHaveBeenCalled();
+    });
+
+    it('needs no code off the cloud', async () => {
+      api.auth.login.mockResolvedValue(signedIn());
+
+      await login('admin', 'password123');
+
+      expect(api.auth.login).toHaveBeenCalledWith('admin', 'password123');
+      expect(localStorage.setItem).not.toHaveBeenCalledWith('pharmacy_code', expect.anything());
     });
   });
 

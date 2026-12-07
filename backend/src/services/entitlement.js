@@ -12,6 +12,11 @@
  *   or edited): 'unconfirmed', the free plan, plus backups when its stored
  *   plan had them (backups keep running, as when downgraded).
  *
+ * On the cloud server a pharmacy's licence is its main PC's, signed for that
+ * PC (owner's decision 2026-12-07, roadmap section 8): it counts there with
+ * its lease running, whichever PC it names. Pharmacies can't edit the cloud's
+ * databases, and the cloud has no PC of its own to sign a licence for.
+ *
  * Settings > Features can switch features off, and on again only within
  * this (routes/systemSettings.js clamps feature_config to it). What the app
  * and the backend use is feature_config clamped to this as well
@@ -22,6 +27,7 @@ import { APP_FEATURE_KEYS, planLimits, toAppFeatures } from '../constants/featur
 import { readFreePlan } from './freePlan.js';
 import { checkLicenceToken } from './licenceToken.js';
 import { getDeviceId } from './deviceId.js';
+import { isCloudServer } from '../config/database.js';
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -50,9 +56,11 @@ export function activeLicence(conn, organizationId) {
  * unsigned (no token yet), other_device (signed for another PC: a backup
  * restored here), lease_ended (no valid licence check for 60 days),
  * invalid (not signed by the licence server, or for another key).
+ * anyDevice (the cloud server's default): whichever PC it was signed for,
+ * so never other_device; this PC's device id isn't read then.
  */
-export function licenceTrust(licence, { deviceId = getDeviceId(), now = Date.now() } = {}) {
-  const check = checkLicenceToken(licence?.licence_token, { licenseKey: licence?.license_key, deviceId, now });
+export function licenceTrust(licence, { anyDevice = isCloudServer, deviceId = anyDevice ? null : getDeviceId(), now = Date.now() } = {}) {
+  const check = checkLicenceToken(licence?.licence_token, { licenseKey: licence?.license_key, deviceId, anyDevice, now });
   if (check.valid) return { state: 'signed', until: check.until, claims: check.claims };
   const state = check.reason === 'missing'
     ? 'unsigned'

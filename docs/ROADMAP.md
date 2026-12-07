@@ -357,7 +357,8 @@ Owner's decisions (2026-12-07), phase 2:
      (with the money and document number checks the desktop runs at each start). Done, below.
   4. Cloud sign-in with the pharmacy code, and each pharmacy's plan from its main PC's licence
      (a licence signed for another PC counts there). No first-run wizard on the cloud, and no
-     backups or PC licence check there: those are about one PC's database file.
+     backups or PC licence check there: those are about one PC's database file. Done, below.
+     This finishes phase 2.
 - **Records a request names** (phase 2 step 1, done, `backend/src/services/ownRecords.js`):
   - The gaps were held carts changed or deleted by id without checking whose they were, an
     admin's cart cleanup reaching every pharmacy, and purchase orders, goods receipts,
@@ -377,8 +378,7 @@ Owner's decisions (2026-12-07), phase 2:
     after 10 minutes unused.
   - It serves the desktop app's API, without backups, the shop network and the first-run
     wizard.
-  - Until step 4, plans there are the free plan (the licence is signed for the main PC).
-    Photos and scans of every pharmacy share one folder (named by their content, so a pharmacy
+  - Photos and scans of every pharmacy share one folder (named by their content, so a pharmacy
     reaches only the files its own database names); a folder per pharmacy comes with hosting
     (phase 5).
 - **Adding a pharmacy and updating every pharmacy's database** (phase 2 step 3, done;
@@ -396,6 +396,28 @@ Owner's decisions (2026-12-07), phase 2:
     that comes first does its own. A pharmacy whose database can't be updated or checked is
     refused (503) and tried again at its next request; the others go on.
   - Photos and scans aren't copied (pms-migrate counts them): they join with sync or hosting.
+- **Cloud sign-in and each pharmacy's plan** (phase 2 step 4, done):
+  - The app runs in a browser on the cloud: `npm run build:cloud` (at the top of the
+    repository) builds it into `dist-cloud/`, and the cloud server serves it at `/`
+    (`CLOUD_WEB_DIR` names another folder), so the API is on the same address.
+  - The app's first request, the setup status, tells it it is on the cloud. Its sign-in then
+    asks for the pharmacy code above the username and password, starting with the code this
+    browser used last, and every request after sends it. A code that can't be one is refused
+    before anything is sent; one no pharmacy has, or a suspended pharmacy, gets the server's
+    answer.
+  - No first-run wizard there: its routes answer that a pharmacy joins from its main PC's
+    backup.
+  - Each pharmacy's plan is its main PC's licence, copied with its backup: it counts on the
+    cloud while its lease runs (60 days after the main PC's last licence check), whichever PC
+    it was signed for, and still only for its own licence key. A lease that ended, or a licence
+    that can't be checked, is the free plan there, as on a PC. `add` says which plan the
+    pharmacy gets.
+  - Activating, deactivating and checking the licence stay on the main PC: the cloud refuses
+    them, and its licence check answers at once that the main PC does it. Settings there has
+    no Backup & Restore or LAN tab, and its License tab says the licence is the main PC's and
+    until when it counts.
+  - Until sync (phase 3) sends the main PC's renewed licence, a pharmacy's plan on the cloud
+    lasts until the lease copied with its backup ends.
 
 ## 9. Electron vs Tauri vs Kotlin
 

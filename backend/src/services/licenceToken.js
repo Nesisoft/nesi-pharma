@@ -89,8 +89,11 @@ const time = (value) => {
  * - other_device: signed for another PC (a backup restored here);
  * - lease_ended: this PC hasn't had a valid licence check since `until`.
  * A PC clock set before the token was issued counts as the time it was issued.
+ *
+ * anyDevice: good for whichever PC it was signed for (the cloud server, which
+ * uses the main PC's licence: services/entitlement.js licenceTrust).
  */
-export function checkLicenceToken(token, { licenseKey, deviceId, now = Date.now() } = {}) {
+export function checkLicenceToken(token, { licenseKey, deviceId, anyDevice = false, now = Date.now() } = {}) {
   const read = readSignedToken(token);
   if (!read.claims) return { valid: false, reason: read.reason };
   const { claims } = read;
@@ -101,7 +104,7 @@ export function checkLicenceToken(token, { licenseKey, deviceId, now = Date.now(
   }
   const result = { claims, until: new Date(until).toISOString() };
   if (claims.khash !== licenceKeyHash(licenseKey)) return { ...result, valid: false, reason: 'other_licence' };
-  if (!deviceId || claims.dev !== deviceId) return { ...result, valid: false, reason: 'other_device' };
+  if (!anyDevice && (!deviceId || claims.dev !== deviceId)) return { ...result, valid: false, reason: 'other_device' };
   const at = Math.max(Number(now instanceof Date ? now.getTime() : now), issued);
   if (at >= until) return { ...result, valid: false, reason: 'lease_ended' };
   return { ...result, valid: true };
