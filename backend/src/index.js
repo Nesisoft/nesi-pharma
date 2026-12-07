@@ -14,41 +14,8 @@ const log = createLogger("server");
 import setupRoutes from "./routes/setup.js";
 import { setupGuard } from "./middleware/setupGuard.js";
 
-// Import routes
-import authRoutes from "./routes/auth.js";
-import organizationsRoutes from "./routes/organizations.js";
-import branchesRoutes from "./routes/branches.js";
-import usersRoutes from "./routes/users.js";
-import productCategoriesRoutes from "./routes/productCategories.js";
-import productsRoutes from "./routes/products.js";
-import inventoryRoutes from "./routes/inventory.js";
-import stockTakesRoutes from "./routes/stockTakes.js";
-import approvalsRoutes from "./routes/approvals.js";
-import supplierReturnsRoutes from "./routes/supplierReturns.js";
-import expensesRoutes from "./routes/expenses.js";
-import recallsRoutes from "./routes/recalls.js";
-import customersRoutes from "./routes/customers.js";
-import suppliersRoutes from "./routes/suppliers.js";
-import purchaseOrdersRoutes from "./routes/purchaseOrders.js";
-import goodsReceiptsRoutes from "./routes/goodsReceipts.js";
-import supplierInvoicesRoutes from "./routes/supplierInvoices.js";
-import supplierPaymentsRoutes from "./routes/supplierPayments.js";
-import salesRoutes from "./routes/sales.js";
-import returnsRoutes from "./routes/returns.js";
-import prescriptionsRoutes from "./routes/prescriptions.js";
-import cashSessionsRoutes from "./routes/cashSessions.js";
-import heldCartsRoutes from "./routes/heldCarts.js";
-import auditLogsRoutes from "./routes/auditLogs.js";
-import reportsRoutes from "./routes/reports.js";
-import licensesRoutes from "./routes/licenses.js";
-import systemSettingsRoutes from "./routes/systemSettings.js";
-import settingsRoutes from "./routes/settings.js";
-import alertsRoutes from "./routes/alerts.js";
-import notificationsRoutes from "./routes/notifications.js";
-import feedbackRoutes from "./routes/feedback.js";
-import backupsRoutes from "./routes/backups.js";
-import attachmentsRoutes from "./routes/attachments.js";
-import networkRoutes from "./routes/network.js";
+// The API's routes (shared with the cloud server, src/cloud.js)
+import { mountApiRoutes, addApiErrorHandlers } from "./apiRoutes.js";
 import { maintenanceGate } from "./middleware/maintenance.js";
 import { networkGate } from "./middleware/network.js";
 import {
@@ -205,75 +172,10 @@ app.use("/api/v1/setup", setupRoutes);
 app.use(setupGuard);
 
 // API Routes (only accessible after setup is complete)
-app.use("/api/v1/auth", authRoutes);
-app.use("/api/v1/organizations", organizationsRoutes);
-app.use("/api/v1/branches", branchesRoutes);
-app.use("/api/v1/users", usersRoutes);
-app.use("/api/v1/product-categories", productCategoriesRoutes);
-app.use("/api/v1/products", productsRoutes);
-app.use("/api/v1/inventory", inventoryRoutes);
-app.use("/api/v1/stock-takes", stockTakesRoutes);
-app.use("/api/v1/approvals", approvalsRoutes);
-app.use("/api/v1/supplier-returns", supplierReturnsRoutes);
-app.use("/api/v1/expenses", expensesRoutes);
-app.use("/api/v1/recalls", recallsRoutes);
-app.use("/api/v1/customers", customersRoutes);
-app.use("/api/v1/suppliers", suppliersRoutes);
-app.use("/api/v1/purchase-orders", purchaseOrdersRoutes);
-app.use("/api/v1/goods-receipts", goodsReceiptsRoutes);
-app.use("/api/v1/supplier-invoices", supplierInvoicesRoutes);
-app.use("/api/v1/supplier-payments", supplierPaymentsRoutes);
-app.use("/api/v1/sales", salesRoutes);
-app.use("/api/v1/returns", returnsRoutes);
-app.use("/api/v1/prescriptions", prescriptionsRoutes);
-app.use("/api/v1/attachments", attachmentsRoutes);
-app.use("/api/v1/cash-sessions", cashSessionsRoutes);
-app.use("/api/v1/held-carts", heldCartsRoutes);
-app.use("/api/v1/audit-logs", auditLogsRoutes);
-app.use("/api/v1/reports", reportsRoutes);
-app.use("/api/v1/licenses", licensesRoutes);
-app.use("/api/v1/system-settings", systemSettingsRoutes);
-app.use("/api/v1/settings", settingsRoutes);
-app.use("/api/v1/alerts", alertsRoutes);
-app.use("/api/v1/notifications", notificationsRoutes);
-app.use("/api/v1/feedback", feedbackRoutes);
-app.use("/api/v1/backups", backupsRoutes);
-app.use("/api/v1/network", networkRoutes);
+mountApiRoutes(app);
 
-// Error handling middleware
-app.use((err, req, res, next) => {
-	const errorLog = req.log || log;
-	errorLog.error({ err, path: req.path, method: req.method }, "Request error");
-	// The whole-pesewa triggers (utils/moneyDb.js) refused an amount: a bug,
-	// reported as one rather than as a database error
-	if (String(err.message).includes("MONEY_NOT_PESEWAS")) {
-		return res.status(500).json({
-			success: false,
-			error: {
-				code: "MONEY_NOT_PESEWAS",
-				message: "An amount could not be saved because it was not in whole pesewas. Nothing was saved. Please report this to Adurofie support.",
-			},
-		});
-	}
-	res.status(err.status || 500).json({
-		success: false,
-		error: {
-			code: err.code || "INTERNAL_ERROR",
-			message: err.message || "An unexpected error occurred",
-		},
-	});
-});
-
-// 404 handler
-app.use((req, res) => {
-	res.status(404).json({
-		success: false,
-		error: {
-			code: "NOT_FOUND",
-			message: `Route ${req.method} ${req.path} not found`,
-		},
-	});
-});
+// The error and 404 answers (apiRoutes.js)
+addApiErrorHandlers(app, log);
 
 let server = null;
 let serverReady = false;
