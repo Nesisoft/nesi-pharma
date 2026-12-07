@@ -204,10 +204,10 @@ and unlocked by the licence tier - not three separate products. Growth then mean
 |---|---|---|
 | Starter (one PC) | Today's model: Electron starts the backend on 127.0.0.1 | SQLite in `%APPDATA%` |
 | Professional (LAN) | The main PC's app (started with Windows, kept running in the tray) serves the same backend to the shop (`HOST=0.0.0.0`); other PCs run the app in "connect to server" mode (discover by mDNS or type the address) | SQLite on the main PC (one backend for every till), PostgreSQL beyond that |
-| Cloud (multi-branch) | The same backend hosted; each branch keeps a local node so it can sell offline and syncs through a transactional outbox | PostgreSQL, strict per-organization scoping |
+| Cloud (multi-branch) | The same backend hosted; each branch keeps a local node so it can sell offline and syncs through a transactional outbox | PostgreSQL, a database per pharmacy |
 
 - Prefer **PostgreSQL over MySQL** for the server and cloud editions (transactional DDL,
-  `SELECT ... FOR UPDATE`, row-level security for tenants, `ilike`). Supporting both
+  `SELECT ... FOR UPDATE`, `ilike`). Supporting both
   doubles the testing for little gain.
 - Never share the SQLite file over a network share; always go through one backend.
 - LAN needs: firewall rule for the port, static IP or hostname, TLS (self-signed
@@ -299,18 +299,17 @@ Owner's decisions (2026-12-03), after LAN:
 
 Owner's decisions (2026-12-04), the cloud design:
 
-- **One shared database** for every pharmacy (chosen over a database per pharmacy): every
-  query filters by pharmacy, with PostgreSQL row-level security as a second guard, and
-  `pms-migrate` gets a mode that adds a pharmacy to it.
+- ~~One shared database for every pharmacy~~: replaced on 2026-12-07 by a database per
+  pharmacy (below).
 - **Hosting: compare quotes when going live.** Until then it is built and tested on a local
   PostgreSQL.
 - **Products and pack sizes are changed once, online, for every branch; each branch sets the
   selling prices of its own stock.** Batch prices are already per branch; pack prices are per
   product today, so they get a price per branch.
-- The plan, five phases (about 14 PRs): (1) branch codes in document numbers, per-branch pack
-  prices; (2) the shared database: scoping, row-level security, settings per pharmacy,
-  `pms-migrate` into it; (3) the outbox, sync, and which data goes where; (4) the owner's
-  online view and reports across branches; (5) the admin platform, hosting, tests, release.
+- The plan, five phases: (1) branch codes in document numbers, per-branch pack prices;
+  (2) a database per pharmacy on the cloud (below); (3) the outbox, sync, and which data goes
+  where; (4) the owner's online view and reports across branches; (5) the admin platform,
+  hosting, tests, release.
 - **Branch codes** (phase 1, done): optional, so a one-PC or LAN pharmacy keeps SL-2026-0001;
   once a branch has one, every kind of document it numbers carries it (SL-ACC-2026-0001, a
   series of its own from 0001; documents numbered per organization take the code of the
@@ -328,6 +327,18 @@ Owner's decisions (2026-12-04), the cloud design:
 
 Owner's decisions (2026-12-07), phase 2:
 
+- **A database per pharmacy on the cloud** (replacing the shared database of 2026-12-04). A
+  shared database needed a pharmacy column on 21 more tables, and migrations run on the desktop
+  app's SQLite too (the schemas must match), so every desktop database would have carried it.
+  With a database each:
+  - the desktop tiers don't change;
+  - no row-level security is needed: a mistake in a query can't reach another pharmacy;
+  - each database holds one pharmacy as on the desktop, so the licence, settings and
+    `database_info` work as they do;
+  - one pharmacy is restored, exported or removed on its own.
+  The costs: each update migrates every pharmacy's database, one after another; each database
+  needs its own connections (opened as needed and closed when idle, then a connection pooler
+  beyond a few hundred pharmacies); figures across every pharmacy need a query per database.
 - **Cloud sign-in: a pharmacy code plus username and password.** The code is chosen when the
   pharmacy joins the cloud and is unique there; usernames stay unique within a pharmacy only.
   Desktop and LAN sign-in don't change.
@@ -335,24 +346,16 @@ Owner's decisions (2026-12-07), phase 2:
   joins and then sent with each sync. The cloud checks it was signed for that pharmacy's
   licence key and that its lease hasn't ended, but not which PC: pharmacies can't edit the
   cloud's database. The admin platform doesn't change.
-- **Phase 2, five PRs:**
-  1. Records a request names are the pharmacy's own (done, below).
-  2. A pharmacy column on the 21 tables without one: sales, sale lines and payments, stock
-     batches and history, refunds, tills, held carts, pack sizes, barcodes, branch pack prices,
-     the purchasing and stock take lines, user permissions, document counters, sessions. It is
-     filled from the parent rows and kept filled on both databases.
-  3. Row-level security on PostgreSQL: each request's pharmacy is set on its connection, and
-     background jobs run pharmacy by pharmacy.
-  4. The shared server:
-     - per-pharmacy state (the licence enforcement date that `database_info` keeps once per
-       database, the background jobs);
-     - no first-run wizard;
-     - the sign-in and plans above.
-     Backups and the PC licence check are about one PC's database file and stay one pharmacy
-     per file.
-  5. `pms-migrate --add`: adds one pharmacy's backup next to the others, refusing one that is
-     already there, renumbering the newest-first tables' `rowid`, and checking that pharmacy's
-     rows only.
+- **Phase 2, the steps:**
+  1. Records a request names are the pharmacy's own (done, below). Still worth having with a
+     database each: it keeps a pharmacy's branches apart, and costs little.
+  2. A small directory database listing each pharmacy (its code, its database, its state), and
+     the server opening the right pharmacy's database for each request (by the pharmacy code
+     at sign-in, by the device at sync).
+  3. Adding a pharmacy (a new database, its backup copied in with `pms-migrate`, which already
+     copies into an empty database) and migrating every pharmacy's database at each update.
+  4. Cloud sign-in with the pharmacy code. No first-run wizard on the cloud, and no backups or
+     PC licence check there: those are about one PC's database file.
 - **Records a request names** (phase 2 step 1, done, `backend/src/services/ownRecords.js`):
   - The gaps were held carts changed or deleted by id without checking whose they were, an
     admin's cart cleanup reaching every pharmacy, and purchase orders, goods receipts,

@@ -307,10 +307,13 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   to refund, a document counter) locks what it read with `lockForUpdate(query)`
   (`dialect.js`, FOR NO KEY UPDATE; nothing on SQLite). A unique index refusing a row is
   `isUniqueViolation(error, { name, columns })`, never an SQLite error code.
-- Records a request names (2026-12-07, roadmap section 8, phase 2): one database can hold
-  several pharmacies (the cloud edition), and a request sends only ids. Every lookup by id takes
-  the organization, or the branch's. A route that saves an id it was sent (a supplier, products,
-  a customer, a category, a purchase order, a goods receipt) checks it first with
+- Records a request names (2026-12-07, roadmap section 8, phase 2): a request sends only ids,
+  so every lookup by id takes the organization, or the branch's. A database holds one pharmacy
+  (on the cloud too: a database per pharmacy, owner's decision 2026-12-07), so this keeps a
+  pharmacy's branches apart and is a second guard; never add a pharmacy column to tables for
+  the cloud (migrations run on the desktop's SQLite too). A route that saves an id it was
+  sent (a supplier, products, a customer, a category, a purchase order, a goods receipt)
+  checks it first with
   `assertOwnRecords(conn, kind, ids, organizationId)` (`backend/src/services/ownRecords.js`),
   and a document's lines with `assertLinesOf` (an order line must be one of that order's).
   Another pharmacy's record is answered as one that doesn't exist: 400 "<What> not found".
