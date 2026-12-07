@@ -8,6 +8,9 @@
  *   npm run cloud:pharmacy -- suspend --code agnes-pharmacy
  *   npm run cloud:pharmacy -- activate --code agnes-pharmacy
  *   npm run cloud:pharmacy -- update
+ *   npm run cloud:pharmacy -- invite --code agnes-pharmacy [--name "Agnes Pharmacy"] [--days 7]
+ *   npm run cloud:pharmacy -- invites
+ *   npm run cloud:pharmacy -- devices --code agnes-pharmacy
  *
  * add       a pharmacy joins from its desktop backup (.db, or an encrypted
  *           .db.enc from the extra folder): a new database, the backup copied
@@ -19,6 +22,12 @@
  * suspend   its requests are refused; activate: allowed again
  * update    every pharmacy's database brought up to this version (the cloud
  *           server's start does it too)
+ * invite    an invite code for a pharmacy to join from its main PC (phase 3:
+ *           Settings > Cloud there sends its data): for that pharmacy code,
+ *           used once, for --days (default 7). The code is shown only now;
+ *           a new invite for the same pharmacy code replaces the last one
+ * invites   the invites that can still be used (their codes aren't kept)
+ * devices   a pharmacy's PCs that sync with the cloud
  *
  * Addresses and secrets come from settings, never the command line (it is
  * kept in the shell's history): PHARMACY_DIRECTORY_URL (DB_CLIENT is postgres
@@ -38,6 +47,9 @@ const USAGE = [
   '  npm run cloud:pharmacy -- suspend --code <code>',
   '  npm run cloud:pharmacy -- activate --code <code>',
   '  npm run cloud:pharmacy -- update',
+  '  npm run cloud:pharmacy -- invite --code <code> [--name <name>] [--days <1-30>]',
+  '  npm run cloud:pharmacy -- invites',
+  '  npm run cloud:pharmacy -- devices --code <code>',
 ].join('\n');
 
 function option(name) {
@@ -60,6 +72,8 @@ if (!cloudConfig()) {
 const directory = await import('../src/db/directory/directory.js');
 const { closePharmacyDatabases } = await import('../src/db/pharmacyDatabases.js');
 const { addPharmacyFromBackup, prepareEveryPharmacy } = await import('../src/services/cloudPharmacies.js');
+const { createInvite, openInvites, INVITE_DAYS } = await import('../src/db/directory/invites.js');
+const { listDevices } = await import('../src/db/directory/devices.js');
 
 // npm runs scripts in backend/: paths are read from where the command was typed
 const here = process.env.INIT_CWD || process.cwd();
@@ -127,7 +141,44 @@ async function update() {
   if (failed) process.exitCode = 1;
 }
 
-const commands = { add, list, suspend: () => setStatus('suspended'), activate: () => setStatus('active'), update };
+async function invite() {
+  const code = option('code');
+  if (!code) stop(`${USAGE}\nMissing --code (the pharmacy code it joins as).`);
+  await directory.migrateDirectory();
+  const made = await createInvite({ pharmacyCode: code, name: option('name'), days: option('days') ?? INVITE_DAYS });
+  console.log(`Invite code: ${made.code}`);
+  console.log(`For: ${made.pharmacyCode}${made.name ? ` (${made.name})` : ''}, until ${made.expiresAt}`);
+  console.log('The pharmacy types it in Settings > Cloud on its main PC. It is shown only now: send it to the pharmacy.');
+}
+
+async function invites() {
+  await directory.migrateDirectory();
+  const rows = await openInvites();
+  if (!rows.length) {
+    console.log('No invites waiting.');
+    return;
+  }
+  for (const row of rows) console.log([row.pharmacy_code, row.name || '', `made ${row.created_at}`, `until ${row.expires_at}`].join('\t'));
+}
+
+async function devices() {
+  const code = option('code');
+  if (!code) stop(`${USAGE}\nMissing --code.`);
+  await directory.migrateDirectory();
+  const pharmacy = await directory.findPharmacy(code);
+  if (!pharmacy) stop(`No pharmacy has the code ${code}.`, 1);
+  const rows = await listDevices(pharmacy.id);
+  if (!rows.length) {
+    console.log('No PCs yet.');
+    return;
+  }
+  for (const row of rows) {
+    const state = row.revokedAt ? `revoked ${row.revokedAt}` : row.lastSeenAt ? `seen ${row.lastSeenAt}` : 'not seen yet';
+    console.log([row.id, row.name || '(no name)', state, `branches: ${row.branchIds.length}`].join('\t'));
+  }
+}
+
+const commands = { add, list, suspend: () => setStatus('suspended'), activate: () => setStatus('active'), update, invite, invites, devices };
 if (!commands[command]) stop(USAGE);
 
 try {

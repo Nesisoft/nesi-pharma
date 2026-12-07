@@ -440,7 +440,7 @@ Owner's decisions (2026-12-07), phase 3 (sync):
   1. Recording every change, in the same transaction (the outbox). Done, below.
   2. Joining with an invite code: the cloud's invites and the PCs it knows (a device token
      picks the pharmacy's database, beside the pharmacy code), Settings > Cloud on the main
-     PC sending its data, the plan's cloud feature.
+     PC sending its data, the plan's cloud feature. Done, below.
   3. Sending a PC's changes up, in order and only once, with its licence; the cloud checks
      each change is the PC's to make and works out supplier balances from every branch.
   4. Fetching the cloud's changes on each PC, and products, packs and categories changed from a
@@ -462,6 +462,28 @@ Owner's decisions (2026-12-07), phase 3 (sync):
     so they aren't sent back to it. Neither side records what its migrations change (each side
     runs them), nor what came from elsewhere.
   - The triggers are made again at each start, from the tables as they are then.
+- **Joining with an invite code** (phase 3 step 2, done; `backend/src/services/cloudLink.js` on
+  the main PC, `cloudJoin.js` on the cloud):
+  - Adurofie makes an invite for a pharmacy code (`npm run cloud:pharmacy -- invite --code
+    <code>`, until the admin platform does it in phase 5). It is used once, runs out after 7
+    days, and only its fingerprint is kept, so the cloud's records alone can't be used to
+    join. A new invite for the same code replaces the last.
+  - On the main PC, Settings > Cloud asks for the code and shows which pharmacy code it joins
+    as before anything is sent. Joining needs the plan's Cloud Sync and a code on every branch.
+  - The data is copied and, in the same moment, the PC starts recording every change, so
+    nothing sold while the copy is sent is missed. The cloud adds the pharmacy only if the main
+    PC's licence includes Cloud Sync, and gives the PC its device token in the same step.
+  - If the cloud refuses, nothing was added and the PC stops recording. If no answer comes,
+    the PC can't tell whether it joined: it keeps recording, and Try Again either gets its
+    token (it had joined) or sends a new copy (it hadn't). The owner can also stop joining.
+  - The token is kept beside the database, never in it, so a backup carries none. Sync
+    requests send it; the cloud knows each PC and the branches it writes for.
+  - A joined PC always records: restoring a backup made before it joined, or starting up,
+    turns recording back on, so nothing changed after a restore is missed.
+  - Installed apps have no cloud address until the cloud is hosted (phase 5): Settings > Cloud
+    says it isn't open yet. Plan feature `cloudSync`: the owner adds it to the admin platform's
+    catalogue, on Enterprise only, then `npm run plans:snapshot` records it.
+  - Photos and scans don't go with the data yet (sending changes, step 3, or hosting).
 
 ## 9. Electron vs Tauri vs Kotlin
 

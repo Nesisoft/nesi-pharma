@@ -8,6 +8,7 @@ import { createLogger } from '../utils/logger.js';
 import { documentNumberIndexNotice, ensureDocumentNumberIndexes } from '../utils/helpers.js';
 import { checkMoneyStorage } from '../utils/moneyDb.js';
 import { pauseCapture, ensureChangeCapture } from '../sync/changeCapture.js';
+import { recordsForCloud } from '../sync/cloudLinkFile.js';
 
 const log = createLogger('database');
 
@@ -104,11 +105,13 @@ export async function initializeDatabase() {
       }
     }
     // Sync's change records (cloud phase 3): the triggers, from the tables as
-    // they are now. Before the backup's starting point below, which counts
-    // every row written after it. The pharmacy keeps working if they can't
-    // be made (sync checks they are there before it sends anything)
+    // they are now, and on for a PC that joined the cloud whatever the data
+    // says (a backup restored from before it joined has them off). Before the
+    // backup's starting point below, which counts every row written after
+    // it. The pharmacy keeps working if they can't be made (sync checks they
+    // are there before it sends anything)
     try {
-      await ensureChangeCapture(db);
+      await ensureChangeCapture(db, recordsForCloud(process.env.DATA_DIR || dataDir) ? { capture: true } : {});
     } catch (error) {
       log.error({ err: error }, "Could not make sync's change records");
     }

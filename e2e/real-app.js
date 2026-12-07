@@ -123,7 +123,7 @@ const LOCKED_PAGES = {
 // `npm run plans:snapshot` records them and the recorded value wins). As in
 // NOT_YET_RECORDED in src/config/__tests__/builtinPlans.test.js, e.g.
 // PROFESSIONAL: { someFeature: true }. Empty: the recorded plans have them all.
-const NOT_YET_RECORDED = {};
+const NOT_YET_RECORDED = { ENTERPRISE: { cloudSync: true } };
 const SIGNING_KEY_FILE =
   process.env.ADUROFIE_LICENCE_SIGNING_KEY_FILE || path.join(os.homedir(), '.adurofie', 'licence-signing-key.pem');
 const HAS_SIGNING_KEY = fs.existsSync(SIGNING_KEY_FILE);

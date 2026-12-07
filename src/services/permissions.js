@@ -120,6 +120,7 @@ export const PERMISSION_LABELS = {
 	"settings.manage_features": "Manage Feature Flags",
 	"settings.manage_backups": "Manage Backups & Restore",
 	"settings.manage_network": "Manage Other PCs (LAN)",
+	"settings.manage_cloud": "Manage the Cloud Connection",
 
 	// Audit
 	"audit.view_logs": "View Audit Logs",
@@ -218,6 +219,7 @@ export const PERMISSION_GROUPS = {
 		"settings.manage_features",
 		"settings.manage_backups",
 		"settings.manage_network",
+		"settings.manage_cloud",
 	],
 	Audit: ["audit.view_logs"],
 };

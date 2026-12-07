@@ -23,8 +23,10 @@
  * PC's licence (services/entitlement.js); activating a licence, its checks
  * and backups stay on the main PC (middleware/network.js mainPcOnly).
  *
- * Still to come (roadmap section 8): sync (phase 3), and what hosting needs
- * (HTTPS, limits: phase 5).
+ * A pharmacy's main PC joins with an invite code from Adurofie and then syncs
+ * with its device token (phase 3; routes/cloudJoin.js). Still to come
+ * (roadmap section 8): sending and fetching changes (phase 3), and what
+ * hosting needs (HTTPS, limits: phase 5).
  */
 import fs from 'fs';
 import path from 'path';
@@ -34,14 +36,16 @@ import { isCloudServer, closeConnections } from './config/database.js';
 import { migrateDirectory } from './db/directory/directory.js';
 import { prepareEveryPharmacy } from './services/cloudPharmacies.js';
 import { pharmacyContext } from './middleware/pharmacyContext.js';
+import { joinRouter, syncRouter } from './routes/cloudJoin.js';
 import { mountApiRoutes, addApiErrorHandlers } from './apiRoutes.js';
 import { successResponse, errorResponse } from './utils/helpers.js';
 import { requestLogger, createLogger, flushLogs } from './utils/logger.js';
 
 const log = createLogger('cloud');
 
-// The desktop's own: its backups (a database file) and its shop network
-export const DESKTOP_ONLY_ROUTES = Object.freeze(['backups', 'network']);
+// The desktop's own: its backups (a database file), its shop network and
+// joining the cloud (Settings > Cloud on the main PC)
+export const DESKTOP_ONLY_ROUTES = Object.freeze(['backups', 'network', 'cloud']);
 
 /** The web build's folder: CLOUD_WEB_DIR, else dist-cloud/ at the top of the repository */
 export function webAppFolder(env = process.env) {
@@ -90,6 +94,11 @@ export function createCloudApp({ webDir = webAppFolder() } = {}) {
   } else {
     log.info({ webDir }, 'No web build to serve (npm run build:cloud): the API only');
   }
+
+  // A pharmacy's PCs: joining with an invite code, then syncing with the
+  // PC's device token (routes/cloudJoin.js), never the pharmacy code
+  app.use('/api/v1/join', joinRouter());
+  app.use('/api/v1/sync', syncRouter());
 
   // Every other request runs in its pharmacy's database
   app.use('/api/v1', pharmacyContext());

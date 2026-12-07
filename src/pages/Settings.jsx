@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
-import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer, Network } from 'lucide-react';
+import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer, Network, Cloud } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { isElectron } from '@/hooks/useElectron';
 import {
@@ -18,6 +18,7 @@ import { useFeatures } from '@/hooks/useFeatures';
 import { FEATURES, updateFeatureConfig, getFeatureConfig, readSavedFeatureConfig } from '@/config/features';
 import BackupSettings from '@/components/backup/BackupSettings';
 import NetworkSettings from '@/components/network/NetworkSettings';
+import CloudSettings from '@/components/cloud/CloudSettings';
 import TillConnectionSettings from '@/components/network/TillConnectionSettings';
 import { isTill } from '@/services/mainPc';
 import { isCloud } from '@/api/cloud';
@@ -158,6 +159,8 @@ export const Settings = () => {
   const canManageBackups = hasPermission('settings.manage_backups');
   // The shop network (LAN): sharing and pairing on the main PC
   const canManageNetwork = hasPermission('settings.manage_network');
+  // Joining the cloud, on the main PC (services/cloudLink.js)
+  const canManageCloud = hasPermission('settings.manage_cloud');
   // A PC using the main PC's data (LAN part 3): the backups and the licence's
   // activation are the main PC's, and this tab shows the connection instead
   const usesMainPc = isTill();
@@ -653,6 +656,7 @@ export const Settings = () => {
     { id: 'license', label: 'License', icon: Key },
     ...(canManageBackups && !licenceOnMainPc ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
     ...(canManageNetwork && !onCloud ? [{ id: 'network', label: usesMainPc ? 'Main PC (LAN)' : 'Other PCs (LAN)', icon: Network }] : []),
+    ...(canManageCloud && !licenceOnMainPc ? [{ id: 'cloud', label: 'Cloud', icon: Cloud }] : []),
     // Only show the notifications tab if the plan's Notifications feature is on
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
     // Only show printer tab in desktop app
@@ -1397,6 +1401,8 @@ export const Settings = () => {
           )}
 
           {activeTab === 'network' && canManageNetwork && !onCloud && (usesMainPc ? <TillConnectionSettings /> : <NetworkSettings />)}
+
+          {activeTab === 'cloud' && canManageCloud && !licenceOnMainPc && <CloudSettings />}
 
           {activeTab === 'notifications' && <NotificationSettings />}
 

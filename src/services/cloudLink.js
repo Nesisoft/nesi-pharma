@@ -1,0 +1,49 @@
+/**
+ * Joining the cloud from the main PC (roadmap section 8, phase 3; the
+ * cloudSync plan feature): Settings > Cloud. The backend checks the invite
+ * code with the cloud, sends the pharmacy's data and keeps this PC's link
+ * (backend/src/routes/cloud.js, services/cloudLink.js); this file only calls
+ * it.
+ */
+import { api } from "@/api/client";
+import { normalizeInviteCode, formatInviteCode } from "../../backend/src/constants/inviteCodes.js";
+
+/**
+ * { available, inPlan, state: 'not_joined' | 'joining' | 'joined',
+ * branchesWithoutCode, recording, invite?, pharmacy?, device?, joinedAt?,
+ * waitingChanges? }
+ */
+export async function getCloudOverview() {
+	const response = await api.get("/cloud");
+	return response.data;
+}
+
+/** { ok, checkedAt, pharmacy?, error? }: the cloud reached with this PC's link */
+export async function checkCloudConnection() {
+	const response = await api.get("/cloud/connection");
+	return response.data;
+}
+
+/** { pharmacyCode, name, expiresAt, joined }: what the invite joins */
+export async function checkInvite(invite) {
+	const response = await api.post("/cloud/invite", { invite });
+	return response.data;
+}
+
+/** Send the data and join; without an invite, try a join that got no answer again */
+export async function joinCloud(invite = null) {
+	const response = await api.post("/cloud/join", invite ? { invite } : {});
+	return response.data;
+}
+
+/** Give up a join that got no answer */
+export async function stopJoining() {
+	const response = await api.post("/cloud/stop", {});
+	return response.data;
+}
+
+/** The code as ABCD-EFGH-JKMN-PQRS once it is whole, else null */
+export function inviteCodeOrNull(text) {
+	const code = normalizeInviteCode(text);
+	return code ? formatInviteCode(code) : null;
+}

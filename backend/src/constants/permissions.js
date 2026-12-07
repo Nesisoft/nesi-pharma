@@ -162,6 +162,8 @@ export const PERMISSIONS = {
     MANAGE_BACKUPS: 'settings.manage_backups',
     // Other PCs on the shop network (LAN): sharing, pairing, removing a PC
     MANAGE_NETWORK: 'settings.manage_network',
+    // Joining the cloud from the main PC (Settings > Cloud)
+    MANAGE_CLOUD: 'settings.manage_cloud',
   },
 
   // Audit
