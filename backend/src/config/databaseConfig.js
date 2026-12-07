@@ -98,7 +98,8 @@ function poolSize(env) {
  * the desktop app (Electron passes DB_CLIENT=sqlite) into a cloud server. A
  * test run uses TEST_PHARMACY_DIRECTORY_URL, and pms_test_ databases only.
  *
- * { directory: knex config, pharmacy(databaseName): knex config }
+ * { directory: knex config, pharmacy(databaseName): knex config,
+ *   databaseNameFor(code): the database a new pharmacy gets }
  */
 export function cloudConfig(env = process.env) {
   const name = (setting(env, 'DB_CLIENT') || 'sqlite').toLowerCase();
@@ -130,6 +131,15 @@ export function cloudConfig(env = process.env) {
         pool: { min: 0, max: poolSize(env) },
         ...shared,
       };
+    },
+    // pharmacy_agnes_pharmacy for agnes-pharmacy (a code has no underscores,
+    // so no two codes share a name); in a test run, beside the test's own
+    // directory database (pms_test_..._agnes_pharmacy)
+    databaseNameFor(code) {
+      const suffix = String(code).replace(/-/g, '_');
+      const name = isTest ? `${new URL(directoryUrl).pathname.slice(1)}_${suffix}` : `pharmacy_${suffix}`;
+      if (!DATABASE_NAME.test(name)) throw new Error(`No database name for the code ${code}`);
+      return name;
     },
   };
 }

@@ -9,15 +9,20 @@
  * database; the pharmacies' databases are on the same server), HOST and PORT:
  * `npm run cloud` in backend/.
  *
- * Still to come (roadmap section 8): adding a pharmacy and updating every
- * pharmacy's database (phase 2 step 3), the sign-in page with the code and
- * the plans from each main PC's licence (step 4), sync (phase 3), and what
- * hosting needs (HTTPS, the online view's CORS, limits: phase 5).
+ * Pharmacies are added from their desktop backups with the command line
+ * (scripts/cloud-pharmacy.js, services/cloudPharmacies.js). At each start,
+ * once it listens, every pharmacy's database is brought up to this version,
+ * one after another; a pharmacy's request that comes first does its own.
+ *
+ * Still to come (roadmap section 8): the sign-in page with the code and the
+ * plans from each main PC's licence (phase 2 step 4), sync (phase 3), and
+ * what hosting needs (HTTPS, the online view's CORS, limits: phase 5).
  */
 import express from 'express';
 import { pathToFileURL } from 'url';
 import { isCloudServer, closeConnections } from './config/database.js';
 import { migrateDirectory } from './db/directory/directory.js';
+import { prepareEveryPharmacy } from './services/cloudPharmacies.js';
 import { pharmacyContext } from './middleware/pharmacyContext.js';
 import { mountApiRoutes, addApiErrorHandlers } from './apiRoutes.js';
 import { requestLogger, createLogger, flushLogs } from './utils/logger.js';
@@ -59,6 +64,17 @@ export async function startCloudServer({ host = process.env.HOST || '127.0.0.1',
   });
   const address = server.address();
   log.info({ host: address.address, port: address.port }, 'Cloud server started');
+
+  // Every pharmacy's database up to this version, one after another
+  prepareEveryPharmacy({
+    onPharmacy: (result) => {
+      if (!result.ok) log.error({ pharmacy: result.code, error: result.error }, "A pharmacy's database could not be updated or checked");
+    },
+  })
+    .then((results) => {
+      log.info({ pharmacies: results.length, failed: results.filter((result) => !result.ok).length }, 'Pharmacy databases updated');
+    })
+    .catch((error) => log.error({ err: error }, 'Could not update the pharmacy databases'));
 
   const stop = async (signal) => {
     log.info({ signal }, 'Cloud server stopping');

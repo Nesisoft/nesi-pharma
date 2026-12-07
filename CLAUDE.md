@@ -17,6 +17,7 @@ npm run build                            # Vite build -> dist/
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
 cd backend && npm run cloud              # the cloud server (DB_CLIENT=postgres, PHARMACY_DIRECTORY_URL, DATA_DIR; see Gotchas)
+cd backend && npm run cloud:pharmacy -- add --code <code> --from <backup.db>   # also list, suspend, activate, update
 ```
 
 CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs lint, the backend tests (on
@@ -344,8 +345,21 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   the setup routes and guard stay in index.js. Set `DATA_DIR` on the cloud (the session secret,
   the device id and attachments live there; without it the secret is new at every start).
   Until phase 2 step 4 its plans are the free plan (licences are signed for the main PC).
-  Tests: `backend/test/cloudPharmacies.test.js` (the server part on PostgreSQL only; in a test
-  run `TEST_PHARMACY_DIRECTORY_URL`, and pms_test_ databases only).
+  Pharmacies join from their desktop backups (phase 2 step 3, `services/cloudPharmacies.js`,
+  command line `scripts/cloud-pharmacy.js`: `npm run cloud:pharmacy -- add | list | suspend |
+  activate | update`): `addPharmacyFromBackup` makes the database (`databaseNameFor(code)`:
+  `pharmacy_<code>`), copies the backup in with `migrateToPostgres`, checks it holds one
+  pharmacy whose active branches all have codes, and lists it last; on any failure it drops the
+  database it made (never one that was already there: 409 `DATABASE_EXISTS`). A pharmacy's
+  database is brought up to this version once per process before its first request
+  (`preparePharmacyDatabase` in `db/pharmacyDatabases.js`: the migrations, `checkMoneyStorage`,
+  `ensureDocumentNumberIndexes`; 503 `PHARMACY_UNAVAILABLE` while it fails, tried again next
+  request); the server's start does every pharmacy after it starts listening
+  (`prepareEveryPharmacy`). A new migration therefore reaches every cloud pharmacy at the next
+  start: it must work on PostgreSQL, as every migration after the baseline must anyway.
+  Tests: `backend/test/cloudPharmacies.test.js` and `cloudAddPharmacy.test.js` (the server
+  parts on PostgreSQL only; in a test run `TEST_PHARMACY_DIRECTORY_URL`, and pms_test_
+  databases only: pharmacies' databases are named after the test's directory database).
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

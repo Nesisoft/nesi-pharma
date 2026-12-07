@@ -5,15 +5,24 @@
  * config/databaseConfig.js) whose idle connections close by themselves, and is
  * closed altogether once nothing has used it for IDLE_MS. So the server holds
  * connections only for the pharmacies working now.
+ *
+ * Before a pharmacy's first request in this process, its database is brought
+ * up to this version and checked (preparePharmacyDatabase), as the desktop
+ * app does at each start: the cloud server's start does every pharmacy one
+ * after another (services/cloudPharmacies.js), and a request that comes first
+ * does its own.
  */
 import Knex from 'knex';
 import { cloudConfig } from '../config/databaseConfig.js';
 import { knexConfig } from './knexConfig.js';
+import { checkMoneyStorage } from '../utils/moneyDb.js';
+import { ensureDocumentNumberIndexes } from '../utils/helpers.js';
 
 const IDLE_MS = 10 * 60 * 1000;
 const SWEEP_MS = 60 * 1000;
 
 const open = new Map(); // database name -> { database, inUse, lastUsed }
+const prepared = new Map(); // database name -> the preparation (in progress, or done)
 let sweeper = null;
 
 function entryFor(pharmacy) {
@@ -72,6 +81,59 @@ export async function closeIdleDatabases({ at = Date.now(), idleMs = IDLE_MS } =
   }
   await Promise.all(closing);
   return closing.length;
+}
+
+/**
+ * Bring a pharmacy's database (its directory row) up to this version and
+ * check it, once per process: the migrations, then the checks the desktop app
+ * runs at each start (money in whole pesewas, the document number indexes).
+ * Requests that come while it runs wait for the same preparation. One that
+ * failed is tried again next time (DATABASE_TOO_NEW: the database was updated
+ * by a newer version of the server).
+ */
+export function preparePharmacyDatabase(pharmacy) {
+  const name = pharmacy?.database_name;
+  let preparation = prepared.get(name);
+  if (!preparation) {
+    preparation = (async () => {
+      const borrowed = borrowDatabase(pharmacy);
+      try {
+        try {
+          await borrowed.database.migrate.latest();
+        } catch (error) {
+          if (String(error.message).includes('migration directory is corrupt')) {
+            const tooNew = new Error(`The database ${name} was updated by a newer version of the server`);
+            tooNew.code = 'DATABASE_TOO_NEW';
+            throw tooNew;
+          }
+          throw error;
+        }
+        await checkMoneyStorage(borrowed.database);
+        await ensureDocumentNumberIndexes(borrowed.database);
+      } finally {
+        borrowed.release();
+      }
+    })();
+    prepared.set(name, preparation);
+    preparation.catch(() => {
+      if (prepared.get(name) === preparation) prepared.delete(name);
+    });
+  }
+  return preparation;
+}
+
+/** Prepare every pharmacy's database again (tests: a database changed under the server) */
+export function forgetPreparedDatabases() {
+  prepared.clear();
+}
+
+/** Close a pharmacy's database now if no request is using it */
+export async function closeDatabaseIfUnused(databaseName) {
+  const entry = open.get(databaseName);
+  if (!entry || entry.inUse > 0) return false;
+  open.delete(databaseName);
+  await entry.database.destroy();
+  return true;
 }
 
 /** The names of the databases open now */
