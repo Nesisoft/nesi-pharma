@@ -49,7 +49,11 @@ export const NOT_WHOLE_PESEWAS = testsRunOnPostgres()
  * - seed: create the test organization, branch and users (default true)
  * - setupFlow: also mount the setup routes and the setup guard, in the same
  *   order as src/index.js
- * - migrate: run the migrations (default true)
+ * - migrate: run the migrations (default true), then make sync's triggers as
+ *   each start does (sync/changeCapture.js)
+ * - capture: sync's change recording on (default true, as on a PC that joined
+ *   the cloud), so every test's writes go through its triggers too; false: as
+ *   on a PC that hasn't joined
  * - roles: the users to seed, one per role (default admin, cashier, pharmacist)
  * - plan: 'full' (default) stores a signed licence for a plan with every
  *   feature and no limits (useFullPlan), since the server refuses features
@@ -63,6 +67,7 @@ export async function startTestServer({
   seed = true,
   setupFlow = false,
   migrate = true,
+  capture = true,
   roles = ['admin', 'cashier', 'pharmacist'],
   plan = 'full',
   // 'off': Settings' cash-up and approval controls (services/controlSettings.js)
@@ -115,6 +120,8 @@ export async function startTestServer({
 
   if (migrate) {
     await db.migrate.latest();
+    const { ensureChangeCapture } = await import('../src/sync/changeCapture.js');
+    await ensureChangeCapture(db, { capture });
   }
 
   const routers = {

@@ -22,7 +22,7 @@
  *    into which database (without its password), and the checks.
  *
  * Not copied: sign-in sessions (they belong to the PC's own session secret:
- * users sign in again). Not in the database at all, so not copied: photos and
+ * users sign in again), and sync's state and outbox (each database's own). Not in the database at all, so not copied: photos and
  * scans (files beside the desktop database; the manifest counts them), and
  * the PC's device id, session secret and backup key. The desktop licence is
  * bound to its PC: a server of the pharmacy's own needs its own activation,
@@ -57,8 +57,10 @@ const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'latin1');
 
 // Not copied: a sign-in session works only with the desktop PC's own secret
 export const SKIPPED_TABLES = Object.freeze(['sessions']);
-// Written by the migrations on each side, never copied
-const OWN_TABLES = new Set(['knex_migrations', 'knex_migrations_lock']);
+// Written by the migrations on each side, never copied; so is sync's state
+// and outbox (migration 050): changes a PC hadn't sent yet are not the new
+// database's, and the cloud turns its own recording on
+const OWN_TABLES = new Set(['knex_migrations', 'knex_migrations_lock', 'sync_outbox', 'sync_state']);
 // Each database's own rows, replaced by the source's (the pharmacy's dates)
 const REPLACED_TABLES = new Set(['database_info']);
 
