@@ -168,6 +168,24 @@ describe('Activating and deactivating users', () => {
   });
 });
 
+describe("A user's own permissions", () => {
+  it('go back to the role\'s with the app\'s reset (DELETE), as with POST .../reset', async () => {
+    const { user } = await newCashier();
+    const own = () => t.db('user_permissions').where('user_id', user.id).count('* as count').first().then((row) => Number(row.count));
+    for (const reset of [
+      () => t.request('DELETE', `/users/${user.id}/permissions`),
+      () => t.request('POST', `/users/${user.id}/permissions/reset`),
+    ]) {
+      const set = await t.request('PUT', `/users/${user.id}/permissions`, { body: { permissions: ['pos.access', 'inventory.view'] } });
+      assert.equal(set.status, 200, JSON.stringify(set.body));
+      assert.ok((await own()) > 0, 'the user has permissions of their own');
+      const answer = await reset();
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      assert.equal(await own(), 0, "back to the role's permissions");
+    }
+  });
+});
+
 describe('A user\'s sales figures', () => {
   it('counts the sales they made in the last 30 days and today, not older ones or other sellers\'', async () => {
     const { user, token } = await newCashier();

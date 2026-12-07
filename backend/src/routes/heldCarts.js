@@ -112,13 +112,30 @@ router.post('/', requirePermission('pos.hold_cart'), async (req, res, next) => {
   }
 });
 
+/**
+ * A cart the user may change: one of their branch's (any branch of the
+ * organization for admins, as GET /:id shows them), or undefined
+ */
+function ownCart(req, id) {
+  const query = db('held_carts as hc')
+    .join('branches as b', 'hc.branch_id', 'b.id')
+    .where('hc.id', id)
+    .where('b.organization_id', req.organizationId)
+    .select('hc.*');
+  if (req.branchId && req.user.role !== 'admin') query.where('hc.branch_id', req.branchId);
+  return query.first();
+}
+
 // POST /api/v1/held-carts/cleanup - Clean up old held carts (older than 24 hours)
 // Must be defined before /:id routes to avoid matching 'cleanup' as an id
 router.post('/cleanup', requirePermission('pos.access'), async (req, res, next) => {
   try {
     const cutoffDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-    let query = db('held_carts').where('created_at', '<', cutoffDate);
+    // The organization's carts only (one database can hold several pharmacies)
+    let query = db('held_carts')
+      .where('created_at', '<', cutoffDate)
+      .whereIn('branch_id', db('branches').where('organization_id', req.organizationId).select('id'));
 
     // Restrict to branch if not admin
     if (req.branchId && req.user.role !== 'admin') {
@@ -164,7 +181,7 @@ router.put('/:id', requirePermission('pos.hold_cart'), async (req, res, next) =>
     const { id } = req.params;
     const { label, phone, items } = req.body;
 
-    const existing = await db('held_carts').where('id', id).first();
+    const existing = await ownCart(req, id);
 
     if (!existing) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Held cart not found'));
@@ -196,7 +213,7 @@ router.delete('/:id', requirePermission('pos.hold_cart', 'pos.access'), async (r
   try {
     const { id } = req.params;
 
-    const existing = await db('held_carts').where('id', id).first();
+    const existing = await ownCart(req, id);
 
     if (!existing) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Held cart not found'));

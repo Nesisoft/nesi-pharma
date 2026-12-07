@@ -307,6 +307,18 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   to refund, a document counter) locks what it read with `lockForUpdate(query)`
   (`dialect.js`, FOR NO KEY UPDATE; nothing on SQLite). A unique index refusing a row is
   `isUniqueViolation(error, { name, columns })`, never an SQLite error code.
+- Records a request names (2026-12-07, roadmap section 8, phase 2): one database can hold
+  several pharmacies (the cloud edition), and a request sends only ids. Every lookup by id takes
+  the organization, or the branch's. A route that saves an id it was sent (a supplier, products,
+  a customer, a category, a purchase order, a goods receipt) checks it first with
+  `assertOwnRecords(conn, kind, ids, organizationId)` (`backend/src/services/ownRecords.js`),
+  and a document's lines with `assertLinesOf` (an order line must be one of that order's).
+  Another pharmacy's record is answered as one that doesn't exist: 400 "<What> not found".
+  `backend/test/pharmacyScope.test.js` gives a second pharmacy a record of every kind and tries
+  every route that takes an id with it. It reads the routes from the routers, so a new route
+  must say there which record it takes. It also reads every list (also with the other branch
+  asked for) and tries the writes that name other records: each must refuse, say nothing of the
+  other pharmacy and change nothing. A new write that names another record goes into its list.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

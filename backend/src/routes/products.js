@@ -14,6 +14,7 @@ import { assertWithinLimit } from '../services/planLimits.js';
 import { stockSettings } from '../services/stockSettings.js';
 import { assertPlanIncludes } from '../middleware/features.js';
 import { readPacks, savePacks, withPacks } from '../services/productPacks.js';
+import { assertOwnRecords } from '../services/ownRecords.js';
 import { withProductPhotos } from '../services/attachments.js';
 
 const router = express.Router();
@@ -118,6 +119,8 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
     if (!name) {
       return res.status(400).json(errorResponse('VALIDATION_ERROR', 'Product name is required'));
     }
+    // The pharmacy's own category only (services/ownRecords.js)
+    await assertOwnRecords(db, 'category', category_id, req.organizationId);
     // Settings > System "Default Reorder Level" when none is sent
     const reorderLevel =
       reorder_level === undefined || reorder_level === null || reorder_level === ''
@@ -317,7 +320,10 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
     if (reorder_level !== undefined) updates.reorder_level = reorder_level;
     // Medicine class and catalogue details (services/medicineRules.js); requires_prescription follows the class
     Object.assign(updates, classFieldsFrom(req.body, existing));
-    if (category_id !== undefined) updates.category_id = category_id;
+    if (category_id !== undefined) {
+      await assertOwnRecords(db, 'category', category_id, req.organizationId);
+      updates.category_id = category_id;
+    }
     if (is_active !== undefined) updates.is_active = is_active ? 1 : 0;
 
     // Pack sizes (services/productPacks.js), named against the unit as saved

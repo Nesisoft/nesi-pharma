@@ -9,6 +9,7 @@ import { generateId, now, today, successResponse, errorResponse, paginatedRespon
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
+import { assertOwnRecords } from '../services/ownRecords.js';
 
 const router = express.Router();
 
@@ -189,6 +190,8 @@ router.post('/', requirePermission('prescriptions.create'), async (req, res, nex
 
     const itemProblem = await prescriptionItemsProblem(req, items);
     if (itemProblem) return res.status(400).json(errorResponse('VALIDATION_ERROR', itemProblem));
+    // The pharmacy's own customer only (services/ownRecords.js)
+    await assertOwnRecords(db, 'customer', customer_id, req.organizationId);
     // Valid until (optional local day, today or later)
     const validUntil = queryText(req.body.valid_until) || null;
     if (validUntil && (!/^\d{4}-\d{2}-\d{2}$/.test(validUntil) || validUntil < today())) {
@@ -294,7 +297,10 @@ router.put('/:id', requirePermission('prescriptions.edit'), async (req, res, nex
     const details = prescriptionDetails(req.body);
     if (typeof details === 'string') return res.status(400).json(errorResponse('VALIDATION_ERROR', details));
     Object.assign(updates, details);
-    if (customer_id !== undefined) updates.customer_id = customer_id;
+    if (customer_id !== undefined) {
+      await assertOwnRecords(db, 'customer', customer_id, req.organizationId);
+      updates.customer_id = customer_id || null;
+    }
     if (prescriber_name !== undefined) updates.prescriber_name = prescriber_name;
     if (prescriber_license !== undefined) updates.prescriber_license = prescriber_license;
     if (diagnosis !== undefined) updates.diagnosis = diagnosis;
