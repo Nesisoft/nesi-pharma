@@ -10,6 +10,7 @@ import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, moneySq
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
+import { assertOwnRecords, assertLinesOf } from '../services/ownRecords.js';
 import { AGING_BUCKETS, buildAging, agingRowToApi, supplierCredits } from '../services/payables.js';
 
 const router = express.Router();
@@ -232,6 +233,18 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
       }
       // In pesewas: the line total is the quantity times the cost as entered
       return { ...item, quantity, unit_cost: toPesewas(unitCost), line_total: toPesewas(quantity * unitCost) };
+    });
+
+    // The pharmacy's own products and goods receipt, and lines of that
+    // receipt only (services/ownRecords.js)
+    await assertOwnRecords(db, 'product', invoiceItems.map((item) => item.product_id), req.organizationId);
+    await assertOwnRecords(db, 'goodsReceipt', grn_id, req.organizationId);
+    await assertLinesOf(db, {
+      table: 'goods_receipt_items',
+      documentColumn: 'grn_id',
+      documentId: grn_id,
+      ids: invoiceItems.map((item) => item.grn_item_id),
+      label: 'Goods receipt line',
     });
 
     const taxCedis = parseNumber(req.body.tax_amount || 0);

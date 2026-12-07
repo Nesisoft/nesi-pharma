@@ -11,6 +11,7 @@ import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWin
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
 import { linePack, packColumns, assertWholePacks } from '../services/productPacks.js';
+import { assertOwnRecords } from '../services/ownRecords.js';
 
 const router = express.Router();
 
@@ -280,6 +281,9 @@ router.post('/', requirePermission('purchasing.manage'), async (req, res, next) 
     }
     const items = readOrderItems(req.body.items);
     const totalCost = orderTotal(items);
+    // The pharmacy's own supplier and products only (services/ownRecords.js)
+    await assertOwnRecords(db, 'supplier', supplier_id, req.organizationId);
+    await assertOwnRecords(db, 'product', items.map((item) => item.product_id), req.organizationId);
 
     // The user's own branch; another one only for an admin (services/branchWrites.js)
     const targetBranch = await writeBranch(db, req, branch_id);
@@ -354,6 +358,7 @@ router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next
     if (existing.status !== 'draft') {
       return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only edit draft orders'));
     }
+    if (items) await assertOwnRecords(db, 'product', items.map((item) => item.product_id), req.organizationId);
 
     const updates = { updated_at: now() };
     if (expected_date !== undefined) updates.expected_date = expected_date;

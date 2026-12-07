@@ -10,6 +10,7 @@ import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_C
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { reportScope, whereInScope } from '../services/reportAccess.js';
 import { writeBranch } from '../services/branchWrites.js';
+import { assertOwnRecords, assertLinesOf } from '../services/ownRecords.js';
 import { linePack, packColumns, unitCostOfPack, assertWholePacks } from '../services/productPacks.js';
 
 const router = express.Router();
@@ -327,6 +328,18 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
     }
 
     const receiptItems = parseReceiptItems(items);
+    // The pharmacy's own supplier, products and purchase order, and lines of
+    // that order only: posting the receipt updates them (services/ownRecords.js)
+    await assertOwnRecords(db, 'supplier', supplier_id, req.organizationId);
+    await assertOwnRecords(db, 'product', receiptItems.map((item) => item.product_id), req.organizationId);
+    await assertOwnRecords(db, 'purchaseOrder', po_id, req.organizationId);
+    await assertLinesOf(db, {
+      table: 'purchase_order_items',
+      documentColumn: 'po_id',
+      documentId: po_id,
+      ids: receiptItems.map((item) => item.po_item_id),
+      label: 'Purchase order line',
+    });
     // In pesewas: the unrounded line costs added up, then rounded (as before)
     const totalCost = roundHalfAwayFromZero(receiptItems.reduce((total, item) => total + item.received_quantity * item.unit_cost, 0)) || 0;
     // The stock goes into this branch when the receipt is posted: the user's

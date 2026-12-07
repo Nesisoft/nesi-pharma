@@ -675,7 +675,7 @@ router.put('/:id/permissions', requireRole('admin'), async (req, res, next) => {
 });
 
 // POST /api/v1/users/:id/permissions/reset - Reset to role defaults (admin only)
-router.post('/:id/permissions/reset', requireRole('admin'), async (req, res, next) => {
+async function resetPermissions(req, res, next) {
   try {
     const { id } = req.params;
 
@@ -718,13 +718,12 @@ router.post('/:id/permissions/reset', requireRole('admin'), async (req, res, nex
   } catch (error) {
     next(error);
   }
-});
+}
+router.post('/:id/permissions/reset', requireRole('admin'), resetPermissions);
 
-// DELETE /api/v1/users/:id/permissions - Alias for reset (frontend compatibility)
-router.delete('/:id/permissions', requireRole('admin'), async (req, res, next) => {
-  // Redirect to reset endpoint
-  req.url = `/${req.params.id}/permissions/reset`;
-  router.handle(req, res, next);
-});
+// DELETE /api/v1/users/:id/permissions - the same (the app's resetUserPermissions).
+// It used to re-route the request to the reset, still as a DELETE, so it
+// never found it (404).
+router.delete('/:id/permissions', requireRole('admin'), resetPermissions);
 
 export default router;

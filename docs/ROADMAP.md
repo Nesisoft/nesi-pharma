@@ -326,6 +326,43 @@ Owner's decisions (2026-12-04), the cloud design:
   branch, shown only with more than one branch). The product import's pack price columns
   keep setting the pharmacy's price. This finishes phase 1.
 
+Owner's decisions (2026-12-07), phase 2:
+
+- **Cloud sign-in: a pharmacy code plus username and password.** The code is chosen when the
+  pharmacy joins the cloud and is unique there; usernames stay unique within a pharmacy only.
+  Desktop and LAN sign-in don't change.
+- **Each pharmacy's plan on the cloud comes from its main PC's signed licence**, copied when it
+  joins and then sent with each sync. The cloud checks it was signed for that pharmacy's
+  licence key and that its lease hasn't ended, but not which PC: pharmacies can't edit the
+  cloud's database. The admin platform doesn't change.
+- **Phase 2, five PRs:**
+  1. Records a request names are the pharmacy's own (done, below).
+  2. A pharmacy column on the 21 tables without one: sales, sale lines and payments, stock
+     batches and history, refunds, tills, held carts, pack sizes, barcodes, branch pack prices,
+     the purchasing and stock take lines, user permissions, document counters, sessions. It is
+     filled from the parent rows and kept filled on both databases.
+  3. Row-level security on PostgreSQL: each request's pharmacy is set on its connection, and
+     background jobs run pharmacy by pharmacy.
+  4. The shared server:
+     - per-pharmacy state (the licence enforcement date that `database_info` keeps once per
+       database, the background jobs);
+     - no first-run wizard;
+     - the sign-in and plans above.
+     Backups and the PC licence check are about one PC's database file and stay one pharmacy
+     per file.
+  5. `pms-migrate --add`: adds one pharmacy's backup next to the others, refusing one that is
+     already there, renumbering the newest-first tables' `rowid`, and checking that pharmacy's
+     rows only.
+- **Records a request names** (phase 2 step 1, done, `backend/src/services/ownRecords.js`):
+  - The gaps were held carts changed or deleted by id without checking whose they were, an
+    admin's cart cleanup reaching every pharmacy, and purchase orders, goods receipts,
+    supplier invoices, prescriptions and products saving another pharmacy's supplier,
+    product, purchase order or its lines, goods receipt or its lines, customer or category.
+  - A goods receipt against another pharmacy's order would have changed that order when
+    posted.
+  - `backend/test/pharmacyScope.test.js` gives a second pharmacy a record of every kind and
+    tries every route that takes an id, every list and those writes.
+
 ## 9. Electron vs Tauri vs Kotlin
 
 **Stay on Electron.** The 60k-line React UI and the Node/Knex backend are reused as they
