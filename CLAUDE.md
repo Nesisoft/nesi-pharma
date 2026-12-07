@@ -372,6 +372,24 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   Tests: `backend/test/cloudPharmacies.test.js` and `cloudAddPharmacy.test.js` (the server
   parts on PostgreSQL only; in a test run `TEST_PHARMACY_DIRECTORY_URL`, and pms_test_
   databases only: pharmacies' databases are named after the test's directory database).
+- Sync's record of changes (cloud phase 3 step 1, roadmap section 8; `backend/src/sync/`):
+  `syncTables.js` lists EVERY table and which way it syncs (`branch`: a branch's own records,
+  up from its PC only; `anywhere`: customers, suppliers, staff, store credit, both ways, later
+  change wins; `cloud`: products, packs, categories, the pharmacy's details and settings,
+  changed online only; `local`: never), plus columns and settings keys that stay on each PC. A
+  new table must be added there (`test/syncCapture.test.js` fails otherwise); think about which
+  writer it is. `changeCapture.js` puts triggers on every synced table that add a row to
+  `sync_outbox` (migration 050: seq, table, row key as a JSON array, upsert/delete, origin) in
+  the same transaction as the change, while `sync_state.capture` is 1 and `applying` is 0.
+  They are made again at each start from the columns then (`ensureChangeCapture`, after the
+  migrations, which run without them: `pauseCapture` drops them first, since PostgreSQL won't
+  drop a column a trigger lists), on the desktop (`initializeDatabase`, where a failure is
+  logged and the app still starts) and for each cloud pharmacy (`preparePharmacyDatabase`,
+  where capture is turned on). A PC records
+  nothing until it joins the cloud (step 2). Save changes that came from elsewhere inside
+  `withoutCapture`; on the cloud, a PC's changes inside `withOrigin`. The test harness turns
+  capture on (`capture: false` to leave it off), so every test's writes go through the
+  triggers. pms-migrate never copies `sync_outbox` or `sync_state`.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

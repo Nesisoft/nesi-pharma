@@ -17,6 +17,7 @@ import { cloudConfig } from '../config/databaseConfig.js';
 import { knexConfig } from './knexConfig.js';
 import { checkMoneyStorage } from '../utils/moneyDb.js';
 import { ensureDocumentNumberIndexes } from '../utils/helpers.js';
+import { pauseCapture, ensureChangeCapture } from '../sync/changeCapture.js';
 
 const IDLE_MS = 10 * 60 * 1000;
 const SWEEP_MS = 60 * 1000;
@@ -86,7 +87,8 @@ export async function closeIdleDatabases({ at = Date.now(), idleMs = IDLE_MS } =
 /**
  * Bring a pharmacy's database (its directory row) up to this version and
  * check it, once per process: the migrations, then the checks the desktop app
- * runs at each start (money in whole pesewas, the document number indexes).
+ * runs at each start (money in whole pesewas, the document number indexes),
+ * then sync's triggers, recording every change (sync/changeCapture.js).
  * Requests that come while it runs wait for the same preparation. One that
  * failed is tried again next time (DATABASE_TOO_NEW: the database was updated
  * by a newer version of the server).
@@ -98,6 +100,8 @@ export function preparePharmacyDatabase(pharmacy) {
     preparation = (async () => {
       const borrowed = borrowDatabase(pharmacy);
       try {
+        // The migrations' changes aren't sync's: each PC runs them itself
+        await pauseCapture(borrowed.database);
         try {
           await borrowed.database.migrate.latest();
         } catch (error) {
@@ -110,6 +114,9 @@ export function preparePharmacyDatabase(pharmacy) {
         }
         await checkMoneyStorage(borrowed.database);
         await ensureDocumentNumberIndexes(borrowed.database);
+        // Every change on the cloud is recorded, for the pharmacy's PCs to
+        // fetch (cloud phase 3)
+        await ensureChangeCapture(borrowed.database, { capture: true });
       } finally {
         borrowed.release();
       }

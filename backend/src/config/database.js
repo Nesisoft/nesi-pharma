@@ -7,6 +7,7 @@ import { pharmacyDatabaseProxy } from '../db/requestDatabase.js';
 import { createLogger } from '../utils/logger.js';
 import { documentNumberIndexNotice, ensureDocumentNumberIndexes } from '../utils/helpers.js';
 import { checkMoneyStorage } from '../utils/moneyDb.js';
+import { pauseCapture, ensureChangeCapture } from '../sync/changeCapture.js';
 
 const log = createLogger('database');
 
@@ -87,6 +88,8 @@ export async function initializeDatabase() {
 
   // Run migrations
   try {
+    // The migrations' changes aren't sync's: each side runs them itself
+    await pauseCapture(db);
     try {
       await db.migrate.latest();
     } catch (error) {
@@ -94,10 +97,20 @@ export async function initializeDatabase() {
       // copy taken just before the restore back, so the app can start
       if (interruptedRestore && (await backups.undoInterruptedRestore(interruptedRestore))) {
         undone = true;
+        await pauseCapture(db);
         await db.migrate.latest();
       } else {
         throw error;
       }
+    }
+    // Sync's change records (cloud phase 3): the triggers, from the tables as
+    // they are now. Before the backup's starting point below, which counts
+    // every row written after it. The pharmacy keeps working if they can't
+    // be made (sync checks they are there before it sends anything)
+    try {
+      await ensureChangeCapture(db);
+    } catch (error) {
+      log.error({ err: error }, "Could not make sync's change records");
     }
     if (interruptedRestore) {
       // Restored or not (restore-pending.json's token says), and recorded so

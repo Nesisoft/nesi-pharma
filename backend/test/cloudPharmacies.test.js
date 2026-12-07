@@ -166,6 +166,7 @@ describe('The cloud server', { skip: postgresOnly('the cloud server runs on Post
       helpers: await import('../src/utils/helpers.js'),
       cloud: await import('../src/cloud.js'),
       licenceCheck: await import('../src/services/licenceCheck.js'),
+      capture: await import('../src/sync/changeCapture.js'),
     };
     // Licences signed by this test run's key, as the licence server signs them
     (await import('../src/services/licenceToken.js')).trustLicencePublicKeysForTests({ [TEST_KID]: TEST_PUBLIC_KEY });
@@ -228,6 +229,19 @@ describe('The cloud server', { skip: postgresOnly('the cloud server runs on Post
     assert.deepEqual(await productNames('bravo'), ['Bravo only']);
     assert.ok(await databaseOf('alpha')('products').where('name', 'Made in alpha').first());
     assert.equal(await databaseOf('bravo')('products').where('name', 'Made in alpha').first(), undefined);
+  });
+
+  it("records every change made on the cloud, in that pharmacy's database (cloud phase 3)", async () => {
+    const alpha = databaseOf('alpha');
+    assert.deepEqual(await backend.capture.captureState(alpha), { capture: true, applying: false });
+    const made = await alpha('products').where('name', 'Made in alpha').first();
+    const change = await alpha('sync_outbox').where({ table_name: 'products', row_key: JSON.stringify([made.id]) }).first();
+    assert.equal(change?.op, 'upsert');
+    assert.equal(change.origin, null);
+    // The pharmacy's data from before its database was prepared isn't a change
+    const before = await alpha('products').where('name', 'Alpha only').first();
+    assert.equal(await alpha('sync_outbox').where({ table_name: 'products', row_key: JSON.stringify([before.id]) }).first(), undefined);
+    assert.equal(await databaseOf('bravo')('sync_outbox').where('row_key', JSON.stringify([made.id])).first(), undefined);
   });
 
   it("doesn't know another pharmacy's session", async () => {

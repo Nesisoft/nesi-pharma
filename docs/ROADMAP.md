@@ -419,6 +419,50 @@ Owner's decisions (2026-12-07), phase 2:
   - Until sync (phase 3) sends the main PC's renewed licence, a pharmacy's plan on the cloud
     lasts until the lease copied with its backup ends.
 
+Owner's decisions (2026-12-07), phase 3 (sync):
+
+- **Joining the cloud: with an invite code.** Adurofie makes the code (a command now, the admin
+  platform in phase 5); the owner types it in Settings > Cloud on the main PC, which sends its
+  data and starts syncing at once, so nothing sold in between is missed. It also needs the
+  Enterprise plan's cloud feature. Chosen over any PC with that feature joining by itself.
+- **Customers, suppliers and staff accounts are changed at any branch, offline too.** When two
+  places change the same one, the later change wins. Chosen over changing them online only.
+- **Products, pack sizes and categories are changed on a branch's PC while it is online**: each
+  change goes to the cloud first, and from there to every branch; while the PC can't reach the
+  cloud those screens are locked, saying why. Chosen over changing them on the cloud only.
+- **A branch's sales, stock and cash are made in one place only**: its PC once it has one (the
+  cloud keeps a copy for the owner's view, phase 4), the cloud while it has none. Chosen over
+  both, which would mean merging stock changed in two places.
+- Also part of the design: each branch's PC activates the pharmacy's licence key as today
+  (Enterprise has no limit on activations); a new branch's PC starts with an empty database and
+  gets the pharmacy's data from the cloud (a database used on its own before isn't merged in).
+- **Phase 3, the steps:**
+  1. Recording every change, in the same transaction (the outbox). Done, below.
+  2. Joining with an invite code: the cloud's invites and the PCs it knows (a device token
+     picks the pharmacy's database, beside the pharmacy code), Settings > Cloud on the main
+     PC sending its data, the plan's cloud feature.
+  3. Sending a PC's changes up, in order and only once, with its licence; the cloud checks
+     each change is the PC's to make and works out supplier balances from every branch.
+  4. Fetching the cloud's changes on each PC, and products, packs and categories changed from a
+     PC through the cloud; recall holds made by each branch on its own batches.
+  5. A new branch's PC joining from the cloud (the cloud's Branches screen, a code for the
+     branch, the first-run wizard).
+- **Recording every change** (phase 3 step 1, done; `backend/src/sync/`, migration 050):
+  - Every table is listed with the way it syncs: a branch's own records (up from its PC
+    only), shared and changed anywhere (both ways), shared and changed online only (down to
+    every PC), or the PC's own (never: sign-in sessions, the licence activation, backups, the
+    shop network's PCs, document counters, alerts, held sales, supplier balances). A new table
+    can't be left out: a test fails.
+  - Triggers on each synced table add a row to `sync_outbox` in the same transaction as the
+    change (the table, the row's key, upsert or delete; the row itself is read when it is
+    sent), so whatever writes, the change and its record are saved together. A PC's own
+    sign-in counters aren't changes.
+  - A PC records nothing until it joins the cloud (step 2): the desktop app works as before.
+    Every pharmacy's database on the cloud records, and names the PC whose changes it saved,
+    so they aren't sent back to it. Neither side records what its migrations change (each side
+    runs them), nor what came from elsewhere.
+  - The triggers are made again at each start, from the tables as they are then.
+
 ## 9. Electron vs Tauri vs Kotlin
 
 **Stay on Electron.** The 60k-line React UI and the Node/Knex backend are reused as they

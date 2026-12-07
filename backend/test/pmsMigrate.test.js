@@ -114,6 +114,10 @@ describe('pms-migrate', { skip: postgresOnly('it copies into PostgreSQL') }, () 
       // Sign-in sessions stay on the PC
       assert.deepEqual(manifest.skipped, { sessions: 1 });
       assert.equal((await db('sessions').count('* as count').first()).count, 0);
+      // Sync's state and outbox are each database's own (migration 050)
+      assert.equal(manifest.tables.sync_outbox, undefined);
+      assert.equal(manifest.tables.sync_state, undefined);
+      assert.equal((await db('sync_state').where('id', 1).first()).capture, 0);
       // Values in PostgreSQL's types
       const products = await db('products').orderBy('name').select('requires_prescription');
       assert.deepEqual(products.map((row) => row.requires_prescription), [1, 0, 0]);
