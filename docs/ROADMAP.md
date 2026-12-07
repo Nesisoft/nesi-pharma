@@ -350,12 +350,14 @@ Owner's decisions (2026-12-07), phase 2:
   1. Records a request names are the pharmacy's own (done, below). Still worth having with a
      database each: it keeps a pharmacy's branches apart, and costs little.
   2. A small directory database listing each pharmacy (its code, its database, its state), and
-     the server opening the right pharmacy's database for each request (by the pharmacy code
-     at sign-in, by the device at sync).
+     the server opening the right pharmacy's database for each request (done, below: by the
+     pharmacy code; by the device at sync comes with sync, phase 3).
   3. Adding a pharmacy (a new database, its backup copied in with `pms-migrate`, which already
-     copies into an empty database) and migrating every pharmacy's database at each update.
-  4. Cloud sign-in with the pharmacy code. No first-run wizard on the cloud, and no backups or
-     PC licence check there: those are about one PC's database file.
+     copies into an empty database) and migrating every pharmacy's database at each update
+     (with the money and document number checks the desktop runs at each start).
+  4. Cloud sign-in with the pharmacy code, and each pharmacy's plan from its main PC's licence
+     (a licence signed for another PC counts there). No first-run wizard on the cloud, and no
+     backups or PC licence check there: those are about one PC's database file.
 - **Records a request names** (phase 2 step 1, done, `backend/src/services/ownRecords.js`):
   - The gaps were held carts changed or deleted by id without checking whose they were, an
     admin's cart cleanup reaching every pharmacy, and purchase orders, goods receipts,
@@ -365,6 +367,20 @@ Owner's decisions (2026-12-07), phase 2:
     posted.
   - `backend/test/pharmacyScope.test.js` gives a second pharmacy a record of every kind and
     tries every route that takes an id, every list and those writes.
+- **The directory and each request's database** (phase 2 step 2, done; `backend/src/cloud.js`,
+  `npm run cloud` in `backend/`):
+  - The cloud server is `DB_CLIENT=postgres` with `PHARMACY_DIRECTORY_URL`, the directory
+    database. It lists each pharmacy: its code, name, organization, database and state (active
+    or suspended). Each pharmacy's database is on the same server.
+  - Each request sends its pharmacy code and runs on that pharmacy's database only; another
+    pharmacy's session is unknown there. A database is opened at its first request and closed
+    after 10 minutes unused.
+  - It serves the desktop app's API, without backups, the shop network and the first-run
+    wizard.
+  - Until steps 3 and 4: only code adds a pharmacy, and plans there are the free plan (the
+    licence is signed for the main PC). Photos and scans of every pharmacy share one folder
+    (named by their content, so a pharmacy reaches only the files its own database names); a
+    folder per pharmacy comes with hosting (phase 5).
 
 ## 9. Electron vs Tauri vs Kotlin
 

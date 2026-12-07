@@ -16,6 +16,7 @@ npm run lint                             # ESLint, 0 errors and 0 warnings (Reac
 npm run build                            # Vite build -> dist/
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
+cd backend && npm run cloud              # the cloud server (DB_CLIENT=postgres, PHARMACY_DIRECTORY_URL, DATA_DIR; see Gotchas)
 ```
 
 CI (`.github/workflows/ci.yml`, GitHub Actions on Ubuntu) runs lint, the backend tests (on
@@ -322,6 +323,29 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   must say there which record it takes. It also reads every list (also with the other branch
   asked for) and tries the writes that name other records: each must refuse, say nothing of the
   other pharmacy and change nothing. A new write that names another record goes into its list.
+- The cloud server (2026-12-07, roadmap section 8, phase 2 step 2; `backend/src/cloud.js`,
+  `npm run cloud`): `DB_CLIENT=postgres` with `PHARMACY_DIRECTORY_URL` (`cloudConfig()` in
+  `databaseConfig.js`, ignored without `DB_CLIENT=postgres`, so the desktop app can't become
+  one). The directory database (`backend/src/db/directory/`, its own migrations and
+  `directory_migrations` table) lists each pharmacy: its code (`constants/pharmacyCodes.js`),
+  organization, database name and status. Each pharmacy's database is on the same server, with
+  the ordinary migrations. Each request sends its code in `X-Pharmacy-Code`
+  (`middleware/pharmacyContext.js`: 400 `PHARMACY_REQUIRED`, 404 `PHARMACY_NOT_FOUND`, 403
+  `PHARMACY_SUSPENDED`; health needs none) and runs inside that pharmacy
+  (`db/requestDatabase.js`, AsyncLocalStorage): there `db` from `config/database.js` is a proxy
+  for the current pharmacy's knex, so routes are unchanged, and a query outside a request
+  throws ("No pharmacy chosen"). Work started inside a request keeps its pharmacy; a timer or
+  job started at load has none, so it must open a pharmacy's database itself
+  (`runWithPharmacy`). Sessions are checked in the pharmacy's own database, so another
+  pharmacy's token is a 401. `db/pharmacyDatabases.js` opens a pharmacy's knex at its first
+  request (pool `PHARMACY_POOL_SIZE`, default 5) and closes it after 10 minutes unused. The
+  routes are `backend/src/apiRoutes.js`, mounted by both `src/index.js` and cloud.js: add a
+  router there, not in index.js. The cloud leaves out `DESKTOP_ONLY_ROUTES` (backups, network);
+  the setup routes and guard stay in index.js. Set `DATA_DIR` on the cloud (the session secret,
+  the device id and attachments live there; without it the secret is new at every start).
+  Until phase 2 step 4 its plans are the free plan (licences are signed for the main PC).
+  Tests: `backend/test/cloudPharmacies.test.js` (the server part on PostgreSQL only; in a test
+  run `TEST_PHARMACY_DIRECTORY_URL`, and pms_test_ databases only).
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;
