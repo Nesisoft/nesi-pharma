@@ -73,6 +73,9 @@ describe('The cloud settings', () => {
     assert.equal(pharmacy.pool.max, 3);
     assert.match(pharmacy.migrations.directory, /src[\\/]db[\\/]migrations$/);
     assert.equal(cloudConfig({ DB_CLIENT: 'postgres', PHARMACY_DIRECTORY_URL: directoryUrl, PHARMACY_POOL_SIZE: '500' }).pharmacy('p_1').pool.max, 5);
+    // A new pharmacy's database: from its code, which has no underscores
+    assert.equal(cloud.databaseNameFor('agnes-pharmacy'), 'pharmacy_agnes_pharmacy');
+    assert.equal(cloud.databaseNameFor('a'.repeat(30)), `pharmacy_${'a'.repeat(30)}`);
     for (const name of ['', 'Pharmacy', '1pharmacy', 'pharmacy-abc', 'p;drop', 'a'.repeat(64)]) {
       assert.equal(DATABASE_NAME.test(name), false, name);
       assert.throws(() => cloud.pharmacy(name), /Not a pharmacy database's name/);
@@ -85,6 +88,8 @@ describe('The cloud settings', () => {
     const cloud = cloudConfig({ NODE_ENV: 'test', DB_CLIENT: 'postgres', TEST_PHARMACY_DIRECTORY_URL: 'postgres://u:p@h/pms_test_1' });
     assert.ok(cloud.pharmacy('pms_test_1_2'));
     assert.throws(() => cloud.pharmacy('pharmacy_abc'), /pms_test_/);
+    // Beside the test's directory database, so the test run drops it
+    assert.equal(cloud.databaseNameFor('agnes-pharmacy'), 'pms_test_1_agnes_pharmacy');
   });
 });
 

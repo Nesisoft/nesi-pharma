@@ -354,7 +354,7 @@ Owner's decisions (2026-12-07), phase 2:
      pharmacy code; by the device at sync comes with sync, phase 3).
   3. Adding a pharmacy (a new database, its backup copied in with `pms-migrate`, which already
      copies into an empty database) and migrating every pharmacy's database at each update
-     (with the money and document number checks the desktop runs at each start).
+     (with the money and document number checks the desktop runs at each start). Done, below.
   4. Cloud sign-in with the pharmacy code, and each pharmacy's plan from its main PC's licence
      (a licence signed for another PC counts there). No first-run wizard on the cloud, and no
      backups or PC licence check there: those are about one PC's database file.
@@ -377,10 +377,25 @@ Owner's decisions (2026-12-07), phase 2:
     after 10 minutes unused.
   - It serves the desktop app's API, without backups, the shop network and the first-run
     wizard.
-  - Until steps 3 and 4: only code adds a pharmacy, and plans there are the free plan (the
-    licence is signed for the main PC). Photos and scans of every pharmacy share one folder
-    (named by their content, so a pharmacy reaches only the files its own database names); a
-    folder per pharmacy comes with hosting (phase 5).
+  - Until step 4, plans there are the free plan (the licence is signed for the main PC).
+    Photos and scans of every pharmacy share one folder (named by their content, so a pharmacy
+    reaches only the files its own database names); a folder per pharmacy comes with hosting
+    (phase 5).
+- **Adding a pharmacy and updating every pharmacy's database** (phase 2 step 3, done;
+  `backend/src/services/cloudPharmacies.js`, `npm run cloud:pharmacy` in `backend/`):
+  - `add --code <code> --from <backup>`: a new database for the pharmacy (`pharmacy_<code>`),
+    its desktop backup copied in and checked by `pms-migrate`, and only then listed in the
+    directory, so a code never opens a half-made database. If anything fails, the new database
+    is removed. Refused: a code taken, a database of that name already on the server (left as
+    it is), a backup of more than one pharmacy, and an active branch without a code (owner's
+    decision 2026-12-04: a branch needs one before it joins the cloud).
+  - `list`, `suspend`, `activate`, and `update` (every pharmacy's database to this version).
+    The admin platform takes these over in phase 5.
+  - At each start, once it listens, the server brings every pharmacy's database up to this
+    version one after another, with the money check the desktop runs; a pharmacy's request
+    that comes first does its own. A pharmacy whose database can't be updated or checked is
+    refused (503) and tried again at its next request; the others go on.
+  - Photos and scans aren't copied (pms-migrate counts them): they join with sync or hosting.
 
 ## 9. Electron vs Tauri vs Kotlin
 
