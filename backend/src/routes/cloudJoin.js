@@ -16,6 +16,8 @@
  * Syncing, with the PC's device token (middleware/deviceContext.js):
  *   GET  /api/v1/sync/hello   the pharmacy and this PC, as the cloud has them
  *   POST /api/v1/sync/push    a batch of the PC's changes (services/syncPush.js)
+ *   GET  /api/v1/sync/pull    ?after=<cursor>&limit=: the changes made
+ *                             elsewhere since (services/syncPull.js)
  */
 import fs from 'fs';
 import fsp from 'fs/promises';
@@ -25,7 +27,9 @@ import { once } from 'events';
 import { finished } from 'stream/promises';
 import express from 'express';
 import { checkInvite, joinWithInvite, rejoinWithInvite } from '../services/cloudJoin.js';
-import { receivePush } from '../services/syncPush.js';
+import { receivePush, assertCloudSyncPlan } from '../services/syncPush.js';
+import { changesForPc } from '../services/syncPull.js';
+import { keepDeviceBranches } from '../sync/branchPcs.js';
 import { deviceContext } from '../middleware/deviceContext.js';
 import db from '../config/database.js';
 import { publicDevice } from '../db/directory/devices.js';
@@ -166,6 +170,17 @@ export function syncRouter() {
         (req.log || log).warn({ pharmacy: req.pharmacy.code, refused: answer.refusedCount }, "Some of a PC's changes were refused");
       }
       res.json(successResponse(answer));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  router.get('/pull', async (req, res, next) => {
+    try {
+      await assertCloudSyncPlan(db, req.pharmacy.organizationId);
+      await keepDeviceBranches(db, { deviceId: req.device.device_id, branchIds: req.device.branch_ids });
+      const after = typeof req.query.after === 'string' ? req.query.after : '';
+      res.json(successResponse(await changesForPc(db, { device: req.device, after, limit: req.query.limit })));
     } catch (error) {
       handleRouteError(error, res, next);
     }

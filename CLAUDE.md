@@ -410,15 +410,15 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   backup from before it joined has it off), and `restoreBackup` refuses such a PC (409
   `CLOUD_JOINED`, step 3; tested in `test/cloudRecordingRestore.test.js`). Sync requests send
   the token (`Authorization: Bearer`, `middleware/deviceContext.js`, directory table `devices`
-  with the branches the PC writes for): `GET /api/v1/sync/hello` and `POST /api/v1/sync/push`
-  (below). The cloud's address is
+  with the branches the PC writes for): `GET /api/v1/sync/hello`, `POST /api/v1/sync/push` and
+  `GET /api/v1/sync/pull` (below). The cloud's address is
   `ADUROFIE_CLOUD_URL` (`electron/cloudServer.js`: none in an installed app until phase 5).
   `cloudSync` ("Cloud Sync") is an Enterprise-only plan feature in the admin platform's
   catalogue (category enterprise), recorded in the plans snapshot on 2026-12-08.
 - Sending a PC's changes up (cloud phase 3 step 3, migration 051; owner's decisions
   2026-12-08, roadmap section 8): `services/cloudSync.js` on the PC (`startCloudSync` /
-  `stopCloudSync` in index.js beside the licence scheduler; Settings > Cloud's Send Now is
-  `POST /cloud/send`) reads up to 500 outbox rows after `sync_state.pushed_seq`, each row
+  `stopCloudSync` in index.js beside the licence scheduler; Settings > Cloud's Sync Now is
+  `POST /cloud/sync`, which also fetches) reads up to 500 outbox rows after `sync_state.pushed_seq`, each row
   once as it is now (`readBatch`, one transaction; gone = delete; local columns and the
   `LOCAL_SETTING_KEYS` rows left out), and posts `{ fromSeq, toSeq, sentAt, schema:
   lastMigrationName(), licence: { token }, changes: [{ table, key, op, changedAt, row }] }`.
@@ -437,10 +437,50 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   and a line's document's), values through pmsMigrate's `toColumnType`. A refused change goes
   into `sync_refusals` (reason, message, the row as sent) and the rest go in. Tables other
   than a branch's: an older change than the cloud's newest from elsewhere (its `sync_outbox`)
-  is skipped (`older`), so step 4's pruning must keep each row's newest entry. Supplier
-  balances are worked out again (`services/supplierAccounts.js`). Tests:
+  is skipped (`older`), so pruning the cloud's outbox (not built yet) must keep each row's
+  newest entry. Supplier balances are worked out again (`services/supplierAccounts.js`). Tests:
   `test/syncPush.test.js` (PostgreSQL), `test/cloudSync.test.js` (a stand-in cloud), and the
   spawned main PC in `test/cloudJoin.test.js`.
+- Fetching the cloud's changes (cloud phase 3 step 4, migration 052; roadmap section 8): after
+  each send, `syncWithCloud` (services/cloudSync.js; `sendChanges` / `fetchChanges` do one
+  half) asks `GET /api/v1/sync/pull?after=<sync_state.pull_cursor>&limit=500`. The cloud
+  (`services/syncPull.js`) hands out the tables that come down (`comesDown` in syncTables.js:
+  anywhere and cloud writers, never a branch's records), each row once as it is now, without
+  the PC's own changes (origin), local columns or `LOCAL_SETTING_KEYS` rows. PostgreSQL saves
+  side by side, so a lower seq can commit after a higher one: the capture trigger writes each
+  outbox row's transaction id (`sync_outbox.tx`, 0 on a PC), and only rows with
+  `tx < pg_snapshot_xmin(pg_current_snapshot())` (transactions that have all ended) are handed
+  out, in (tx, seq) order, read in one REPEATABLE READ snapshot; the cursor is "tx:seq" and
+  passes rows the PC doesn't get. That xmin is the whole server's, so any long transaction (a
+  join's copy) delays every pharmacy's changes, never loses them; PostgreSQL tests that fetch
+  must wait for what they expect (`pullUntil` in `test/syncPull.test.js`). The PC
+  (`services/cloudFetch.js`, `applyCloudChanges`) saves the answer in ONE transaction with
+  `applying = 1` (not recorded), each change in a savepoint, only the columns it has and never
+  its local ones (`insert ... onConflict(key).merge(sent columns)`), skips a row it changed
+  later and hasn't sent (its outbox's `changed_at` corrected by the cloud's `serverTime`),
+  keeps what it can't save in its own `sync_refusals` (`device_id = 'cloud'`), moves
+  `pull_cursor` (only if it is still the one it asked with, and the data's `join_id` is the
+  link's), then with `applying = 0` (recorded, sent up) does what follows: an open recall holds
+  its branches' batches of that batch number (`holdBatch`, the recall's `created_by` as the
+  actor: batchHolds.js takes `{ userId, organizationId, ip, userAgent }`, `requestActor(req)`
+  in routes), a closed one with `recalls.release_on_close = 1` releases them, a pack deleted
+  takes its `branch_pack_prices`, and a user deactivated, deleted or with a new password loses
+  their `sessions`. Settings > Cloud shows Last received, a fetch error (`link.sync.fetchError`)
+  and `fetchRefusedTotal`. A join resets `pull_cursor` with the copy.
+- The cloud leaves a branch's sales, stock and cash to the branch's PC (step 4): each
+  pharmacy's `sync_devices.branch_ids` copies the directory's (written at join in
+  `beforeListing`, and with each push and pull: `keepDeviceBranches` in
+  `sync/branchPcs.js`). PostgreSQL guard triggers (`sync_guard_<table>`, made and dropped
+  with the capture triggers, so migrations run without them) on every branch table but the
+  `alsoOnCloud` ones (audit logs, approvals, feedback: what the cloud did, never sent down)
+  refuse a write without an origin to a row of such a branch (as it was and as it becomes; a
+  line by its document's branch): `handleRouteError` and the API's error handler answer 409
+  `BRANCH_HAS_PC` (`branchHasPc` in utils/helpers.js). So code on the cloud that writes a
+  branch's records for every branch must leave those branches out (`branchesWithPc(conn)`, []
+  on a PC): recalls hold and release only the others' batches (each PC holds its own when the
+  recall comes down), and removing a pack keeps their branch prices (their PCs remove them).
+  A test on PostgreSQL that writes a PC's branch as if on the PC first empties
+  `sync_devices` (`saleFromPc` in `test/syncPush.test.js`).
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

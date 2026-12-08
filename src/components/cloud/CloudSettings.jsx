@@ -10,7 +10,7 @@ import {
   checkInvite,
   joinCloud,
   stopJoining,
-  sendChangesNow,
+  syncNow,
   inviteCodeOrNull,
 } from '@/services/cloudLink';
 
@@ -50,11 +50,13 @@ function Row({ label, children }) {
 function SyncStatus({ overview, sendingNow, onSendNow }) {
   const sync = overview.sync || {};
   const refused = sync.refusedTotal || 0;
+  const notSaved = sync.fetchRefusedTotal || 0;
   return (
     <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
       <div className="space-y-2">
         <Row label="Last sent">{sync.lastPushAt ? formatDate(sync.lastPushAt) : 'Not yet'}</Row>
         <Row label="Changes waiting">{overview.waitingChanges ?? 0}</Row>
+        <Row label="Last received">{sync.lastFetchAt ? formatDate(sync.lastFetchAt) : 'Not yet'}</Row>
       </div>
       {sync.stopped ? (
         <Alert type="error" title="This PC has stopped sending its changes to the cloud" message={sync.stopped.message} />
@@ -67,6 +69,13 @@ function SyncStatus({ overview, sendingNow, onSendNow }) {
           />
         )
       )}
+      {!sync.stopped && sync.fetchError && (
+        <Alert
+          type="warning"
+          title="The cloud's latest changes didn't reach this PC"
+          message={`${sync.fetchError.message} This PC tries again by itself.`}
+        />
+      )}
       {refused > 0 && (
         <Alert
           type="warning"
@@ -74,16 +83,34 @@ function SyncStatus({ overview, sendingNow, onSendNow }) {
           message="They are still on this PC, and the cloud keeps them for Adurofie support. The other changes went in. Contact Adurofie support if this number grows."
         />
       )}
+      {notSaved > 0 && (
+        <Alert
+          type="warning"
+          title={`This PC couldn't save ${notSaved} of the cloud's changes`}
+          message="The cloud keeps them, and this PC kept a copy for Adurofie support. The other changes went in. Contact Adurofie support if this number grows."
+        />
+      )}
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" icon={Send} onClick={onSendNow} disabled={sendingNow || Boolean(sync.stopped)}>
-          {sendingNow ? 'Sending...' : 'Send Now'}
+        <Button size="sm" icon={RefreshCw} onClick={onSendNow} disabled={sendingNow || Boolean(sync.stopped)}>
+          {sendingNow ? 'Syncing...' : 'Sync Now'}
         </Button>
         <span className="text-xs text-slate-500 dark:text-slate-400">
-          Changes made on this PC are sent to the cloud every few seconds while it is connected.
+          Changes made on this PC are sent to the cloud, and changes made elsewhere are received, every few seconds while it is
+          connected.
         </span>
       </div>
     </div>
   );
+}
+
+const changes = (count) => `${count} ${count === 1 ? 'change' : 'changes'}`;
+
+// What Sync Now did
+function syncedMessage(sent = 0, received = 0) {
+  if (!sent && !received) return 'This PC and the cloud are up to date';
+  if (!received) return `Sent ${changes(sent)} to the cloud`;
+  if (!sent) return `Received ${changes(received)} from the cloud`;
+  return `Sent ${changes(sent)} to the cloud and received ${changes(received)}`;
 }
 
 /**
@@ -190,10 +217,13 @@ export function CloudSettings() {
   const sendNow = async () => {
     setSendingNow(true);
     try {
-      const { result, overview: data } = await sendChangesNow();
+      const { result, overview: data } = await syncNow();
       setOverview(data);
-      if (result.outcome === 'sent') {
-        toast.success(result.sent ? `Sent ${result.sent} ${result.sent === 1 ? 'change' : 'changes'} to the cloud` : 'The cloud is up to date');
+      const fetched = result.fetch;
+      if (result.outcome === 'sent' && fetched?.outcome === 'failed') {
+        toast.error(fetched.error?.message || "Could not receive the cloud's changes");
+      } else if (result.outcome === 'sent') {
+        toast.success(syncedMessage(result.sent, fetched?.applied));
       } else if (result.outcome === 'failed') {
         toast.error(result.error?.message || 'Could not send the changes');
       } else if (result.outcome === 'stopped') {

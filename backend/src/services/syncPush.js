@@ -42,6 +42,7 @@ import { SYNC_TABLES, SYNC_WRITERS, keyColumns, isLocalColumn } from '../sync/sy
 import { setChangeTime, withOrigin } from '../sync/changeCapture.js';
 import { knowsMigration } from '../sync/schemaVersion.js';
 import { readRowsByKey } from '../sync/rowsByKey.js';
+import { keepDeviceBranches } from '../sync/branchPcs.js';
 import { activeLicence, entitlement } from './entitlement.js';
 import { applyPlanToFeatureConfig } from './licenceCheck.js';
 import { checkLicenceToken } from './licenceToken.js';
@@ -266,10 +267,8 @@ const isLocalSetting = (rules, row) => Boolean(rules.localKeys && row && rules.l
  * { acked, duplicate, applied, older, ignored, refused: [...], refusedCount,
  *   refusedTotal, licence: { outcome }, serverTime }.
  */
-export async function receivePush(conn, { pharmacyCode, organizationId, device, body, at = new Date() }) {
-  const batch = checkBatch(body);
-  const licence = await renewLicence(conn, organizationId, body.licence, { at });
-
+/** 403 CLOUD_NOT_IN_PLAN unless the pharmacy's plan (its main PC's licence) includes Cloud Sync */
+export async function assertCloudSyncPlan(conn, organizationId) {
   const entitled = await entitlement(conn, organizationId, { anyDevice: true });
   if (entitled.features?.[FEATURE_MODULES.CLOUD_SYNC] !== true) {
     throw new ApiError(
@@ -278,6 +277,13 @@ export async function receivePush(conn, { pharmacyCode, organizationId, device, 
       `${cloudFeatureName()} isn't included in this pharmacy's plan (its main PC's licence). Settings > License shows the plans that include it.`
     );
   }
+}
+
+export async function receivePush(conn, { pharmacyCode, organizationId, device, body, at = new Date() }) {
+  const batch = checkBatch(body);
+  const licence = await renewLicence(conn, organizationId, body.licence, { at });
+
+  await assertCloudSyncPlan(conn, organizationId);
   if (!knowsMigration(batch.schema)) {
     throw new ApiError(409, 'CLOUD_NEEDS_UPDATE', "The cloud doesn't have this version of Adurofie yet. Your changes stay on this PC and are sent once it has.");
   }
@@ -289,7 +295,8 @@ export async function receivePush(conn, { pharmacyCode, organizationId, device, 
   const stamp = at.toISOString();
 
   const result = await withOrigin(conn, origin, async (trx) => {
-    await trx('sync_devices').insert({ device_id: origin, last_seq: 0, refused_count: 0, updated_at: stamp }).onConflict('device_id').ignore();
+    // Its row, with the branches it writes for (the cloud's guards read them)
+    await keepDeviceBranches(trx, { deviceId: origin, branchIds: device.branch_ids }, stamp);
     const state = await trx('sync_devices').where('device_id', origin).forUpdate().first();
     const lastSeq = Number(state.last_seq) || 0;
     if (batch.changes.length && batch.toSeq <= lastSeq) {

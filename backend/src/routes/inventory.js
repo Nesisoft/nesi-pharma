@@ -8,7 +8,7 @@ import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, createAuditLog, parseNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { nocase, parseListQuery, applySort, parseStatusList, queryText, whereSearch, parseDateWindow, whereInWindow } from '../utils/listQuery.js';
 import { MOVEMENT_KINDS, movementToApi, roundQuantity } from '../services/stockMovements.js';
-import { holdBatch, releaseBatch } from '../services/batchHolds.js';
+import { holdBatch, releaseBatch, requestActor } from '../services/batchHolds.js';
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
 import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
 import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
@@ -371,7 +371,7 @@ router.post('/:id/hold', requirePermission('inventory.manage_batches'), async (r
         .first('i.*', 'p.name as product_name');
       if (!row) throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
       await assertBranchWritable(trx, req, row.branch_id, BATCH_OF_ANOTHER_BRANCH);
-      if (!(await holdBatch(trx, req, row, { reason }))) throw new ApiError(409, 'ALREADY_ON_HOLD', 'This batch is already on hold');
+      if (!(await holdBatch(trx, requestActor(req), row, { reason }))) throw new ApiError(409, 'ALREADY_ON_HOLD', 'This batch is already on hold');
       return trx('inventory').where('id', row.id).first();
     });
     res.json(successResponse(canSeeStockCost(req) ? batchToApi(batch) : withoutCost(batchToApi(batch))));
@@ -393,7 +393,7 @@ router.post('/:id/release', requirePermission('inventory.manage_batches'), async
         .first('i.*', 'p.name as product_name');
       if (!row) throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found');
       await assertBranchWritable(trx, req, row.branch_id, BATCH_OF_ANOTHER_BRANCH);
-      await releaseBatch(trx, req, row, { notes });
+      await releaseBatch(trx, requestActor(req), row, { notes });
       return trx('inventory').where('id', row.id).first();
     });
     res.json(successResponse(canSeeStockCost(req) ? batchToApi(batch) : withoutCost(batchToApi(batch))));

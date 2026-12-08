@@ -9,6 +9,11 @@
  * disposed of or returned (as any batch), or released once the recall is
  * closed. Every plan (a safety matter); inventory.manage_batches records and
  * closes recalls, inventory.view sees them.
+ *
+ * On the cloud (cloud phase 3 step 4), a branch with its own PC holds and
+ * releases its batches itself when the recall reaches its PC
+ * (services/cloudFetch.js; release_on_close says closing released them):
+ * the cloud holds only the batches of branches without one.
  */
 import express from 'express';
 import db from '../config/database.js';
@@ -17,7 +22,8 @@ import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, paginatedResponse, createAuditLog, nextDocumentNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, queryText, whereSearch } from '../utils/listQuery.js';
-import { holdBatch, releaseBatch } from '../services/batchHolds.js';
+import { holdBatch, releaseBatch, requestActor } from '../services/batchHolds.js';
+import { branchesWithPc } from '../sync/branchPcs.js';
 import { RECALL_SOURCES } from '../constants/recalls.js';
 
 const router = express.Router();
@@ -183,12 +189,14 @@ router.post('/', requirePermission('inventory.manage_batches'), async (req, res,
         updated_at: now(),
       });
       let held = 0;
-      for (const batch of await batchesOf(trx, req.organizationId, product.id, batchNumber)) {
+      // Branches with their own PC hold theirs when the recall reaches it
+      const withPc = await branchesWithPc(trx);
+      for (const batch of await batchesOf(trx, req.organizationId, product.id, batchNumber).whereNotIn('i.branch_id', withPc)) {
         if (batch.hold_status) {
           // Already held by hand: the recall takes it over
           await trx('inventory').where({ id: batch.id }).update({ recall_id: recallId, hold_reason: `Recall ${number}: ${reason}`, updated_at: now() });
           held += 1;
-        } else if (await holdBatch(trx, req, batch, { reason: `Recall ${number}: ${reason}`, recallId })) {
+        } else if (await holdBatch(trx, requestActor(req), batch, { reason: `Recall ${number}: ${reason}`, recallId })) {
           held += 1;
         }
       }
@@ -222,17 +230,19 @@ router.post('/:id/close', requirePermission('inventory.manage_batches'), async (
       const recall = await findRecall(trx, req, req.params.id);
       const changed = await trx('recalls')
         .where({ id: recall.id, status: 'open' })
-        .update({ status: 'closed', closed_by: req.user.id, closed_at: now(), closing_notes: notes, updated_at: now() });
+        .update({ status: 'closed', closed_by: req.user.id, closed_at: now(), closing_notes: notes, release_on_close: release ? 1 : 0, updated_at: now() });
       if (changed === 0) throw new ApiError(409, 'RECALL_CLOSED', 'This recall is already closed');
       let released = 0;
       if (release) {
+        // Branches with their own PC release theirs when the closed recall reaches it
         const held = await trx('inventory as i')
           .join('products as p', 'i.product_id', 'p.id')
           .where('i.recall_id', recall.id)
           .whereNotNull('i.hold_status')
+          .whereNotIn('i.branch_id', await branchesWithPc(trx))
           .select('i.*', 'p.name as product_name');
         for (const batch of held) {
-          if (await releaseBatch(trx, req, batch, { notes: `Recall ${recall.recall_number} closed`, ignoreRecall: true })) released += 1;
+          if (await releaseBatch(trx, requestActor(req), batch, { notes: `Recall ${recall.recall_number} closed`, ignoreRecall: true })) released += 1;
         }
       }
       await createAuditLog(trx, {

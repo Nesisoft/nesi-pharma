@@ -27,7 +27,7 @@ vi.mock('@/services/cloudLink', async (importOriginal) => ({
   checkInvite: vi.fn(),
   joinCloud: vi.fn(),
   stopJoining: vi.fn(),
-  sendChangesNow: vi.fn(),
+  syncNow: vi.fn(),
 }));
 
 import toast from 'react-hot-toast';
@@ -37,7 +37,7 @@ import {
   checkInvite,
   joinCloud,
   stopJoining,
-  sendChangesNow,
+  syncNow,
   inviteCodeOrNull,
 } from '@/services/cloudLink';
 import { CloudSettings } from '../CloudSettings';
@@ -106,6 +106,7 @@ describe('Settings > Cloud', () => {
     expect(await screen.findByText('Connected to the cloud')).toBeInTheDocument();
     expect(screen.getByText('Changes waiting').nextSibling).toHaveTextContent('4');
     expect(screen.getByText('Last sent').nextSibling).toHaveTextContent('Not yet');
+    expect(screen.getByText('Last received').nextSibling).toHaveTextContent('Not yet');
   });
 
   it("doesn't send a code that can't be one, and shows the cloud's refusal", async () => {
@@ -165,32 +166,52 @@ describe('Settings > Cloud', () => {
     expect(await screen.findByText('Connected to the cloud')).toBeInTheDocument();
   });
 
-  it('sends the waiting changes now and shows when they went', async () => {
+  it('sends the waiting changes and receives the cloud\'s now, and shows when', async () => {
     getCloudOverview.mockResolvedValue(joined());
     const sentAt = '2026-12-08T09:00:00.000Z';
-    sendChangesNow.mockResolvedValue({
-      result: { outcome: 'sent', sent: 4 },
-      overview: joined({ waitingChanges: 0, sync: { lastPushAt: sentAt, lastError: null, refusedTotal: 0, stopped: null } }),
+    const receivedAt = '2026-12-08T09:00:01.000Z';
+    syncNow.mockResolvedValue({
+      result: { outcome: 'sent', sent: 4, fetch: { outcome: 'fetched', applied: 1 } },
+      overview: joined({ waitingChanges: 0, sync: { lastPushAt: sentAt, lastError: null, refusedTotal: 0, stopped: null, lastFetchAt: receivedAt, fetchError: null, fetchRefusedTotal: 0 } }),
     });
     render(<CloudSettings />);
 
-    fireEvent.click(await screen.findByRole('button', { name: /Send Now/ }));
-    await waitFor(() => expect(sendChangesNow).toHaveBeenCalled());
-    expect(toast.success).toHaveBeenCalledWith('Sent 4 changes to the cloud');
+    fireEvent.click(await screen.findByRole('button', { name: /Sync Now/ }));
+    await waitFor(() => expect(syncNow).toHaveBeenCalled());
+    expect(toast.success).toHaveBeenCalledWith('Sent 4 changes to the cloud and received 1 change');
     await waitFor(() => expect(screen.getByText('Changes waiting').nextSibling).toHaveTextContent('0'));
     expect(screen.getByText('Last sent').nextSibling).toHaveTextContent(new Date(sentAt).toLocaleString());
+    expect(screen.getByText('Last received').nextSibling).toHaveTextContent(new Date(receivedAt).toLocaleString());
+  });
+
+  it('says so when nothing needed syncing, and when the cloud\'s changes could not be received', async () => {
+    getCloudOverview.mockResolvedValue(joined());
+    syncNow.mockResolvedValueOnce({ result: { outcome: 'sent', sent: 0, fetch: { outcome: 'fetched', applied: 0 } }, overview: joined() });
+    render(<CloudSettings />);
+    fireEvent.click(await screen.findByRole('button', { name: /Sync Now/ }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('This PC and the cloud are up to date'));
+
+    const message = "This pharmacy's data can't be opened at the moment.";
+    syncNow.mockResolvedValueOnce({
+      result: { outcome: 'sent', sent: 0, fetch: { outcome: 'failed', error: { code: 'PHARMACY_UNAVAILABLE', message } } },
+      overview: joined({ sync: { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: null, lastFetchAt: null, fetchError: { code: 'PHARMACY_UNAVAILABLE', message }, fetchRefusedTotal: 2 } }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /Sync Now/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+    expect(await screen.findByText("The cloud's latest changes didn't reach this PC")).toBeInTheDocument();
+    expect(screen.getByText("This PC couldn't save 2 of the cloud's changes")).toBeInTheDocument();
   });
 
   it("shows the cloud's error when the changes didn't go", async () => {
     getCloudOverview.mockResolvedValue(joined());
     const message = "Can't reach the cloud from this PC at the moment. Its changes wait here.";
-    sendChangesNow.mockResolvedValue({
+    syncNow.mockResolvedValue({
       result: { outcome: 'failed', error: { code: 'CLOUD_UNREACHABLE', message } },
       overview: joined({ sync: { lastPushAt: null, lastError: { code: 'CLOUD_UNREACHABLE', message }, refusedTotal: 0, stopped: null } }),
     });
     render(<CloudSettings />);
 
-    fireEvent.click(await screen.findByRole('button', { name: /Send Now/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sync Now/ }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
     expect(await screen.findByText("The last changes didn't reach the cloud")).toBeInTheDocument();
   });
@@ -199,7 +220,7 @@ describe('Settings > Cloud', () => {
     getCloudOverview.mockResolvedValue(joined({ sync: { lastPushAt: '2026-12-08T09:00:00.000Z', lastError: null, refusedTotal: 2, stopped: null } }));
     render(<CloudSettings />);
     expect(await screen.findByText("The cloud refused 2 of this PC's changes")).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Send Now/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Sync Now/ })).toBeEnabled();
   });
 
   it('says the PC stopped sending, and keeps Send Now off', async () => {
@@ -210,6 +231,6 @@ describe('Settings > Cloud', () => {
     render(<CloudSettings />);
     expect(await screen.findByText('This PC has stopped sending its changes to the cloud')).toBeInTheDocument();
     expect(screen.getByText(message)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Send Now/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Sync Now/ })).toBeDisabled();
   });
 });

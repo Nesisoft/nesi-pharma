@@ -68,12 +68,28 @@ export class ApiError extends Error {
 }
 
 /**
+ * The cloud's guard refused a change to the sales, stock or cash of a branch
+ * that has its own PC (cloud phase 3 step 4, sync/changeCapture.js): the
+ * ApiError to answer with, or null for any other error
+ */
+export function branchHasPc(error) {
+  if (!error || error instanceof ApiError) return null;
+  if (error.code !== 'P0001' || !String(error.message).includes('BRANCH_HAS_PC')) return null;
+  return new ApiError(
+    409,
+    'BRANCH_HAS_PC',
+    "This branch has its own PC, which keeps its sales, stock and cash: make this change on that PC. Nothing was saved."
+  );
+}
+
+/**
  * Answer with an ApiError's status and errorResponse(); pass any other error
  * on to the error-handling middleware. A document saved with a number that
- * is already used (the unique index refused it) is answered as a 409.
+ * is already used (the unique index refused it) is answered as a 409, and so
+ * is a change the cloud keeps for a branch's own PC (branchHasPc).
  */
 export function handleRouteError(error, res, next) {
-  const apiError = error instanceof ApiError ? error : documentNumberConflict(error);
+  const apiError = error instanceof ApiError ? error : documentNumberConflict(error) || branchHasPc(error);
   if (apiError) {
     return res.status(apiError.status).json(errorResponse(apiError.code, apiError.message));
   }

@@ -4,6 +4,7 @@
  * the same API. The first-run setup routes and the setup guard stay in
  * index.js: the cloud has no first-run wizard (roadmap section 8).
  */
+import { branchHasPc } from './utils/helpers.js';
 import authRoutes from './routes/auth.js';
 import organizationsRoutes from './routes/organizations.js';
 import branchesRoutes from './routes/branches.js';
@@ -103,6 +104,9 @@ export function addApiErrorHandlers(app, log) {
         },
       });
     }
+    // A change the cloud keeps for a branch's own PC (routes that pass errors on)
+    const kept = branchHasPc(err);
+    if (kept) return res.status(kept.status).json({ success: false, error: { code: kept.code, message: kept.message } });
     res.status(err.status || 500).json({
       success: false,
       error: {

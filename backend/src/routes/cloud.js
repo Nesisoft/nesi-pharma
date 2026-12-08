@@ -12,8 +12,9 @@
  *   POST /cloud/join        { invite }: send the data and join (a join that
  *                           got no answer: without invite, to try again)
  *   POST /cloud/stop        give up a join that got no answer
- *   POST /cloud/send        send the waiting changes now (services/cloudSync.js
- *                           sends them every 15 s anyway): { result, overview }
+ *   POST /cloud/sync        send the waiting changes and fetch the cloud's now
+ *                           (services/cloudSync.js does both every 15 s
+ *                           anyway): { result, overview }
  */
 import express from 'express';
 import db from '../config/database.js';
@@ -23,7 +24,7 @@ import { requirePermission } from '../middleware/permissions.js';
 import { mainPcOnly } from '../middleware/network.js';
 import { successResponse, handleRouteError } from '../utils/helpers.js';
 import { cloudOverview, cloudConnection, checkInviteCode, joinCloud, stopJoining } from '../services/cloudLink.js';
-import { sendChanges } from '../services/cloudSync.js';
+import { syncWithCloud } from '../services/cloudSync.js';
 
 const router = express.Router();
 
@@ -80,9 +81,9 @@ router.post('/stop', async (req, res, next) => {
   }
 });
 
-router.post('/send', async (req, res, next) => {
+router.post('/sync', async (req, res, next) => {
   try {
-    const result = await sendChanges({ force: true });
+    const result = await syncWithCloud({ force: true });
     res.json(successResponse({ result, overview: await cloudOverview(db, req.organizationId) }));
   } catch (error) {
     handleRouteError(error, res, next);

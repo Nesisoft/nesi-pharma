@@ -19,12 +19,23 @@
  * The triggers are made again at each start (ensureChangeCapture), from the
  * columns each table has then: a migration that rebuilds a table drops its
  * triggers, and a new column must be in the update trigger's list.
+ *
+ * On PostgreSQL (the cloud) each outbox row also gets the id of the
+ * transaction that recorded it (sync_outbox.tx, step 4): the cloud hands a
+ * PC only changes of transactions that have all ended (services/syncPull.js).
+ * And guard triggers (step 4) refuse a change to a branch's sales, stock and
+ * cash made on the cloud itself (no origin) once that branch has a PC
+ * (sync_devices.branch_ids): 409 BRANCH_HAS_PC (utils/helpers.js).
  */
 import { isSqlite } from '../db/dialect.js';
-import { syncedTables, keyColumns, isLocalColumn } from './syncTables.js';
+import { SYNC_TABLES, SYNC_WRITERS, syncedTables, keyColumns, isLocalColumn } from './syncTables.js';
 
 export const TRIGGER_PREFIX = 'sync_capture_';
+export const GUARD_PREFIX = 'sync_guard_';
 const PG_FUNCTION = 'sync_capture_change';
+const PG_GUARD_FUNCTION = 'sync_guard_branch';
+// The guard's message, which the API turns into 409 BRANCH_HAS_PC
+export const BRANCH_HAS_PC = 'BRANCH_HAS_PC';
 // The setting that names, for one transaction, the PC whose changes the cloud saves
 const ORIGIN_SETTING = 'adurofie.sync_origin';
 // And when the change being saved was made on that PC (step 3: the later
@@ -65,8 +76,9 @@ function sqliteTriggers(table, key, columns) {
 // ---------------------------------------------------------------------------
 // PostgreSQL: one function for every table, given the key columns
 
-// The key as SQLite's json_array() and JSON.stringify() write it: ["a","b"]
-const PG_FUNCTION_SQL = `
+// The key as SQLite's json_array() and JSON.stringify() write it: ["a","b"].
+// withTx: the outbox has the tx column (migration 052)
+const pgFunctionSql = (withTx) => `
 CREATE OR REPLACE FUNCTION ${PG_FUNCTION}() RETURNS trigger LANGUAGE plpgsql AS $sync$
 DECLARE
   state record;
@@ -91,14 +103,63 @@ BEGIN
       FROM unnest(TG_ARGV) WITH ORDINALITY AS a(k, n);
   END IF;
   IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND old_key IS DISTINCT FROM new_key) THEN
-    INSERT INTO sync_outbox (table_name, row_key, op, origin, changed_at) VALUES (TG_TABLE_NAME, old_key, 'delete', v_origin, v_stamp);
+    INSERT INTO sync_outbox (table_name, row_key, op, origin, changed_at${withTx ? ', tx' : ''})
+      VALUES (TG_TABLE_NAME, old_key, 'delete', v_origin, v_stamp${withTx ? ', pg_current_xact_id()::text::bigint' : ''});
   END IF;
   IF TG_OP <> 'DELETE' THEN
-    INSERT INTO sync_outbox (table_name, row_key, op, origin, changed_at) VALUES (TG_TABLE_NAME, new_key, 'upsert', v_origin, v_stamp);
+    INSERT INTO sync_outbox (table_name, row_key, op, origin, changed_at${withTx ? ', tx' : ''})
+      VALUES (TG_TABLE_NAME, new_key, 'upsert', v_origin, v_stamp${withTx ? ', pg_current_xact_id()::text::bigint' : ''});
   END IF;
   RETURN NULL;
 END
 $sync$`;
+
+// The guard: TG_ARGV is the column that names the row's branch, then (for a
+// line) the parent table it names a row of. A change saved for a PC
+// (withOrigin) passes; on the cloud itself, a row of a branch some PC writes
+// for is refused, as it was and as it becomes.
+const PG_GUARD_SQL = `
+CREATE OR REPLACE FUNCTION ${PG_GUARD_FUNCTION}() RETURNS trigger LANGUAGE plpgsql AS $guard$
+DECLARE
+  v_column text := TG_ARGV[0];
+  v_parent text := TG_ARGV[1];
+  v_values text[] := ARRAY[]::text[];
+  v_value text;
+  v_branch text;
+BEGIN
+  IF NULLIF(current_setting('${ORIGIN_SETTING}', true), '') IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN v_values := v_values || (to_jsonb(OLD) ->> v_column); END IF;
+  IF TG_OP <> 'DELETE' THEN v_values := v_values || (to_jsonb(NEW) ->> v_column); END IF;
+  FOREACH v_value IN ARRAY v_values LOOP
+    CONTINUE WHEN v_value IS NULL;
+    IF v_parent IS NULL THEN
+      v_branch := v_value;
+    ELSE
+      EXECUTE format('SELECT branch_id::text FROM %I WHERE id = $1', v_parent) INTO v_branch USING v_value;
+    END IF;
+    IF v_branch IS NOT NULL AND EXISTS (SELECT 1 FROM sync_devices WHERE branch_ids::jsonb @> jsonb_build_array(v_branch)) THEN
+      RAISE EXCEPTION '${BRANCH_HAS_PC}' USING DETAIL = TG_TABLE_NAME || ' ' || v_branch;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END
+$guard$`;
+
+/** The branch tables the cloud may not change itself once the branch has a PC */
+export function guardedTables() {
+  return Object.keys(SYNC_TABLES).filter((table) => SYNC_TABLES[table].writer === SYNC_WRITERS.BRANCH && !SYNC_TABLES[table].alsoOnCloud);
+}
+
+function guardTriggerSql(table) {
+  const { branchOf } = SYNC_TABLES[table];
+  const args = branchOf.parent ? [branchOf.column, branchOf.parent] : [branchOf.column];
+  return (
+    `CREATE TRIGGER ${quote(`${GUARD_PREFIX}${table}`)} AFTER INSERT OR UPDATE OR DELETE ON ${quote(table)} ` +
+    `FOR EACH ROW EXECUTE FUNCTION ${PG_GUARD_FUNCTION}(${args.map(literal).join(', ')})`
+  );
+}
 
 function postgresTriggers(table, key, columns) {
   const name = quote(`${TRIGGER_PREFIX}${table}`);
@@ -110,7 +171,8 @@ function postgresTriggers(table, key, columns) {
 
 // ---------------------------------------------------------------------------
 
-async function tableColumns(knex, table) {
+/** A table's column names, on either database */
+export async function tableColumns(knex, table) {
   if (isSqlite(knex)) {
     return (await knex.raw(`PRAGMA table_info(${quote(table)})`)).map((column) => column.name);
   }
@@ -126,16 +188,25 @@ async function existingTables(knex) {
   return new Set(rows.map((row) => row.name));
 }
 
-/** The capture triggers there are now: [{ name, table }] */
-export async function captureTriggers(knex) {
+async function triggersNamed(knex, prefix) {
   if (isSqlite(knex)) {
-    return (await knex.raw("SELECT name, tbl_name AS \"table\" FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, ?) = ?", [TRIGGER_PREFIX.length, TRIGGER_PREFIX]));
+    return (await knex.raw("SELECT name, tbl_name AS \"table\" FROM sqlite_master WHERE type = 'trigger' AND substr(name, 1, ?) = ?", [prefix.length, prefix]));
   }
   return knex.raw(
     `SELECT t.tgname AS name, c.relname AS "table" FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
      WHERE NOT t.tgisinternal AND substr(t.tgname, 1, ?) = ? AND c.relnamespace = current_schema()::regnamespace`,
-    [TRIGGER_PREFIX.length, TRIGGER_PREFIX]
+    [prefix.length, prefix]
   );
+}
+
+/** The capture triggers there are now: [{ name, table }] */
+export function captureTriggers(knex) {
+  return triggersNamed(knex, TRIGGER_PREFIX);
+}
+
+/** The cloud's guard triggers there are now (none on SQLite): [{ name, table }] */
+export function guardTriggers(knex) {
+  return triggersNamed(knex, GUARD_PREFIX);
 }
 
 function dropStatements(knex, triggers) {
@@ -150,12 +221,19 @@ function dropStatements(knex, triggers) {
  */
 export async function captureStatements(knex) {
   const tables = await existingTables(knex);
-  const statements = isSqlite(knex) ? [] : [PG_FUNCTION_SQL];
+  const statements = isSqlite(knex) ? [] : [pgFunctionSql(await knex.schema.hasColumn('sync_outbox', 'tx'))];
   for (const table of syncedTables()) {
     if (!tables.has(table)) continue;
     const key = keyColumns(table);
     const columns = (await tableColumns(knex, table)).filter((column) => !isLocalColumn(table, column));
     statements.push(...(isSqlite(knex) ? sqliteTriggers(table, key, columns) : postgresTriggers(table, key, columns)));
+  }
+  // The cloud's guards, once sync_devices knows each PC's branches (migration 052)
+  if (!isSqlite(knex) && (await knex.schema.hasColumn('sync_devices', 'branch_ids'))) {
+    statements.push(PG_GUARD_SQL);
+    for (const table of guardedTables()) {
+      if (tables.has(table)) statements.push(guardTriggerSql(table));
+    }
   }
   return statements;
 }
@@ -169,7 +247,7 @@ export async function captureStatements(knex) {
  */
 export async function ensureChangeCapture(knex, { capture } = {}) {
   if (!(await knex.schema.hasTable('sync_state'))) return { triggers: 0 };
-  const drop = dropStatements(knex, await captureTriggers(knex));
+  const drop = dropStatements(knex, [...(await captureTriggers(knex)), ...(await guardTriggers(knex))]);
   const create = await captureStatements(knex);
   const state = await knex('sync_state').where('id', 1).first('capture', 'applying');
   await knex.transaction(async (trx) => {
@@ -185,14 +263,14 @@ export async function ensureChangeCapture(knex, { capture } = {}) {
 }
 
 /**
- * Before the migrations: take the triggers away while they run. Each side
- * runs the migrations itself, so their changes aren't sync's; and a trigger
- * that lists a column would stop a migration dropping it (PostgreSQL
- * refuses to drop a column a trigger depends on). ensureChangeCapture makes
- * them again.
+ * Before the migrations: take the triggers away while they run (the cloud's
+ * guards too). Each side runs the migrations itself, so their changes aren't
+ * sync's; and a trigger that lists a column would stop a migration dropping
+ * it (PostgreSQL refuses to drop a column a trigger depends on).
+ * ensureChangeCapture makes them again.
  */
 export async function pauseCapture(knex) {
-  const triggers = await captureTriggers(knex);
+  const triggers = [...(await captureTriggers(knex)), ...(await guardTriggers(knex))];
   if (!triggers.length) return;
   await knex.transaction(async (trx) => {
     for (const statement of dropStatements(knex, triggers)) await trx.raw(statement);
