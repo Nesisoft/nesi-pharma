@@ -3,7 +3,7 @@
  * roadmap section 8). A joined PC asks GET /api/v1/sync/pull?after=<cursor>
  * with its device token (services/cloudFetch.js on the PC) and gets:
  *
- *   { cursor, full, changes: [{ table, key: [...], op, changedAt, row }], serverTime }
+ *   { cursor, full, changes: [{ table, key: [...], op, changedAt, row }], serverTime, upTo }
  *
  * What comes down: the shared records (customers, suppliers, staff, store
  * credit, and products, packs, categories, the pharmacy's details and
@@ -22,6 +22,10 @@
  * that xmin, so it comes after the cursor. The snapshot's xmin is the whole
  * server's: a long transaction of any pharmacy (a join copying its data)
  * holds the changes back until it ends, never loses them.
+ *
+ * upTo is that xmin: an answer that isn't full holds every change of the
+ * transactions with a lower id (a change a PC passed on is here once upTo
+ * reaches its X-Committed-Before: routes/pcChanges.js).
  *
  * The cursor is "tx:seq", the last outbox row the PC has been handed (rows
  * it doesn't get count as handed); it starts empty, from the beginning: the
@@ -121,7 +125,7 @@ async function readPage(trx, { origin, after, limit, xmin }) {
 /**
  * The changes for this PC after its cursor, read from the pharmacy's
  * database (conn, PostgreSQL) in one snapshot. device: the directory's
- * devices row. { cursor, full, changes, serverTime }
+ * devices row. { cursor, full, changes, serverTime, upTo }
  */
 export async function changesForPc(conn, { device, after, limit = PULL_ROWS, at = new Date() }) {
   const start = parseCursor(after);
@@ -132,7 +136,7 @@ export async function changesForPc(conn, { device, after, limit = PULL_ROWS, at 
     const [{ xmin }] = await trx.raw('SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS xmin');
     for (;;) {
       const page = await readPage(trx, { origin, after: start, limit: rows, xmin: Number(xmin) });
-      const answer = { cursor: formatCursor(page.cursor), full: page.full, changes: page.changes, serverTime: at.toISOString() };
+      const answer = { cursor: formatCursor(page.cursor), full: page.full, changes: page.changes, serverTime: at.toISOString(), upTo: String(xmin) };
       // Smaller when its rows are big
       if (rows === 1 || Buffer.byteLength(JSON.stringify(answer)) <= MAX_ANSWER_BYTES) return answer;
       rows = Math.max(1, Math.floor(rows / 2));

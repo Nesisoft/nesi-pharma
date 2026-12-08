@@ -5,6 +5,7 @@
  * IndexedDB is used as a cache layer for offline support.
  * On the cloud every request also names its pharmacy (api/cloud.js).
  */
+import toast from "react-hot-toast";
 import { withPharmacyCode } from "./cloud";
 
 // In the desktop app the backend port is picked at startup, and the preload
@@ -52,6 +53,10 @@ async function request(endpoint, options = {}) {
 		if (data.error?.details !== undefined) error.details = data.error.details;
 		throw error;
 	}
+
+	// A change saved on the cloud first that hasn't reached this PC yet
+	// (backend/src/services/cloudFirst.js)
+	if (typeof data?.notice === "string" && data.notice) toast(data.notice, { duration: 8000 });
 
 	return data;
 }

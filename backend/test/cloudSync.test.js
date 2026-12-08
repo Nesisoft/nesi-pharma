@@ -501,7 +501,11 @@ describe('Sending the changes to the cloud', { skip: sqliteOnly('a PC is the des
     const someone = { ...cashier, id: generateId(), username: `away-${Date.now()}`, created_at: now(), updated_at: now() };
     await t.db('users').insert(someone);
     await t.tokenFor(someone);
+    // Made before the PC joined (a joined PC saves products on the cloud
+    // first: test/cloudFirst.test.js)
+    fs.rmSync(linkFile(), { force: true });
     const made = await t.request('POST', '/products', { body: { name: 'Packed Tabs', unit_of_measure: 'Tablet', packs: [{ name: 'Strip', size: 10, branch_price: 12 }] } });
+    writeLinkFile(joinedLink());
     assert.equal(made.status, 201, JSON.stringify(made.body));
     const [pack] = await t.db('product_packs').where('product_id', made.body.data.id);
     assert.ok(await t.db('branch_pack_prices').where('pack_id', pack.id).first());

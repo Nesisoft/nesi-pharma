@@ -54,6 +54,16 @@ export async function syncNow() {
 	return response.data;
 }
 
+/**
+ * For every signed-in user: can products, packs, categories, branches,
+ * recalls and the pharmacy's settings be changed from here (saved on the
+ * cloud first once this PC joined)? { throughCloud, locked, code, message }
+ */
+export async function getCloudLock() {
+	const response = await api.get("/cloud/lock");
+	return response.data;
+}
+
 /** The code as ABCD-EFGH-JKMN-PQRS once it is whole, else null */
 export function inviteCodeOrNull(text) {
 	const code = normalizeInviteCode(text);

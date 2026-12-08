@@ -13,7 +13,10 @@
  * On the cloud (cloud phase 3 step 4), a branch with its own PC holds and
  * releases its batches itself when the recall reaches its PC
  * (services/cloudFetch.js; release_on_close says closing released them):
- * the cloud holds only the batches of branches without one.
+ * the cloud holds only the batches of branches without one. A joined PC
+ * records and closes recalls on the cloud first (services/cloudFirst.js), so
+ * the cloud numbers every recall, and answers once the recall is back with
+ * this PC's batches held or released.
  */
 import express from 'express';
 import db from '../config/database.js';
@@ -25,6 +28,7 @@ import { parseListQuery, queryText, whereSearch } from '../utils/listQuery.js';
 import { holdBatch, releaseBatch, requestActor } from '../services/batchHolds.js';
 import { branchesWithPc } from '../sync/branchPcs.js';
 import { RECALL_SOURCES } from '../constants/recalls.js';
+import { throughCloud } from '../services/cloudFirst.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -158,7 +162,12 @@ router.get('/:id/buyers', requirePermission(...VIEW), async (req, res, next) => 
 });
 
 // POST /api/v1/recalls - { product_id, batch_number, reason, source, reference }
-router.post('/', requirePermission('inventory.manage_batches'), async (req, res, next) => {
+// On a joined PC: the recall as this PC has it once it is back (its batches held)
+const recallHere = async (req) => ({
+  after: async (answer, { here }) => (here && answer.body?.data?.id ? successResponse(await findRecall(db, req, answer.body.data.id)) : undefined),
+});
+
+router.post('/', requirePermission('inventory.manage_batches'), throughCloud({ prepare: recallHere }), async (req, res, next) => {
   try {
     const productId = queryText(req.body?.product_id);
     const batchNumber = text(req.body?.batch_number, 'The batch number', { required: true, max: 100 });
@@ -222,7 +231,7 @@ router.post('/', requirePermission('inventory.manage_batches'), async (req, res,
 
 // POST /api/v1/recalls/:id/close - { notes, release (true: release the
 // batches still held by it, e.g. a recall withdrawn) }
-router.post('/:id/close', requirePermission('inventory.manage_batches'), async (req, res, next) => {
+router.post('/:id/close', requirePermission('inventory.manage_batches'), throughCloud({ prepare: recallHere }), async (req, res, next) => {
   try {
     const notes = text(req.body?.notes, 'Notes', { required: true });
     const release = req.body?.release === true;

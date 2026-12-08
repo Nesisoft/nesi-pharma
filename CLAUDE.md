@@ -410,8 +410,8 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   backup from before it joined has it off), and `restoreBackup` refuses such a PC (409
   `CLOUD_JOINED`, step 3; tested in `test/cloudRecordingRestore.test.js`). Sync requests send
   the token (`Authorization: Bearer`, `middleware/deviceContext.js`, directory table `devices`
-  with the branches the PC writes for): `GET /api/v1/sync/hello`, `POST /api/v1/sync/push` and
-  `GET /api/v1/sync/pull` (below). The cloud's address is
+  with the branches the PC writes for): `GET /api/v1/sync/hello`, `POST /api/v1/sync/push`,
+  `GET /api/v1/sync/pull` and `/api/v1/sync/act/...` (below). The cloud's address is
   `ADUROFIE_CLOUD_URL` (`electron/cloudServer.js`: none in an installed app until phase 5).
   `cloudSync` ("Cloud Sync") is an Enterprise-only plan feature in the admin platform's
   catalogue (category enterprise), recorded in the plans snapshot on 2026-12-08.
@@ -481,6 +481,39 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   recall comes down), and removing a pack keeps their branch prices (their PCs remove them).
   A test on PostgreSQL that writes a PC's branch as if on the PC first empties
   `sync_devices` (`saleFromPc` in `test/syncPush.test.js`).
+- Products, packs, categories, branches, recalls and the pharmacy's details and settings are
+  saved on the cloud first from a joined PC (step 4, second part; owner's decision
+  2026-12-08): their write routes (products, product-categories, system-settings,
+  organizations, branches, recalls) take `throughCloud(options)` (services/cloudFirst.js)
+  right after their permission check. On a joined PC (never the cloud, a joining PC or one not
+  joined) it passes the request as it is to `<cloud>/api/v1/sync/act<path>` with the device
+  token and `X-Acting-User` (the signed-in user's id); the cloud (`routes/pcChanges.js`,
+  under the sync router) loads that active user of the pharmacy and runs the SAME routes as
+  its own pages (`authenticate` takes `req.actingForPc` in place of a session), so the cloud
+  checks barcodes, limits and permissions and numbers recalls; the change has no origin, so it
+  comes down to the asking PC too. Its answer carries `X-Committed-Before`
+  (`pg_snapshot_xmax`: every transaction of the request has a lower id) and the PC fetches
+  until a pull that isn't full has `upTo` (its xmin) at least that
+  (`waitForCloudChanges` in cloudSync.js, 10 s at most, one fetch at a time with the
+  schedule), then answers with the cloud's status and body; still not here: the body gets a
+  `notice` the frontend's api client shows as a toast. No answer: 503 `CLOUD_UNREACHABLE`;
+  stopped: 409 `CLOUD_SYNC_STOPPED`; a cloud 401 becomes 409 `DEVICE_NOT_LINKED` (a 401 would
+  sign the user out); other refusals pass through. `keepHere` keeps a request here (the
+  `LOCAL_SETTING_KEYS` settings); `prepare` may keep it here (`{ here: true }`) or send
+  another body with an `after(answer, { here })` hook. A branch's own records stay on the PC
+  (services/cloudFirstProducts.js): the product form's packs go without `branch_price` and
+  the PC saves its branch's prices once the product is back (matched by size, checked for
+  `inventory.edit_prices` before sending); Import CSV is checked here first, its new products
+  and categories go without the stock columns, then the same file is imported here, where
+  they now exist, adding only the stock (a file whose products all exist, and "Check file",
+  are done here, offline too). Recalls answer with the PC's copy once its batches are held.
+  The audit entry of a change saved on the cloud is the cloud's. `GET /cloud/lock` (any
+  signed-in user, before the main-PC-only cloud routes) gives `cloudFirstState()`: locked
+  while stopped or the last sync couldn't reach the cloud (or lacked the plan); the Products,
+  Recalls and Settings (Pharmacy Info, System) screens use `useCloudLock` and
+  `CloudLockNotice`. Tests: `test/pcChanges.test.js` (PostgreSQL), `test/cloudFirst.test.js`
+  (a stand-in cloud), and the spawned main PC in `test/cloudJoin.test.js`. A test that writes
+  these routes on a joined PC needs the stand-in's act route, or makes the rows first.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

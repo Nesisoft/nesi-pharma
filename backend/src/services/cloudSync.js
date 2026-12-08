@@ -30,6 +30,10 @@
  * cloud) and saves them (services/cloudFetch.js), up to 500 at a time; a full
  * answer is followed by the next at once. Fetch problems are noted apart
  * (link.sync.fetchError); a 401 stops both, as for sending.
+ *
+ * A change this PC passed to the cloud first (services/cloudFirst.js) is
+ * fetched back at once: waitForCloudChanges fetches until the cloud's answers
+ * reach the transaction mark the cloud gave with it.
  */
 import db from '../config/database.js';
 import { readLink, writeLink, cloudRequest, cloudError } from './cloudLink.js';
@@ -57,6 +61,10 @@ const DEFAULTS = Object.freeze({
   // Under the cloud's 10 MB limit on a request
   maxBatchBytes: 4 * 1024 * 1024,
   requestMs: 60 * 1000,
+  // Fetching back a change passed to the cloud: at most this long, a fetch
+  // every catchUpPollMs while the cloud's answers don't reach it yet
+  catchUpMs: 10 * 1000,
+  catchUpPollMs: 250,
   clock: () => new Date(),
 });
 
@@ -353,6 +361,7 @@ async function fetchOnce(conn) {
     refusedCount,
     held: saved.held,
     released: saved.released,
+    upTo: typeof answer.upTo === 'string' ? answer.upTo : null,
   };
 }
 
@@ -393,6 +402,36 @@ export function fetchChanges({ conn = db } = {}) {
     });
   }
   return running;
+}
+
+const markOf = (text) => (typeof text === 'string' && /^\d{1,19}$/.test(text) ? BigInt(text) : null);
+const pause = (ms) => new Promise((resolve) => {
+  setTimeout(resolve, ms).unref?.();
+});
+
+/**
+ * Fetch until the cloud's changes saved before `mark` (the X-Committed-Before
+ * of its answer to a change this PC passed on) are here: until a fetch that
+ * isn't full reaches it (its upTo). One at a time with the schedule; a fetch
+ * under way may have started before the change was saved, so it fetches
+ * again after it. Resolves true once they are here, false when fetching
+ * fails or waitMs passes.
+ */
+export async function waitForCloudChanges({ conn = db, mark, waitMs = settings.catchUpMs } = {}) {
+  const target = markOf(mark);
+  if (target === null) return false;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    while (running) await running.catch(() => {});
+    const result = await fetchChanges({ conn });
+    // fetchChanges may have joined a send and fetch begun meanwhile
+    const fetched = result && 'fetch' in result ? result.fetch : result;
+    if (!fetched || ['failed', 'stopped', 'not_joined', 'busy'].includes(fetched.outcome)) return false;
+    const upTo = markOf(fetched.upTo);
+    if (fetched.outcome === 'fetched' && !fetched.full && upTo !== null && upTo >= target) return true;
+    if (Date.now() >= deadline) return false;
+    if (!(fetched.outcome === 'fetched' && fetched.full)) await pause(settings.catchUpPollMs);
+  }
 }
 
 // --- The schedule ------------------------------------------------------------

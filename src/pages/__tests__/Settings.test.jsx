@@ -159,6 +159,23 @@ describe('Settings', () => {
     expect(screen.queryByPlaceholderText('XXXX-XXXX-XXXX-XXXX-XXXX')).not.toBeInTheDocument();
   });
 
+  it("on a PC that joined the cloud and can't reach it: the pharmacy's details and settings say why and can't be saved", async () => {
+    useBackend({ receipt_footer: { value: 'Thank you', type: 'string' } });
+    const backend = api.get.getMockImplementation();
+    const message = "This PC can't reach the cloud at the moment.";
+    api.get.mockImplementation(async (path) =>
+      path === '/cloud/lock' ? { success: true, data: { throughCloud: true, locked: true, code: 'CLOUD_UNREACHABLE', message } } : backend(path)
+    );
+    renderTab('pharmacy');
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /System/ }));
+    await screen.findByDisplayValue('Thank you');
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+  });
+
   it('saves only the System tab\'s own settings, never a stale copy of the features', async () => {
     useBackend({
       receipt_footer: { value: 'Thank you', type: 'string' },

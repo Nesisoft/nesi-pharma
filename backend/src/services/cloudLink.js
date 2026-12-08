@@ -106,8 +106,8 @@ const unreachable = () =>
   new ApiError(502, 'CLOUD_UNREACHABLE', "Adurofie couldn't reach the cloud. Check this PC's internet connection and try again.");
 
 /**
- * A request to the cloud: { status, body } (body: the parsed JSON, or null),
- * or { error } when no answer came. Never rejects.
+ * A request to the cloud: { status, body, headers } (body: the parsed JSON,
+ * or null), or { error } when no answer came. Never rejects.
  */
 export async function cloudRequest(url, apiPath, { method = 'GET', json = undefined, body = undefined, headers = {}, timeoutMs = REQUEST_MS } = {}) {
   try {
@@ -124,7 +124,7 @@ export async function cloudRequest(url, apiPath, { method = 'GET', json = undefi
     } catch {
       // A proxy's error page, say
     }
-    return { status: response.status, body: parsed };
+    return { status: response.status, body: parsed, headers: response.headers };
   } catch (error) {
     return { error };
   }

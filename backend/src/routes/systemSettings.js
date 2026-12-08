@@ -6,6 +6,8 @@ import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, successResponse, errorResponse } from '../utils/helpers.js';
 import { entitlement, clampToEntitlement } from '../services/entitlement.js';
 import { FREE_PLAN_KEY } from '../services/freePlan.js';
+import { throughCloud } from '../services/cloudFirst.js';
+import { LOCAL_SETTING_KEYS } from '../sync/syncTables.js';
 
 const router = express.Router();
 
@@ -80,7 +82,9 @@ router.get('/', requirePermission('settings.view'), async (req, res, next) => {
 
 // POST /api/v1/system-settings
 // Create or update a setting
-router.post('/', requirePermission('settings.edit_general'), async (req, res, next) => {
+// On a joined PC, saved on the cloud first (services/cloudFirst.js), but for
+// the settings each PC keeps for itself (sync/syncTables.js)
+router.post('/', requirePermission('settings.edit_general'), throughCloud({ keepHere: (req) => LOCAL_SETTING_KEYS.includes(req.body?.setting_key) }), async (req, res, next) => {
   try {
     const { setting_key, setting_value, setting_type } = req.body;
 
@@ -152,7 +156,7 @@ router.post('/', requirePermission('settings.edit_general'), async (req, res, ne
 
 // DELETE /api/v1/system-settings/:key
 // Delete a setting
-router.delete('/:key', requirePermission('settings.edit_general'), async (req, res, next) => {
+router.delete('/:key', requirePermission('settings.edit_general'), throughCloud({ keepHere: (req) => LOCAL_SETTING_KEYS.includes(req.params.key) }), async (req, res, next) => {
   try {
     const { key } = req.params;
     if (RESERVED_KEYS.has(key)) return reserved(res, key);

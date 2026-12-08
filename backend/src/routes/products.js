@@ -3,19 +3,21 @@ import db from '../config/database.js';
 import { classFieldsFrom } from '../services/medicineRules.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
-import { requirePermission, hasPermission } from '../middleware/permissions.js';
+import { requirePermission } from '../middleware/permissions.js';
 import {
   generateId, now, successResponse, errorResponse, paginatedResponse, createAuditLog,
   ApiError, handleRouteError,
 } from '../utils/helpers.js';
 import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch, queryText } from '../utils/listQuery.js';
-import { MAX_IMPORT_ROWS, planImport, applyImport } from '../services/productImport.js';
+import { MAX_IMPORT_ROWS, applyImport, checkImport, importContext, importReport } from '../services/productImport.js';
 import { assertWithinLimit } from '../services/planLimits.js';
 import { stockSettings } from '../services/stockSettings.js';
 import { assertPlanIncludes } from '../middleware/features.js';
 import { readPacks, savePacks, withPacks } from '../services/productPacks.js';
 import { assertOwnRecords } from '../services/ownRecords.js';
 import { withProductPhotos } from '../services/attachments.js';
+import { throughCloud } from '../services/cloudFirst.js';
+import { prepareProductForm, prepareProductImport } from '../services/cloudFirstProducts.js';
 
 const router = express.Router();
 
@@ -109,7 +111,8 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/products
-router.post('/', requirePermission('products.create'), async (req, res, next) => {
+// On a joined PC, saved on the cloud first (services/cloudFirst.js)
+router.post('/', requirePermission('products.create'), throughCloud({ prepare: prepareProductForm }), async (req, res, next) => {
   try {
     const {
       name, generic_name, brand, barcode, description, dosage_form,
@@ -200,9 +203,9 @@ router.post('/', requirePermission('products.create'), async (req, res, next) =>
  * what would happen ("Check file"); the answer is the same plan either way.
  * All or nothing: if any row has an error, nothing is imported.
  */
-router.post('/bulk', requirePermission('products.create'), async (req, res, next) => {
+router.post('/bulk', requirePermission('products.create'), throughCloud({ prepare: prepareProductImport }), async (req, res, next) => {
   try {
-    const { products: rows, dryRun = false, fileName, pcMonthFirst = false } = req.body || {};
+    const { products: rows, dryRun = false, fileName } = req.body || {};
     if (!Array.isArray(rows) || rows.length === 0) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'The file has no product rows.');
     }
@@ -214,52 +217,16 @@ router.post('/bulk', requirePermission('products.create'), async (req, res, next
       );
     }
 
-    const context = {
-      organizationId: req.organizationId,
-      branchId: req.branchId,
-      canCreateCategories: await hasPermission(req, 'products.manage_categories'),
-      // The screen's PC shows dates month first (US region): see planImport
-      pcMonthFirst: pcMonthFirst === true,
-    };
-
-    const check = async (database) => {
-      const plan = await planImport(database, rows, context);
-      // The new products must fit in the plan's product limit (also on "Check file")
-      await assertWithinLimit(database, req.organizationId, 'products', plan.summary.productsToCreate);
-      // A pack's own price, like on the product form (services/productPacks.js savePacks)
-      if (plan.summary.packPricesToSet && !(await hasPermission(req, 'inventory.edit_prices'))) {
-        throw new ApiError(
-          403,
-          'FORBIDDEN',
-          'Setting the price of a pack needs the "Change Selling Prices" permission. Leave the pack price columns empty, or ask an administrator to import the file.'
-        );
-      }
-      if (plan.batches.length && !(await hasPermission(req, 'inventory.add_stock'))) {
-        throw new ApiError(
-          403,
-          'FORBIDDEN',
-          'Your account can import products but not stock. Remove the quantities from the file, or ask an administrator to import it.'
-        );
-      }
-      if (plan.batches.length && !req.branchId) {
-        throw new ApiError(400, 'NO_BRANCH', 'Your account has no branch, so stock can\'t be added. Ask an administrator to set your branch.');
-      }
-      return plan;
-    };
-
-    const report = (plan, imported) => ({
-      imported,
-      summary: plan.summary,
-      errors: plan.errors,
-      warnings: plan.warnings,
-    });
+    // Rules and permissions: services/productImport.js checkImport
+    const context = importContext(req);
+    const report = importReport;
 
     if (dryRun) {
-      return res.json(successResponse(report(await check(db), false)));
+      return res.json(successResponse(report(await checkImport(db, req, rows, context), false)));
     }
 
     const plan = await db.transaction(async (trx) => {
-      const checked = await check(trx);
+      const checked = await checkImport(trx, req, rows, context);
       if (checked.errors.length) {
         return checked;
       }
@@ -291,7 +258,7 @@ router.post('/bulk', requirePermission('products.create'), async (req, res, next
 });
 
 // PUT /api/v1/products/:id
-router.put('/:id', requirePermission('products.edit'), async (req, res, next) => {
+router.put('/:id', requirePermission('products.edit'), throughCloud({ prepare: prepareProductForm }), async (req, res, next) => {
   try {
     const { id } = req.params;
     const {
@@ -361,7 +328,7 @@ router.put('/:id', requirePermission('products.edit'), async (req, res, next) =>
 });
 
 // DELETE /api/v1/products/:id (soft delete)
-router.delete('/:id', requirePermission('products.delete'), async (req, res, next) => {
+router.delete('/:id', requirePermission('products.delete'), throughCloud(), async (req, res, next) => {
   try {
     const { id } = req.params;
 

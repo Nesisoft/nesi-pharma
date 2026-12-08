@@ -18,6 +18,9 @@
  *   POST /api/v1/sync/push    a batch of the PC's changes (services/syncPush.js)
  *   GET  /api/v1/sync/pull    ?after=<cursor>&limit=: the changes made
  *                             elsewhere since (services/syncPull.js)
+ *   *    /api/v1/sync/act/... products, packs, categories, settings, branches
+ *                             and recalls changed on the PC, saved here first
+ *                             as its signed-in user (routes/pcChanges.js)
  */
 import fs from 'fs';
 import fsp from 'fs/promises';
@@ -31,6 +34,7 @@ import { receivePush, assertCloudSyncPlan } from '../services/syncPush.js';
 import { changesForPc } from '../services/syncPull.js';
 import { keepDeviceBranches } from '../sync/branchPcs.js';
 import { deviceContext } from '../middleware/deviceContext.js';
+import { pcChangesRouter } from './pcChanges.js';
 import db from '../config/database.js';
 import { publicDevice } from '../db/directory/devices.js';
 import { MigrateError } from '../db/postgres/pmsMigrate.js';
@@ -185,6 +189,10 @@ export function syncRouter() {
       handleRouteError(error, res, next);
     }
   });
+
+  // Products, packs, categories, settings, branches and recalls changed on
+  // the PC: saved here first (routes/pcChanges.js)
+  router.use('/act', pcChangesRouter());
 
   return router;
 }

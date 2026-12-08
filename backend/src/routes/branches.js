@@ -17,6 +17,7 @@ import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch } fro
 import { assertWithinLimit } from '../services/planLimits.js';
 import { isUniqueViolation, lockForUpdate } from '../db/dialect.js';
 import { branchCodeProblem, normalizeBranchCode, suggestBranchCode } from '../constants/branchCodes.js';
+import { throughCloud } from '../services/cloudFirst.js';
 
 const router = express.Router();
 
@@ -114,7 +115,8 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/branches - { name, address, phone, email, is_main, code }
-router.post('/', requireRole('admin'), async (req, res, next) => {
+// On a joined PC, saved on the cloud first (services/cloudFirst.js)
+router.post('/', requireRole('admin'), throughCloud(), async (req, res, next) => {
   try {
     const { name, address, phone, email, is_main } = req.body;
 
@@ -156,7 +158,7 @@ router.post('/', requireRole('admin'), async (req, res, next) => {
 // PUT /api/v1/branches/:id - { name, address, phone, email, is_active,
 // is_main, code }. The code can change (or go) only until a document number
 // carries it (409 BRANCH_CODE_FIXED).
-router.put('/:id', requireRole('admin'), async (req, res, next) => {
+router.put('/:id', requireRole('admin'), throughCloud(), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { name, address, phone, email, is_active, is_main } = req.body;
