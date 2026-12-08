@@ -15,6 +15,12 @@
       },
       {
         "category": "enterprise",
+        "description": "Sync data locally to cloud servers",
+        "key": "cloudSync",
+        "name": "Cloud Sync"
+      },
+      {
+        "category": "enterprise",
         "description": "Support for multiple locations",
         "key": "multiBranch",
         "name": "Multi-Branch"
@@ -224,7 +230,7 @@
         "name": "Role Management"
       }
     ],
-    "freePlanToken": "v1.eyJ0eXAiOiJmcmVlX3BsYW4iLCJraWQiOiI2ZDgzZjc4N2JiYzQzNjJjIiwicGxhbiI6eyJjb2RlIjoiQkFTSUMiLCJsaW1pdHMiOnsibWF4VXNlcnMiOjEsIm1heEJyYW5jaGVzIjoxLCJtYXhQcm9kdWN0cyI6NTAsIm1heFBjcyI6LTF9LCJmZWF0dXJlcyI6eyJhcGlBY2Nlc3MiOmZhbHNlLCJicmFuY2hUcmFuc2ZlcnMiOmZhbHNlLCJtdWx0aUJyYW5jaCI6ZmFsc2UsImV4cGVuc2VzIjpmYWxzZSwiZXhwaXJ5QWxlcnRzIjpmYWxzZSwiZXhwaXJ5VHJhY2tpbmciOmZhbHNlLCJmZWZvUmVjb21tZW5kYXRpb25zIjpmYWxzZSwiZ29vZHNSZWNlaXZpbmciOmZhbHNlLCJsb3dTdG9ja0FsZXJ0cyI6ZmFsc2UsInB1cmNoYXNlT3JkZXJzIjpmYWxzZSwic3RvY2tBZGp1c3RtZW50cyI6dHJ1ZSwic3VwcGxpZXJJbnZvaWNpbmciOmZhbHNlLCJzdXBwbGllcnMiOmZhbHNlLCJwcmVzY3JpcHRpb25zIjpmYWxzZSwiYWR2YW5jZWRSZXBvcnRpbmciOmZhbHNlLCJjdXN0b21SZXBvcnRzIjpmYWxzZSwiZGFzaGJvYXJkQW5hbHl0aWNzIjpmYWxzZSwiZGF0YUV4cG9ydCI6ZmFsc2UsImludmVudG9yeVJlcG9ydHMiOmZhbHNlLCJwZXJpb2RDb21wYXJpc29uIjpmYWxzZSwic2FsZXNBbmFseXRpY3MiOmZhbHNlLCJiYXJjb2RlU2Nhbm5pbmciOmZhbHNlLCJjYXJ0SG9sZGluZyI6ZmFsc2UsImNhc2hSZWNvbmNpbGlhdGlvbiI6ZmFsc2UsImNyZWRpdFNhbGVzIjpmYWxzZSwiY3VzdG9tZXJzIjpmYWxzZSwiZGlzY291bnRzIjpmYWxzZSwibXVsdGlQYXltZW50IjpmYWxzZSwic2FsZXNSZWZ1bmQiOmZhbHNlLCJzYWxlc1JldHVybnMiOmZhbHNlLCJwcmlvcml0eVN1cHBvcnQiOmZhbHNlLCJhdWRpdExvZyI6ZmFsc2UsImJhY2t1cFJlc3RvcmUiOmZhbHNlLCJtdWx0aVBjIjpmYWxzZSwibXVsdGlVc2VyIjpmYWxzZSwibm90aWZpY2F0aW9ucyI6ZmFsc2UsInJvbGVNYW5hZ2VtZW50IjpmYWxzZX19LCJpYXQiOiIyMDI2LTEyLTAzVDIzOjQ0OjQxLjA1NVoifQ.4G1Yi2UDOXajRj8FPIH__v4eXntVb19eMXcfUABD03KZ2r_urkMymGdD2D2SP_f681ivo-nYvwOfF1YvhjIKCQ",
+    "freePlanToken": "v1.eyJ0eXAiOiJmcmVlX3BsYW4iLCJraWQiOiI2ZDgzZjc4N2JiYzQzNjJjIiwicGxhbiI6eyJjb2RlIjoiQkFTSUMiLCJsaW1pdHMiOnsibWF4VXNlcnMiOjEsIm1heEJyYW5jaGVzIjoxLCJtYXhQcm9kdWN0cyI6NTAsIm1heFBjcyI6LTF9LCJmZWF0dXJlcyI6eyJhcGlBY2Nlc3MiOmZhbHNlLCJicmFuY2hUcmFuc2ZlcnMiOmZhbHNlLCJjbG91ZFN5bmMiOmZhbHNlLCJtdWx0aUJyYW5jaCI6ZmFsc2UsImV4cGVuc2VzIjpmYWxzZSwiZXhwaXJ5QWxlcnRzIjpmYWxzZSwiZXhwaXJ5VHJhY2tpbmciOmZhbHNlLCJmZWZvUmVjb21tZW5kYXRpb25zIjpmYWxzZSwiZ29vZHNSZWNlaXZpbmciOmZhbHNlLCJsb3dTdG9ja0FsZXJ0cyI6ZmFsc2UsInB1cmNoYXNlT3JkZXJzIjpmYWxzZSwic3RvY2tBZGp1c3RtZW50cyI6dHJ1ZSwic3VwcGxpZXJJbnZvaWNpbmciOmZhbHNlLCJzdXBwbGllcnMiOmZhbHNlLCJwcmVzY3JpcHRpb25zIjpmYWxzZSwiYWR2YW5jZWRSZXBvcnRpbmciOmZhbHNlLCJjdXN0b21SZXBvcnRzIjpmYWxzZSwiZGFzaGJvYXJkQW5hbHl0aWNzIjpmYWxzZSwiZGF0YUV4cG9ydCI6ZmFsc2UsImludmVudG9yeVJlcG9ydHMiOmZhbHNlLCJwZXJpb2RDb21wYXJpc29uIjpmYWxzZSwic2FsZXNBbmFseXRpY3MiOmZhbHNlLCJiYXJjb2RlU2Nhbm5pbmciOmZhbHNlLCJjYXJ0SG9sZGluZyI6ZmFsc2UsImNhc2hSZWNvbmNpbGlhdGlvbiI6ZmFsc2UsImNyZWRpdFNhbGVzIjpmYWxzZSwiY3VzdG9tZXJzIjpmYWxzZSwiZGlzY291bnRzIjpmYWxzZSwibXVsdGlQYXltZW50IjpmYWxzZSwic2FsZXNSZWZ1bmQiOmZhbHNlLCJzYWxlc1JldHVybnMiOmZhbHNlLCJwcmlvcml0eVN1cHBvcnQiOmZhbHNlLCJhdWRpdExvZyI6ZmFsc2UsImJhY2t1cFJlc3RvcmUiOmZhbHNlLCJtdWx0aVBjIjpmYWxzZSwibXVsdGlVc2VyIjpmYWxzZSwibm90aWZpY2F0aW9ucyI6ZmFsc2UsInJvbGVNYW5hZ2VtZW50IjpmYWxzZX19LCJpYXQiOiIyMDI2LTEyLTA4VDA3OjIxOjA4LjU3NVoifQ.HBaM6b3eLrotxes8wCeAFy9Tu2N4814tMtrtDd5g_567YyzsevUpQ3Y35S2bHgUq_PNa-pgUDuPab3Wnryl1Bg",
     "plans": [
       {
         "code": "BASIC",
@@ -241,6 +247,7 @@
           "branchTransfers": false,
           "cartHolding": false,
           "cashReconciliation": false,
+          "cloudSync": false,
           "creditSales": false,
           "customReports": false,
           "customers": false,
@@ -295,6 +302,7 @@
           "branchTransfers": false,
           "cartHolding": false,
           "cashReconciliation": true,
+          "cloudSync": false,
           "creditSales": false,
           "customReports": false,
           "customers": false,
@@ -349,6 +357,7 @@
           "branchTransfers": false,
           "cartHolding": true,
           "cashReconciliation": true,
+          "cloudSync": false,
           "creditSales": true,
           "customReports": true,
           "customers": true,
@@ -403,6 +412,7 @@
           "branchTransfers": true,
           "cartHolding": true,
           "cashReconciliation": true,
+          "cloudSync": true,
           "creditSales": true,
           "customReports": true,
           "customers": true,
@@ -444,6 +454,6 @@
       }
     ]
   },
-  "recordedAt": "2026-12-03T23:44:41.130Z",
+  "recordedAt": "2026-12-08T07:21:07.267Z",
   "source": "https://adurofie.nesisoft.com/api/public/license/plans"
 }

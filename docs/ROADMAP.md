@@ -481,8 +481,8 @@ Owner's decisions (2026-12-07), phase 3 (sync):
   - A joined PC always records: restoring a backup made before it joined, or starting up,
     turns recording back on, so nothing changed after a restore is missed.
   - Installed apps have no cloud address until the cloud is hosted (phase 5): Settings > Cloud
-    says it isn't open yet. Plan feature `cloudSync`: the owner adds it to the admin platform's
-    catalogue, on Enterprise only, then `npm run plans:snapshot` records it.
+    says it isn't open yet. Plan feature `cloudSync` ("Cloud Sync"): Enterprise only, in the
+    admin platform's catalogue and the recorded plans since 2026-12-08.
   - Photos and scans don't go with the data yet (sending changes, step 3, or hosting).
 
 ## 9. Electron vs Tauri vs Kotlin

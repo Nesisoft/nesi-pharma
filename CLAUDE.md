@@ -47,7 +47,7 @@ it again shows it, sharing off, and a `--hidden` start (as Windows starts it) in
 shows its window once sharing stops; a plan feature newer than the recorded plans goes into
 `NOT_YET_RECORDED` in the test, which adds it to that plan's test licences until
 `plans:snapshot` records it), Enterprise (nothing locked: it
-adds only features this app doesn't have yet); on each plan every menu page opens (no error page) and exactly
+adds Cloud Sync, which has no page of its own, and features this app doesn't have yet); on each plan every menu page opens (no error page) and exactly
 the plan's locked pages (`LOCKED_PAGES`) show an upgrade page. Then closing as Windows closes
 it, a restart that keeps the sales, stock and plan, and the Standard backup restored (through
 the API: Settings' restore needs Windows' file chooser). Sales and stock are checked after each
@@ -412,8 +412,8 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   `middleware/deviceContext.js`, directory table `devices` with the branches the PC writes
   for); `GET /api/v1/sync/hello` is the only one so far. The cloud's address is
   `ADUROFIE_CLOUD_URL` (`electron/cloudServer.js`: none in an installed app until phase 5).
-  `cloudSync` is in `NOT_YET_RECORDED` (builtinPlans test, e2e) until the owner adds it to
-  the admin platform's catalogue for Enterprise and `npm run plans:snapshot` runs.
+  `cloudSync` ("Cloud Sync") is an Enterprise-only plan feature in the admin platform's
+  catalogue (category enterprise), recorded in the plans snapshot on 2026-12-08.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;
