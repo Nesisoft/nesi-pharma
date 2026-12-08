@@ -244,6 +244,48 @@ describe('The cloud server', { skip: postgresOnly('the cloud server runs on Post
     assert.equal(await databaseOf('bravo')('sync_outbox').where('row_key', JSON.stringify([made.id])).first(), undefined);
   });
 
+  it("prunes each pharmacy's record of changes in its own database, on a schedule (services/outboxPruning.js)", async () => {
+    const { startOutboxPruning } = await import('../src/services/outboxPruning.js');
+    const count = async (query) => Number((await query.count('* as n').first()).n);
+    const alpha = databaseOf('alpha');
+    const made = await alpha('products').where('name', 'Made in alpha').first();
+    const ofProduct = { table_name: 'products', row_key: JSON.stringify([made.id]) };
+    // Two more changes on the cloud's pages: the product keeps its latest entry only
+    await alpha('products').where('id', made.id).update({ name: 'Made in alpha again' });
+    await alpha('products').where('id', made.id).update({ name: 'Made in alpha' });
+    assert.equal(await count(alpha('sync_outbox').where(ofProduct)), 3);
+    // The sign-ins' audit entries: a branch's records, never fetched
+    assert.ok((await count(alpha('sync_outbox').where('table_name', 'audit_logs'))) > 0);
+    assert.ok((await count(databaseOf('bravo')('sync_outbox').where('table_name', 'audit_logs'))) > 0);
+
+    const runs = [];
+    const log = { info: (fields) => runs.push(fields), error: (fields) => runs.push({ error: fields }) };
+    const stop = startOutboxPruning({ firstAfterMs: 0, everyMs: 20, log });
+    try {
+      // Other tests' transactions on the server can hold a change back for a moment
+      const until = Date.now() + 15000;
+      for (;;) {
+        const left = [
+          await count(alpha('sync_outbox').where(ofProduct)),
+          await count(alpha('sync_outbox').where('table_name', 'audit_logs')),
+          await count(databaseOf('bravo')('sync_outbox').where('table_name', 'audit_logs')),
+        ];
+        if (left.join() === '1,0,0') break;
+        if (Date.now() > until) assert.fail(`still there: ${left.join()}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    } finally {
+      await stop();
+    }
+    assert.deepEqual(runs.filter((run) => run.error), []);
+    assert.equal(runs[0].pharmacies, 2);
+    assert.equal(runs[0].failed, 0);
+    const runsWhenStopped = runs.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(runs.length, runsWhenStopped, 'stopped');
+    assert.equal((await alpha('products').where('id', made.id).first()).name, 'Made in alpha', 'only the record of changes');
+  });
+
   it("doesn't know another pharmacy's session", async () => {
     const answer = await call('GET', '/products', { code: 'bravo', token: tokens.alpha });
     assert.equal(answer.status, 401);
