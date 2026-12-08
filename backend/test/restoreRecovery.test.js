@@ -2,6 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { startTestServer, sqliteOnly } from './harness.js';
 import { makeTempDir, removeDir, buildUnupgradableBackup, editFile, setBackupLicence } from './backupFixtures.js';
 
@@ -133,6 +134,62 @@ describe('Recovering from a restore that was cut off', { skip: sqliteOnly('a res
       const [audit] = await t.db('audit_logs').where({ entity_type: 'backup', action: 'restore' }).orderBy('created_at', 'desc');
       assert.match(audit.description, /by admin \(finished when Adurofie started again\)/);
       assert.equal(await userVersion(), 0, 'the mark is removed');
+    });
+
+    // The restore's last steps, in order: its audit entry, lastRestore in
+    // backup-status.json, the mark cleared from the file, the marker removed.
+    // Stopped between any two, the next start records it exactly once and
+    // leaves no mark (restoreShutdown.test.js hits these at random).
+    const restoreEntriesSince = (startedAt) =>
+      t.db('audit_logs').where({ entity_type: 'backup', action: 'restore' }).where('created_at', '>=', startedAt).pluck('description');
+
+    it('stopped after its audit entry, before lastRestore: recorded once, not twice', async () => {
+      await t.tokenFor(t.users.admin);
+      const safetyCopy = (await backups.createBackup('pre-restore')).backup;
+      await t.db.raw('PRAGMA user_version = 4343');
+      const startedAt = new Date().toISOString();
+      writeMarker({ startedAt, token: 4343, safetyCopy: safetyCopy.path, safetyCopyName: safetyCopy.name });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      // What the restore wrote before it was stopped
+      await t.db('audit_logs').insert({
+        id: crypto.randomUUID(),
+        organization_id: t.organization.id,
+        user_id: t.users.admin.id,
+        entity_type: 'backup',
+        action: 'restore',
+        description: 'Data restored from backup adurofie-20261110-200000-auto-a1b2c3.db by admin',
+        created_at: new Date().toISOString(),
+      });
+
+      await initializeDatabase();
+
+      assert.deepEqual(await restoreEntriesSince(startedAt), ['Data restored from backup adurofie-20261110-200000-auto-a1b2c3.db by admin']);
+      assert.ok(status().lastRestore.at >= startedAt, 'the Undo banner shows');
+      assert.deepEqual(status().lastRestore.safetyCopy, { name: safetyCopy.name, path: safetyCopy.path });
+      assert.ok(!fs.existsSync(marker()));
+      assert.equal(await userVersion(), 0, 'the mark is removed');
+      assert.equal(await t.count('sessions'), 0, 'everyone signs in again');
+    });
+
+    it('stopped after lastRestore, before the mark and the marker went: both go, nothing recorded again', async () => {
+      const token = await t.tokenFor(t.users.admin);
+      await t.db.raw('PRAGMA user_version = 4444');
+      const startedAt = new Date().toISOString();
+      writeMarker({ startedAt, token: 4444 });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const statusFile = path.join(dataDir, 'backup-status.json');
+      const before = status();
+      fs.writeFileSync(statusFile, JSON.stringify({ ...before, notices: [], lastRestore: { ...before.lastRestore, at: new Date().toISOString() } }));
+
+      await initializeDatabase();
+
+      assert.ok(!fs.existsSync(marker()));
+      assert.equal(await userVersion(), 0, 'the mark is removed');
+      assert.deepEqual(await restoreEntriesSince(startedAt), [], 'the restore recorded itself already');
+      assert.deepEqual(notices(), [], 'nothing to say: it had finished');
+      assert.equal(await t.count('sessions', { token }), 1, 'nobody was signed out again');
+      // The next test signs in again within the same second (the same token)
+      await t.db('sessions').where({ token }).delete();
     });
 
     it('says nothing was changed when the copy never reached the live file', async () => {

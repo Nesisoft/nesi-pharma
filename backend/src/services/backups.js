@@ -2339,10 +2339,13 @@ export async function restoreBackup(filePath, { actor = null, user = null, setup
               by: actor?.username || null,
             };
           });
-          await clearPendingRestore();
           // Only now: until the restore is recorded, a next start must still
-          // see from the token that the data was replaced
+          // see from the token that the data was replaced. Before the marker,
+          // so stopped in between, the next start finds lastRestore newer
+          // than the marker and drops it (readInterruptedRestore): no mark is
+          // left in the file without a marker that says why
           await clearRestoreToken();
+          await clearPendingRestore();
           // The restored data counts as backed up: closing now needs no backup
           backedUpState = await readChangeState().catch(() => null);
           log.info({ file: chosen.path, safetyCopy: keptCopy?.path || null }, 'Backup restored');
@@ -2401,9 +2404,11 @@ export async function readInterruptedRestore() {
     const { pendingRestoreFile } = getFolders();
     const marker = await readJson(pendingRestoreFile);
     if (!marker) return null;
-    // A restore that finished, but whose marker couldn't be removed
+    // A restore that finished, but whose marker couldn't be removed (or that
+    // was stopped just before it removed the marker and its mark)
     const status = await readStatus();
     if (status.lastRestore?.at && marker.startedAt && status.lastRestore.at >= marker.startedAt) {
+      await clearRestoreToken();
       await clearPendingRestore();
       return null;
     }
@@ -2453,6 +2458,25 @@ async function interruptedRestoreOutcome(marker) {
   }
 }
 
+/**
+ * Did the interrupted restore write its own audit entry before it was
+ * stopped? The live data is the backup's, made before the restore started,
+ * so a restore entry dated after the marker's start can only be this one's.
+ */
+async function restoreAudited(marker) {
+  if (!marker?.startedAt) return false;
+  try {
+    const row = await db('audit_logs')
+      .where({ entity_type: 'backup', action: 'restore' })
+      .where('created_at', '>=', marker.startedAt)
+      .first('id');
+    return Boolean(row);
+  } catch (error) {
+    log.warn({ err: error }, 'Could not look for the restore in the audit trail');
+    return false;
+  }
+}
+
 async function removeCopyOfEmptyDatabase(marker) {
   // A first-run restore's safety copy is a copy of an empty database:
   // nothing anyone would restore (as restoreBackup does)
@@ -2490,7 +2514,11 @@ export async function finishInterruptedRestore(marker, { undone = false } = {}) 
         keptCopy = null;
       }
       const actor = marker.actor?.username ? marker.actor : null;
-      await auditRestore({ preview: { file: { name, path: marker.source || null } }, safetyCopy: keptCopy, actor, finishedAtStart: true });
+      // Stopped after it wrote its audit entry but before it saved
+      // lastRestore: recorded once, not twice
+      if (!(await restoreAudited(marker))) {
+        await auditRestore({ preview: { file: { name, path: marker.source || null } }, safetyCopy: keptCopy, actor, finishedAtStart: true });
+      }
       await updateStatus((status) => {
         status.lastRestore = {
           at: new Date().toISOString(),
