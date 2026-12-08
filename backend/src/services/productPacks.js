@@ -9,6 +9,7 @@
  * decisions of 2026-12-04). Rows read for a branch carry `branch_price`.
  */
 import db from '../config/database.js';
+import { branchesWithPc } from '../sync/branchPcs.js';
 import { ApiError, generateId, now } from '../utils/helpers.js';
 import { parseMoney, divRound } from '../constants/money.js';
 import { fromDb, toDb, toApi } from '../utils/moneyDb.js';
@@ -157,8 +158,10 @@ export async function savePacks(trx, req, product, sentPacks) {
   const kept = new Set(packs.filter((pack) => pack.id && byId.has(pack.id)).map((pack) => pack.id));
   const removed = existing.filter((row) => !kept.has(row.id)).map((row) => row.id);
   if (removed.length) {
-    // A pack removed takes every branch's price of it along
-    await trx('branch_pack_prices').whereIn('pack_id', removed).del();
+    // A pack removed takes every branch's price of it along; on the cloud a
+    // branch with its own PC removes its own when the change reaches it
+    // (services/cloudFetch.js)
+    await trx('branch_pack_prices').whereIn('pack_id', removed).whereNotIn('branch_id', await branchesWithPc(trx)).del();
     await trx('product_packs').whereIn('id', removed).del();
   }
   const stamp = now();

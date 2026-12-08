@@ -64,6 +64,9 @@ describe("The cloud taking a PC's changes", { skip: postgresOnly('the cloud runs
   // A sale's rows as the PC made them: sold here, then removed without a
   // record, so the cloud has none of it
   async function saleFromPc() {
+    // Made here, as on the PC: the cloud's guard refuses a sale of a branch
+    // with a PC made on the cloud itself (each push names its branches again)
+    await t.db('sync_devices').update({ branch_ids: '[]' });
     const product = await t.createProduct();
     const stock = await t.createBatch(product, { quantity: 20, selling_price: 10 });
     const answer = await t.request('POST', '/sales', {

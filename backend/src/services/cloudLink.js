@@ -23,7 +23,8 @@
  * device id and the session secret, so a backup carries no device token:
  *   { state: 'joining', cloudUrl, invite, pharmacyCode, name, startedAt, joinId }
  *   { state: 'joined', cloudUrl, pharmacy: { code, name }, device, token, joinedAt,
- *     joinId, pushedSeq, sync: { lastPushAt, lastError, refusedTotal, stopped } }
+ *     joinId, pushedSeq, sync: { lastPushAt, lastError, refusedTotal, stopped,
+ *     lastFetchAt, fetchError, fetchRefusedTotal } }
  *
  * joinId: a random id written into sync_state with the copy the cloud got,
  * and pushedSeq: the last of this PC's changes the cloud has (also in
@@ -191,13 +192,16 @@ export async function cloudOverview(conn, organizationId) {
     overview.pharmacy = link.pharmacy;
     overview.device = { id: link.device?.id, name: link.device?.name || null };
     overview.joinedAt = link.joinedAt;
-    // Sending the changes (services/cloudSync.js)
+    // Sending this PC's changes and fetching the cloud's (services/cloudSync.js)
     const sync = link.sync || {};
     overview.sync = {
       lastPushAt: sync.lastPushAt || null,
       lastError: sync.lastError || null,
       refusedTotal: Number(sync.refusedTotal) || 0,
       stopped: sync.stopped || null,
+      lastFetchAt: sync.lastFetchAt || null,
+      fetchError: sync.fetchError || null,
+      fetchRefusedTotal: Number(sync.fetchRefusedTotal) || 0,
     };
   }
   return overview;
@@ -284,7 +288,7 @@ async function saveJoined(conn, { url, answer, joinId, organizationId, userId, i
     // The copy the cloud got (a PC that lost its link: the data's own)
     joinId: joinId || (await dataJoinId(conn)),
     pushedSeq: 0,
-    sync: { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: null },
+    sync: { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: null, lastFetchAt: null, fetchError: null, fetchRefusedTotal: 0 },
   });
   await createAuditLog(conn, {
     organizationId,
@@ -351,7 +355,7 @@ export async function joinCloud(conn, { organizationId, invite = null, userId = 
           before: (connection) => {
             connection.prepare('DELETE FROM sync_outbox').run();
             connection
-              .prepare('UPDATE sync_state SET capture = 1, applying = 0, join_id = ?, pushed_seq = 0, updated_at = ? WHERE id = 1')
+              .prepare('UPDATE sync_state SET capture = 1, applying = 0, join_id = ?, pushed_seq = 0, pull_cursor = NULL, updated_at = ? WHERE id = 1')
               .run(joinId, now());
           },
         });

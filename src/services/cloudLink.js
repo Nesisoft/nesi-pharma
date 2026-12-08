@@ -11,7 +11,8 @@ import { normalizeInviteCode, formatInviteCode } from "../../backend/src/constan
 /**
  * { available, inPlan, state: 'not_joined' | 'joining' | 'joined',
  * branchesWithoutCode, recording, invite?, pharmacy?, device?, joinedAt?,
- * waitingChanges?, sync?: { lastPushAt, lastError, refusedTotal, stopped } }
+ * waitingChanges?, sync?: { lastPushAt, lastError, refusedTotal, stopped,
+ * lastFetchAt, fetchError, fetchRefusedTotal } }
  */
 export async function getCloudOverview() {
 	const response = await api.get("/cloud");
@@ -43,12 +44,13 @@ export async function stopJoining() {
 }
 
 /**
- * Send the waiting changes now (the backend sends them every 15 s anyway):
- * { result: { outcome: sent | nothing | failed | stopped | busy | not_joined,
- * sent?, error?, stopped? }, overview }
+ * Send the waiting changes and fetch the cloud's now (the backend does both
+ * every 15 s anyway): { result: { outcome: sent | nothing | failed | stopped
+ * | busy | not_joined, sent?, error?, stopped?, fetch: { outcome: fetched |
+ * nothing | failed | stopped | busy, applied?, error? } | null }, overview }
  */
-export async function sendChangesNow() {
-	const response = await api.post("/cloud/send", {});
+export async function syncNow() {
+	const response = await api.post("/cloud/sync", {});
 	return response.data;
 }
 

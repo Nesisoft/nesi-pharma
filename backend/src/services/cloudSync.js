@@ -24,6 +24,12 @@
  * Nothing is sent during a restore, nor while this PC's own plan doesn't
  * include Cloud Sync. Changes the cloud refused are counted in Settings >
  * Cloud (the cloud keeps them for Adurofie support).
+ *
+ * After each send (step 4), the PC fetches the changes made elsewhere
+ * (GET /sync/pull after sync_state.pull_cursor, services/syncPull.js on the
+ * cloud) and saves them (services/cloudFetch.js), up to 500 at a time; a full
+ * answer is followed by the next at once. Fetch problems are noted apart
+ * (link.sync.fetchError); a 401 stops both, as for sending.
  */
 import db from '../config/database.js';
 import { readLink, writeLink, cloudRequest, cloudError } from './cloudLink.js';
@@ -34,6 +40,7 @@ import { FEATURE_MODULES } from '../constants/features.js';
 import { SYNC_TABLES, SYNC_WRITERS, isLocalColumn } from '../sync/syncTables.js';
 import { readRowsByKey } from '../sync/rowsByKey.js';
 import { lastMigrationName } from '../sync/schemaVersion.js';
+import { applyCloudChanges } from './cloudFetch.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('cloud-sync');
@@ -144,8 +151,12 @@ async function organizationId(conn) {
 }
 
 async function syncState(conn) {
-  return conn('sync_state').where('id', 1).first('join_id', 'pushed_seq');
+  return conn('sync_state').where('id', 1).first('join_id', 'pushed_seq', 'pull_cursor');
 }
+
+// Still the data the cloud got? (not restored from a backup since)
+const dataMatches = (link, state) =>
+  Boolean(state) && !(link.joinId && state.join_id !== link.joinId) && Number(state.pushed_seq) >= (Number(link.pushedSeq) || 0);
 
 // The link's sync notes, changed (the link read again: it may have changed)
 function noteSync(change) {
@@ -183,9 +194,7 @@ async function sendOnce(conn, { force = false } = {}) {
 
   // Still the data the cloud got?
   const state = await syncState(conn);
-  if (!state || (link.joinId && state.join_id !== link.joinId) || Number(state.pushed_seq) < (Number(link.pushedSeq) || 0)) {
-    return stopSending('DATA_RESTORED', DATA_RESTORED_MESSAGE, at);
-  }
+  if (!dataMatches(link, state)) return stopSending('DATA_RESTORED', DATA_RESTORED_MESSAGE, at);
 
   const orgId = await organizationId(conn);
   if (!orgId || !(await planIncludes(conn, orgId, [FEATURE_MODULES.CLOUD_SYNC]))) {
@@ -272,15 +281,114 @@ async function sendOnce(conn, { force = false } = {}) {
   };
 }
 
+// --- Fetching ------------------------------------------------------------------
+
+function fetchFailed(code, message, at) {
+  if (lastLoggedError !== `fetch:${code}`) {
+    log.warn({ code, message }, "Couldn't fetch the cloud's changes");
+    lastLoggedError = `fetch:${code}`;
+  }
+  noteSync({ sync: { fetchError: { code, message, at } } });
+  return { outcome: 'failed', error: { code, message } };
+}
+
+async function fetchOnce(conn) {
+  const link = readLink();
+  if (link?.state !== 'joined') return { outcome: 'not_joined' };
+  if (link.sync?.stopped) return { outcome: 'stopped', stopped: link.sync.stopped };
+  if (getCurrentJob() === 'restore') return { outcome: 'busy' };
+  const asked = settings.clock();
+  const at = asked.toISOString();
+  const state = await syncState(conn);
+  if (!dataMatches(link, state)) return stopSending('DATA_RESTORED', DATA_RESTORED_MESSAGE, at);
+
+  const sentCursor = state.pull_cursor || '';
+  const query = new URLSearchParams({ after: sentCursor, limit: String(settings.batchRows) });
+  const result = await cloudRequest(link.cloudUrl, `/sync/pull?${query}`, {
+    headers: { Authorization: `Bearer ${link.token}` },
+    timeoutMs: settings.requestMs,
+  });
+  if (result.error) return fetchFailed('CLOUD_UNREACHABLE', "Can't reach the cloud from this PC at the moment. It fetches the cloud's changes once it can.", at);
+  if (result.status === 401) {
+    const error = cloudError(result.status, result.body);
+    return stopSending('DEVICE_NOT_LINKED', error.message, at);
+  }
+  if (!(result.status >= 200 && result.status < 300 && result.body?.success)) {
+    const error = cloudError(result.status, result.body);
+    return fetchFailed(error.code, error.message, at);
+  }
+  const answer = result.body.data || {};
+  if (typeof answer.cursor !== 'string' || !answer.cursor || !Array.isArray(answer.changes)) {
+    return fetchFailed('CLOUD_ERROR', "The cloud's answer didn't hold its changes.", at);
+  }
+
+  const saved = await applyCloudChanges(conn, {
+    changes: answer.changes,
+    cursor: answer.cursor,
+    sentCursor,
+    serverTime: answer.serverTime,
+    at: asked,
+    branchIds: link.device?.branchIds || [],
+    joinId: link.joinId || null,
+  });
+  if (saved.outcome === 'restored') return stopSending('DATA_RESTORED', DATA_RESTORED_MESSAGE, at);
+  if (saved.outcome !== 'saved') return { outcome: 'nothing' };
+  const refusedCount = saved.refused.length;
+  if (refusedCount) log.warn({ refused: refusedCount, reasons: [...new Set(saved.refused.map((r) => r.reason))] }, "This PC couldn't save some of the cloud's changes");
+  const before = readLink();
+  noteSync({
+    sync: {
+      lastFetchAt: answer.serverTime || at,
+      fetchError: null,
+      fetchRefusedTotal: (Number(before?.sync?.fetchRefusedTotal) || 0) + refusedCount,
+    },
+  });
+  return {
+    outcome: 'fetched',
+    fetched: answer.changes.length,
+    full: Boolean(answer.full),
+    applied: saved.applied,
+    older: saved.older,
+    ignored: saved.ignored,
+    refusedCount,
+    held: saved.held,
+    released: saved.released,
+  };
+}
+
+async function syncOnce(conn, { force, fetch }) {
+  const sent = await sendOnce(conn, { force });
+  if (!fetch) return sent;
+  const fetched = sent.outcome === 'sent' || sent.outcome === 'nothing' ? await fetchOnce(conn) : null;
+  return { ...sent, fetch: fetched };
+}
+
 /**
- * Send the next batch now (one at a time: a call while one is under way gets
- * that one's result). force: send even with nothing waiting (Send Now).
- * Resolves to { outcome: not_joined | stopped | busy | nothing | failed |
- * sent, ... }; never rejects for the cloud's answers.
+ * Send this PC's waiting changes, then fetch the cloud's (one at a time: a
+ * call while one is under way gets that one's result). force: send even
+ * with nothing waiting (Sync Now). Resolves to { outcome: not_joined |
+ * stopped | busy | nothing | failed | sent, ..., fetch: { outcome:
+ * not_joined | stopped | busy | nothing | failed | fetched, ... } | null };
+ * never rejects for the cloud's answers.
  */
-export function sendChanges({ conn = db, force = false } = {}) {
+export function syncWithCloud({ conn = db, force = false, fetch = true } = {}) {
   if (!running) {
-    running = sendOnce(conn, { force }).finally(() => {
+    running = syncOnce(conn, { force, fetch }).finally(() => {
+      running = null;
+    });
+  }
+  return running;
+}
+
+/** Only send (no fetching) */
+export function sendChanges({ conn = db, force = false } = {}) {
+  return syncWithCloud({ conn, force, fetch: false });
+}
+
+/** Only fetch (one at a time with sending) */
+export function fetchChanges({ conn = db } = {}) {
+  if (!running) {
+    running = fetchOnce(conn).finally(() => {
       running = null;
     });
   }
@@ -299,12 +407,13 @@ async function tick() {
   timer = null;
   let next = settings.intervalMs;
   try {
-    const result = await sendChanges();
-    if (result.outcome === 'failed') {
+    const result = await syncWithCloud();
+    if (result.outcome === 'failed' || result.fetch?.outcome === 'failed') {
       next = settings.backoffMs[Math.min(failures, settings.backoffMs.length - 1)];
       failures += 1;
-    } else if (result.outcome === 'sent' && result.full) {
-      next = settings.followUpMs;
+    } else {
+      failures = 0;
+      if ((result.outcome === 'sent' && result.full) || (result.fetch?.outcome === 'fetched' && result.fetch.full)) next = settings.followUpMs;
     }
   } catch (error) {
     log.error({ err: error }, 'Sending changes to the cloud failed');

@@ -23,6 +23,7 @@
  * the invite can be used again.
  */
 import { openDirectory } from '../db/directory/directory.js';
+import { keepDeviceBranches } from '../sync/branchPcs.js';
 import { claimInvite, releaseInvite, markInviteJoined, findInvite, inviteRefusal } from '../db/directory/invites.js';
 import { addDevice, devicesOfPc, revokeDevicesOfPc } from '../db/directory/devices.js';
 import { addPharmacyFromBackup } from './cloudPharmacies.js';
@@ -97,6 +98,9 @@ export async function joinWithInvite({ invite, deviceId, deviceName = null, sour
         }
         // The main PC writes the sales, stock and cash of every branch it has
         const branchIds = await conn('branches').where('organization_id', organization.id).orderBy('created_at').pluck('id');
+        // Kept in the pharmacy's database too, so from the start the cloud
+        // leaves those branches' sales, stock and cash to this PC
+        await keepDeviceBranches(conn, { deviceId: pc, branchIds });
         return { branchIds };
       },
       alsoInDirectory: async (trx, pharmacy, { branchIds }) => {

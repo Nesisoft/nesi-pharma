@@ -220,9 +220,17 @@ describe('Joining the cloud from the main PC', { skip: sqliteOnly("the main PC's
     // stops sending once the data no longer has it)
     assert.match(link.joinId, /^[0-9a-f-]{36}$/);
     assert.equal(link.pushedSeq, 0);
-    assert.deepEqual(queryUpload(sent, 'SELECT join_id, pushed_seq FROM sync_state'), [{ join_id: link.joinId, pushed_seq: 0 }]);
+    assert.deepEqual(queryUpload(sent, 'SELECT join_id, pushed_seq, pull_cursor FROM sync_state'), [{ join_id: link.joinId, pushed_seq: 0, pull_cursor: null }]);
     assert.equal((await t.db('sync_state').where('id', 1).first()).join_id, link.joinId);
-    assert.deepEqual((await overview()).sync, { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: null });
+    assert.deepEqual((await overview()).sync, {
+      lastPushAt: null,
+      lastError: null,
+      refusedTotal: 0,
+      stopped: null,
+      lastFetchAt: null,
+      fetchError: null,
+      fetchRefusedTotal: 0,
+    });
     const settings = await t.db('system_settings').select('setting_value');
     assert.ok(!JSON.stringify(settings).includes(TOKEN));
     // The cloud heard from this PC at once, so the invite can't make another token

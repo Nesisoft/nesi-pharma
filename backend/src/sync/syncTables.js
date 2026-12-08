@@ -10,7 +10,10 @@
  *   cloud while it has none. They go up from the PC, never down to another
  *   branch's PC. `branchOf` says how a row's branch is found: its own
  *   branch_id, or its parent's. The audit log is here too: what each place
- *   did goes up, never down.
+ *   did goes up, never down. Once a branch has a PC, the cloud refuses to
+ *   change its records itself (step 4, the guard in sync/changeCapture.js),
+ *   except those marked alsoOnCloud: entries the cloud adds of what was done
+ *   there (its audit log, approvals, feedback), which never come down.
  * - anywhere: shared by every branch and changed at any of them, offline
  *   too (customers, suppliers, staff accounts): up from the PC that changed
  *   them and down to every other; when two places change the same row, the
@@ -64,9 +67,9 @@ export const LOCAL_SETTING_KEYS = Object.freeze([
 
 export const SYNC_TABLES = Object.freeze({
   alert_states: { writer: LOCAL },
-  approvals: { writer: BRANCH, branchOf: ownBranch },
+  approvals: { writer: BRANCH, branchOf: ownBranch, alsoOnCloud: true },
   attachments: { writer: ANYWHERE },
-  audit_logs: { writer: BRANCH, branchOf: ownBranch },
+  audit_logs: { writer: BRANCH, branchOf: ownBranch, alsoOnCloud: true },
   backup_history: { writer: LOCAL },
   backup_schedules: { writer: LOCAL },
   branch_pack_prices: { writer: BRANCH, branchOf: ownBranch, key: ['pack_id', 'branch_id'] },
@@ -78,11 +81,12 @@ export const SYNC_TABLES = Object.freeze({
   database_info: { writer: LOCAL },
   document_counters: { writer: LOCAL },
   expenses: { writer: BRANCH, branchOf: ownBranch },
-  feedback: { writer: BRANCH, branchOf: ownBranch },
+  feedback: { writer: BRANCH, branchOf: ownBranch, alsoOnCloud: true },
   goods_receipt_items: { writer: BRANCH, branchOf: parent('goods_receipts', 'grn_id') },
   goods_receipts: { writer: BRANCH, branchOf: ownBranch },
   held_carts: { writer: LOCAL },
-  // Recall holds on a branch's batches are made by that branch (step 4)
+  // Recall holds on a branch's batches are made by that branch: its PC, when
+  // the recall reaches it (step 4, services/syncPull.js)
   inventory: { writer: BRANCH, branchOf: ownBranch },
   licenses: { writer: LOCAL },
   notifications: { writer: LOCAL },
@@ -135,6 +139,12 @@ export function syncedTables() {
 /** A synced table's primary key columns */
 export function keyColumns(table) {
   return SYNC_TABLES[table]?.key || ['id'];
+}
+
+/** Do this table's changes come down from the cloud to a PC? (shared ones only) */
+export function comesDown(table) {
+  const writer = SYNC_TABLES[table]?.writer;
+  return writer === ANYWHERE || writer === CLOUD;
 }
 
 /** Is this column of the table never sent? */

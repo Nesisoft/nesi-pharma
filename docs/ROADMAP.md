@@ -431,6 +431,9 @@ Owner's decisions (2026-12-07), phase 3 (sync):
 - **Products, pack sizes and categories are changed on a branch's PC while it is online**: each
   change goes to the cloud first, and from there to every branch; while the PC can't reach the
   cloud those screens are locked, saying why. Chosen over changing them on the cloud only.
+  How (2026-12-08): the PC passes the change to the cloud, which checks and saves it (unique
+  barcodes, the plan's product limit), then the PC fetches it back, so one place decides; the
+  pharmacy's settings go the same way. Chosen over the PC saving it and sending it at once.
 - **A branch's sales, stock and cash are made in one place only**: its PC once it has one (the
   cloud keeps a copy for the owner's view, phase 4), the cloud while it has none. Chosen over
   both, which would mean merging stock changed in two places.
@@ -446,7 +449,10 @@ Owner's decisions (2026-12-07), phase 3 (sync):
      each change is the PC's to make and works out supplier balances from every branch.
      Done, below.
   4. Fetching the cloud's changes on each PC, and products, packs and categories changed from a
-     PC through the cloud; recall holds made by each branch on its own batches.
+     PC through the cloud; recall holds made by each branch on its own batches. Fetching, the
+     recall holds and the cloud leaving each branch's records to its PC are done (below);
+     products, packs, categories and the pharmacy's settings changed from a PC through the
+     cloud come next, as a second pull request (owner's decision 2026-12-08, above).
   5. A new branch's PC joining from the cloud (the cloud's Branches screen, a code for the
      branch, the first-run wizard).
 - **Recording every change** (phase 3 step 1, done; `backend/src/sync/`, migration 050):
@@ -516,9 +522,41 @@ Owner's decisions (2026-12-07), phase 3 (sync):
     (each copy the cloud got carries a join id, and the data keeps how far the cloud has its
     changes, as does the link), or when the cloud no longer knows its token. Starting again
     after that is Adurofie support's for now.
-  - For step 4: pruning the cloud's outbox must keep the newest entry of each row (the later
-    change wins by it); the cloud must refuse web changes to a branch's records once that
-    branch has a PC (until then both can write them).
+  - Still to do: pruning the cloud's outbox, which must keep the newest entry of each row (the
+    later change wins by it). The cloud refuses web changes to a branch's records once that
+    branch has a PC since step 4 (below).
+- **Fetching the cloud's changes** (phase 3 step 4, first part, done; `backend/src/services/cloudFetch.js`
+  on the PC, `syncPull.js` on the cloud, migration 052):
+  - After each send (every 15 seconds), the PC fetches up to 500 of the changes made elsewhere:
+    customers, suppliers, staff and store credit changed on the cloud or at another branch,
+    and products, packs, categories and the pharmacy's details and settings. Never a branch's
+    own records, never the PC's own changes back, and never the settings each PC keeps for
+    itself. A full answer is followed by the next at once. Sync Now in Settings > Cloud sends
+    and fetches at once; Settings > Cloud shows when the last changes were received.
+  - In order, none skipped: the cloud saves several things at once, so it hands out only
+    changes whose saving has ended, in the order they were saved. A very long save anywhere on
+    the cloud (a pharmacy joining) delays every pharmacy's changes until it ends.
+  - The PC saves each batch in one go, without recording it (so it isn't sent back), and moves
+    on only once it is saved. A row the PC changed after the cloud did, and hasn't sent yet,
+    keeps the PC's change, which goes up and wins there too. A change the PC can't save is
+    skipped and kept for Adurofie support, and Settings > Cloud counts them; the rest go in.
+    Columns the PC doesn't have (a cloud newer than the PC) are left out; its sign-in counters
+    stay its own.
+  - What follows a change is done by the PC and sent up as its own: a recall that reaches it
+    holds its batches of that batch number, and when the recall comes back closed with its
+    batches released, it releases them; a pack removed takes the PC's branch prices of it
+    along; staff deactivated or given a new password elsewhere are signed out.
+  - The cloud leaves each branch's sales, stock and cash to the branch's PC: once a branch has
+    a PC (from the moment it joins), the cloud's own pages can't change those records ("this
+    branch has its own PC: make this change there"); its audit log, approvals and feedback
+    are still written there. A recall recorded on the cloud holds only the batches of branches
+    without a PC, and closing it releases only theirs; removing a pack on the cloud keeps the
+    branch prices of branches with a PC (their PCs remove them).
+  - Known gaps, for the second part: two places can still number a document of the
+    organization the same way (a recall made on the cloud by a user of a branch with a PC, and
+    one made at that PC), and a setting first saved at two places gets two rows the cloud
+    refuses to merge. Both go once products, packs, categories and settings are changed through
+    the cloud.
 
 ## 9. Electron vs Tauri vs Kotlin
 

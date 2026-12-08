@@ -361,11 +361,11 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
       assert.equal(customer.status, 201, JSON.stringify(customer.body));
       const after = await pc.request('GET', '/cloud', { token });
       assert.ok(after.body.data.waitingChanges >= 2, JSON.stringify(after.body.data));
-      // It sends them (Send Now; its timer would within seconds): the cloud
+      // It sends them (Sync Now; its timer would within seconds): the cloud
       // has the customer, recorded as this PC's change
       let sent;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        sent = await pc.request('POST', '/cloud/send', { token });
+        sent = await pc.request('POST', '/cloud/sync', { token });
         assert.equal(sent.status, 200, JSON.stringify(sent.body));
         if (sent.body.data.overview.waitingChanges === 0) break;
       }
@@ -384,12 +384,30 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
       assert.ok(link.pushedSeq > 0);
       const cloudState = await conn('sync_devices').where('device_id', cloudDevice.device_id).first();
       assert.equal(Number(cloudState.last_seq), link.pushedSeq);
+      // The cloud knows the PC's branches from the join: it leaves their sales, stock and cash to it
+      assert.deepEqual(JSON.parse(cloudState.branch_ids), JSON.parse(cloudDevice.branch_ids));
+      assert.ok(JSON.parse(cloudState.branch_ids).length >= 1);
+
+      // A change made on the cloud comes down at the next sync (step 4)
+      await conn('customers').where('id', onCloud.id).update({ full_name: 'Yaw Asante Snr', updated_at: new Date().toISOString() });
+      let renamed = null;
+      for (let attempt = 0; attempt < 20 && renamed !== 'Yaw Asante Snr'; attempt += 1) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 250));
+        const synced = await pc.request('POST', '/cloud/sync', { token });
+        assert.equal(synced.status, 200, JSON.stringify(synced.body));
+        renamed = (await pc.request('GET', `/customers/${onCloud.id}`, { token })).body.data?.full_name;
+      }
+      assert.equal(renamed, 'Yaw Asante Snr');
+      const fetchedOverview = (await pc.request('GET', '/cloud', { token })).body.data;
+      assert.ok(fetchedOverview.sync.lastFetchAt);
+      assert.equal(fetchedOverview.waitingChanges, 0, 'what came down is not sent back');
       await pc.shutdown();
       assert.ok(!fs.readFileSync(path.join(pcDir, 'pharmacy.db')).includes(Buffer.from(link.token)));
       // The data and the link agree on what the cloud has
       assert.deepEqual(queryFile(path.join(pcDir, 'pharmacy.db'), 'SELECT join_id, pushed_seq FROM sync_state'), [
         { join_id: link.joinId, pushed_seq: link.pushedSeq },
       ]);
+      assert.ok(queryFile(path.join(pcDir, 'pharmacy.db'), 'SELECT pull_cursor FROM sync_state')[0].pull_cursor, 'how far it has the cloud\'s changes');
       assert.deepEqual(queryFile(path.join(pcDir, 'pharmacy.db'), "SELECT seq FROM sync_outbox WHERE table_name = 'customers'"), []);
     } finally {
       await pc.kill();
