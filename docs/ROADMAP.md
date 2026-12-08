@@ -416,8 +416,9 @@ Owner's decisions (2026-12-07), phase 2:
     them, and its licence check answers at once that the main PC does it. Settings there has
     no Backup & Restore or LAN tab, and its License tab says the licence is the main PC's and
     until when it counts.
-  - Until sync (phase 3) sends the main PC's renewed licence, a pharmacy's plan on the cloud
-    lasts until the lease copied with its backup ends.
+  - Since phase 3 step 3, each batch of changes from the main PC carries its renewed licence,
+    so the cloud's copy is renewed while the PC sends (at least hourly). A PC that stops
+    sending leaves the plan there until that lease ends.
 
 Owner's decisions (2026-12-07), phase 3 (sync):
 
@@ -443,6 +444,7 @@ Owner's decisions (2026-12-07), phase 3 (sync):
      PC sending its data, the plan's cloud feature. Done, below.
   3. Sending a PC's changes up, in order and only once, with its licence; the cloud checks
      each change is the PC's to make and works out supplier balances from every branch.
+     Done, below.
   4. Fetching the cloud's changes on each PC, and products, packs and categories changed from a
      PC through the cloud; recall holds made by each branch on its own batches.
   5. A new branch's PC joining from the cloud (the cloud's Branches screen, a code for the
@@ -478,12 +480,45 @@ Owner's decisions (2026-12-07), phase 3 (sync):
     token (it had joined) or sends a new copy (it hadn't). The owner can also stop joining.
   - The token is kept beside the database, never in it, so a backup carries none. Sync
     requests send it; the cloud knows each PC and the branches it writes for.
-  - A joined PC always records: restoring a backup made before it joined, or starting up,
-    turns recording back on, so nothing changed after a restore is missed.
+  - A joined PC always records: starting up turns recording back on whatever the data says.
+    Restoring a backup there is refused since step 3 (below).
   - Installed apps have no cloud address until the cloud is hosted (phase 5): Settings > Cloud
     says it isn't open yet. Plan feature `cloudSync` ("Cloud Sync"): Enterprise only, in the
     admin platform's catalogue and the recorded plans since 2026-12-08.
-  - Photos and scans don't go with the data yet (sending changes, step 3, or hosting).
+  - Photos and scans don't go with the data yet (step 3 sends their records, not the files:
+    a later step, or hosting).
+- **Sending a PC's changes up** (phase 3 step 3, done; `backend/src/services/cloudSync.js` on
+  the PC, `syncPush.js` on the cloud, migration 051). Owner's decisions (2026-12-08):
+  - **Restores are refused on a joined (or joining) PC.** The cloud has newer data than any
+    backup; Settings > Backup & Restore says so, and backups are still made. Only the restore
+    when the app can't start remains; after it the PC stops sending (its data no longer
+    matches the cloud's) until Adurofie support looks at it.
+  - **A change the cloud refuses is skipped and recorded**, and the rest of the batch goes in.
+    Settings > Cloud on the PC shows how many were refused; the cloud keeps each one with the
+    row as sent, for Adurofie support.
+  - How it works: every 15 seconds while there are changes (and at least hourly without, so
+    the cloud's licence is renewed), the PC sends up to 500, each row once as it is now (a row
+    gone is a delete), with its signed licence and the name of its last migration. The cloud
+    answers up to which change it has them, and only those leave the PC's outbox; a batch sent
+    twice is taken once. No answer keeps everything and tries again after 30 s, 1, 2, then 5
+    minutes. Send Now in Settings > Cloud sends at once.
+  - The cloud refuses a batch while the plan lacks Cloud Sync, or from a version newer than its
+    own (the PC waits until the cloud is updated). It checks each change: a branch's records
+    only from a PC that writes for that branch (also the row it replaces, and a line's
+    document); values its columns can hold; the pharmacy's own rows. Settings each PC keeps for
+    itself are left out on both sides.
+  - Customers, suppliers and staff (and, until step 4, products and the other records changed
+    online): the later change wins, by when it was made on the PC, its clock corrected by the
+    time it sent. An older change is skipped, not refused.
+  - Supplier balances aren't synced: the cloud works out those of the suppliers a batch touched
+    from every branch's invoices and payments.
+  - A PC stops sending (Settings > Cloud says why) when its data was restored from a backup
+    (each copy the cloud got carries a join id, and the data keeps how far the cloud has its
+    changes, as does the link), or when the cloud no longer knows its token. Starting again
+    after that is Adurofie support's for now.
+  - For step 4: pruning the cloud's outbox must keep the newest entry of each row (the later
+    change wins by it); the cloud must refuse web changes to a branch's records once that
+    branch has a PC (until then both can write them).
 
 ## 9. Electron vs Tauri vs Kotlin
 

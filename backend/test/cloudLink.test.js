@@ -216,6 +216,13 @@ describe('Joining the cloud from the main PC', { skip: sqliteOnly("the main PC's
     const link = readLinkFile();
     assert.equal(link.state, 'joined');
     assert.equal(link.token, TOKEN);
+    // The copy the cloud got carries the join id the link keeps (services/cloudSync.js
+    // stops sending once the data no longer has it)
+    assert.match(link.joinId, /^[0-9a-f-]{36}$/);
+    assert.equal(link.pushedSeq, 0);
+    assert.deepEqual(queryUpload(sent, 'SELECT join_id, pushed_seq FROM sync_state'), [{ join_id: link.joinId, pushed_seq: 0 }]);
+    assert.equal((await t.db('sync_state').where('id', 1).first()).join_id, link.joinId);
+    assert.deepEqual((await overview()).sync, { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: null });
     const settings = await t.db('system_settings').select('setting_value');
     assert.ok(!JSON.stringify(settings).includes(TOKEN));
     // The cloud heard from this PC at once, so the invite can't make another token

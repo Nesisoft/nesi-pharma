@@ -15,6 +15,7 @@
  *
  * Syncing, with the PC's device token (middleware/deviceContext.js):
  *   GET  /api/v1/sync/hello   the pharmacy and this PC, as the cloud has them
+ *   POST /api/v1/sync/push    a batch of the PC's changes (services/syncPush.js)
  */
 import fs from 'fs';
 import fsp from 'fs/promises';
@@ -24,7 +25,9 @@ import { once } from 'events';
 import { finished } from 'stream/promises';
 import express from 'express';
 import { checkInvite, joinWithInvite, rejoinWithInvite } from '../services/cloudJoin.js';
+import { receivePush } from '../services/syncPush.js';
 import { deviceContext } from '../middleware/deviceContext.js';
+import db from '../config/database.js';
 import { publicDevice } from '../db/directory/devices.js';
 import { MigrateError } from '../db/postgres/pmsMigrate.js';
 import { successResponse, handleRouteError, ApiError } from '../utils/helpers.js';
@@ -149,6 +152,23 @@ export function syncRouter() {
         serverTime: new Date().toISOString(),
       })
     );
+  });
+
+  router.post('/push', async (req, res, next) => {
+    try {
+      const answer = await receivePush(db, {
+        pharmacyCode: req.pharmacy.code,
+        organizationId: req.pharmacy.organizationId,
+        device: req.device,
+        body: req.body,
+      });
+      if (answer.refusedCount) {
+        (req.log || log).warn({ pharmacy: req.pharmacy.code, refused: answer.refusedCount }, "Some of a PC's changes were refused");
+      }
+      res.json(successResponse(answer));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
   });
 
   return router;

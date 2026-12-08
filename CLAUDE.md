@@ -406,14 +406,41 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   has been used) or sends a new copy. The cloud reads every upload to its end before refusing,
   so the PC always hears a refusal. The link and its token live in `<data>/cloud-link.json`,
   never pharmacy.db, and a PC with that file (joined or joining) always records: the start
-  and every restore turn capture on whatever the data says (`recordsForCloud` in
-  `sync/cloudLinkFile.js`; a backup from before it joined has it off; tested in
-  `test/cloudRecordingRestore.test.js`). Sync requests send the token (`Authorization: Bearer`,
-  `middleware/deviceContext.js`, directory table `devices` with the branches the PC writes
-  for); `GET /api/v1/sync/hello` is the only one so far. The cloud's address is
+  turns capture on whatever the data says (`recordsForCloud` in `sync/cloudLinkFile.js`; a
+  backup from before it joined has it off), and `restoreBackup` refuses such a PC (409
+  `CLOUD_JOINED`, step 3; tested in `test/cloudRecordingRestore.test.js`). Sync requests send
+  the token (`Authorization: Bearer`, `middleware/deviceContext.js`, directory table `devices`
+  with the branches the PC writes for): `GET /api/v1/sync/hello` and `POST /api/v1/sync/push`
+  (below). The cloud's address is
   `ADUROFIE_CLOUD_URL` (`electron/cloudServer.js`: none in an installed app until phase 5).
   `cloudSync` ("Cloud Sync") is an Enterprise-only plan feature in the admin platform's
   catalogue (category enterprise), recorded in the plans snapshot on 2026-12-08.
+- Sending a PC's changes up (cloud phase 3 step 3, migration 051; owner's decisions
+  2026-12-08, roadmap section 8): `services/cloudSync.js` on the PC (`startCloudSync` /
+  `stopCloudSync` in index.js beside the licence scheduler; Settings > Cloud's Send Now is
+  `POST /cloud/send`) reads up to 500 outbox rows after `sync_state.pushed_seq`, each row
+  once as it is now (`readBatch`, one transaction; gone = delete; local columns and the
+  `LOCAL_SETTING_KEYS` rows left out), and posts `{ fromSeq, toSeq, sentAt, schema:
+  lastMigrationName(), licence: { token }, changes: [{ table, key, op, changedAt, row }] }`.
+  Only rows up to the answer's `acked` (never past the batch's `toSeq`) leave the outbox, in
+  the transaction that moves `pushed_seq`; then cloud-link.json's `pushedSeq` follows. It
+  stops (`link.sync.stopped`) on `DATA_RESTORED` (`sync_state.join_id`, written with the copy
+  at join, isn't the link's `joinId`, or `pushed_seq` is behind the link's: the startup
+  restore) and on a 401; other failures keep the outbox and back off. The cloud
+  (`services/syncPush.js`, route in `routes/cloudJoin.js`) renews its licence from a newer
+  token (any PC's, the cloud's key), refuses the batch without the plan's Cloud Sync (403
+  `CLOUD_NOT_IN_PLAN`) or with a migration it doesn't have (409 `CLOUD_NEEDS_UPDATE`,
+  `sync/schemaVersion.js`), takes a batch once (`sync_devices.last_seq` per PC device id,
+  locked), then checks and saves each change in its own savepoint inside
+  `withOrigin(db, device_id)` with `setChangeTime` (the PC's time, its clock corrected): a
+  branch's records only for the device's `branch_ids` (the row's branch, the replaced row's
+  and a line's document's), values through pmsMigrate's `toColumnType`. A refused change goes
+  into `sync_refusals` (reason, message, the row as sent) and the rest go in. Tables other
+  than a branch's: an older change than the cloud's newest from elsewhere (its `sync_outbox`)
+  is skipped (`older`), so step 4's pruning must keep each row's newest entry. Supplier
+  balances are worked out again (`services/supplierAccounts.js`). Tests:
+  `test/syncPush.test.js` (PostgreSQL), `test/cloudSync.test.js` (a stand-in cloud), and the
+  spawned main PC in `test/cloudJoin.test.js`.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

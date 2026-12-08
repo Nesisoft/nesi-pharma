@@ -59,6 +59,17 @@ function intervalLabel(hours) {
   return hours === 24 ? 'Once a day (when Adurofie opens)' : `Every ${hours} hours`;
 }
 
+// Restores are refused on a PC that joined the cloud (owner's decision 2026-12-08)
+function CloudJoinedNote() {
+  return (
+    <Alert
+      type="info"
+      title="Backups can't be restored on this PC"
+      message="This PC sends its data to the Adurofie cloud, which has newer data than any backup: restoring one would put this PC behind the cloud. Backups are still made. If this PC's data is damaged, contact Adurofie support."
+    />
+  );
+}
+
 function BackupRow({ backup, onRestore, disabled }) {
   return (
     <li className="flex items-center justify-between gap-3 py-3">
@@ -206,6 +217,9 @@ export function BackupSettings({ onShowPlans }) {
   const { settings, backups, safetyCopies, licensed, health, storage, lastRestore, mirror } = status;
   const newest = backups[0] || null;
   const running = Boolean(status.running) || backingUp;
+  // A PC that joined the cloud never goes back to a backup (the backend refuses it)
+  const cloudJoined = Boolean(status.cloudJoined);
+  const restoreOff = running || cloudJoined;
   const nextDue = status.nextDueAt ? new Date(status.nextDueAt) : null;
   const visibleBackups = showAll ? backups : backups.slice(0, LIST_LIMIT);
   const recentRestore =
@@ -238,7 +252,7 @@ export function BackupSettings({ onShowPlans }) {
             {recentRestore.by ? ` by ${recentRestore.by}` : ''}. If it was the wrong one, you can put back the data from just before.
           </p>
         </div>
-        <Button variant="secondary" icon={Undo2} onClick={() => startRestore(recentRestore.safetyCopy.path)} disabled={running}>
+        <Button variant="secondary" icon={Undo2} onClick={() => startRestore(recentRestore.safetyCopy.path)} disabled={restoreOff}>
           Undo this restore
         </Button>
       </div>
@@ -490,10 +504,11 @@ export function BackupSettings({ onShowPlans }) {
       {/* Restore */}
       <Card title="Restore" subtitle="Replace all data on this PC with a backup">
         <div className="space-y-2">
+          {cloudJoined && <CloudJoinedNote />}
           {backups.length ? (
             <ul className="divide-y divide-slate-200 dark:divide-slate-700">
               {visibleBackups.map((backup) => (
-                <BackupRow key={backup.path} backup={backup} onRestore={startRestore} disabled={running} />
+                <BackupRow key={backup.path} backup={backup} onRestore={startRestore} disabled={restoreOff} />
               ))}
             </ul>
           ) : (
@@ -505,7 +520,7 @@ export function BackupSettings({ onShowPlans }) {
             </button>
           )}
           <div className="pt-2">
-            <Button variant="secondary" icon={FileUp} onClick={() => startRestore(null)} disabled={running}>
+            <Button variant="secondary" icon={FileUp} onClick={() => startRestore(null)} disabled={restoreOff}>
               Restore from another file…
             </Button>
           </div>
@@ -530,7 +545,7 @@ export function BackupSettings({ onShowPlans }) {
           {showSafety && (
             <ul className="mt-2 divide-y divide-slate-200 dark:divide-slate-700">
               {safetyCopies.map((backup) => (
-                <BackupRow key={backup.path} backup={backup} onRestore={startRestore} disabled={running} />
+                <BackupRow key={backup.path} backup={backup} onRestore={startRestore} disabled={restoreOff} />
               ))}
             </ul>
           )}

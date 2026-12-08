@@ -1,5 +1,5 @@
 /**
- * Settings > Cloud on the main PC (roadmap section 8, phase 3 step 2):
+ * Settings > Cloud on the main PC (roadmap section 8, phase 3 steps 2 and 3):
  * joining the cloud with an invite code from Adurofie (services/cloudLink.js
  * says how). On the main PC only (not from the shop network, not on the
  * cloud), with settings.manage_cloud (administrators).
@@ -12,6 +12,8 @@
  *   POST /cloud/join        { invite }: send the data and join (a join that
  *                           got no answer: without invite, to try again)
  *   POST /cloud/stop        give up a join that got no answer
+ *   POST /cloud/send        send the waiting changes now (services/cloudSync.js
+ *                           sends them every 15 s anyway): { result, overview }
  */
 import express from 'express';
 import db from '../config/database.js';
@@ -21,6 +23,7 @@ import { requirePermission } from '../middleware/permissions.js';
 import { mainPcOnly } from '../middleware/network.js';
 import { successResponse, handleRouteError } from '../utils/helpers.js';
 import { cloudOverview, cloudConnection, checkInviteCode, joinCloud, stopJoining } from '../services/cloudLink.js';
+import { sendChanges } from '../services/cloudSync.js';
 
 const router = express.Router();
 
@@ -72,6 +75,15 @@ router.post('/join', async (req, res, next) => {
 router.post('/stop', async (req, res, next) => {
   try {
     res.json(successResponse(await stopJoining(db, { organizationId: req.organizationId, userId: req.user.id, ipAddress: ipOf(req) })));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.post('/send', async (req, res, next) => {
+  try {
+    const result = await sendChanges({ force: true });
+    res.json(successResponse({ result, overview: await cloudOverview(db, req.organizationId) }));
   } catch (error) {
     handleRouteError(error, res, next);
   }

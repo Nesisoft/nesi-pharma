@@ -36,6 +36,7 @@ import {
 	runCloseBackup,
 } from "./services/backups.js";
 import { startLicenceCheckScheduler, stopLicenceCheckScheduler } from "./services/licenceCheck.js";
+import { startCloudSync, stopCloudSync } from "./services/cloudSync.js";
 
 const app = express();
 
@@ -250,6 +251,9 @@ async function start() {
 		// Licence re-check with the licence server (LICENSE_API_URL, passed by
 		// the desktop app): first about a minute after start
 		startLicenceCheckScheduler();
+		// Sending this PC's changes to the cloud once it has joined (every
+		// 15 s while there are any)
+		startCloudSync();
 		// The main PC sharing with the other PCs, if this PC's setting says so
 		startSharingIfOn()
 			.catch((error) => log.error({ err: error }, "Could not share on the shop network"))
@@ -286,6 +290,7 @@ async function shutdown(reason) {
 	setTimeout(exitNow, 1500).unref();
 	stopBackupScheduler();
 	stopLicenceCheckScheduler();
+	stopCloudSync();
 
 	const { job, phase } = getJobState();
 	if (job) {
