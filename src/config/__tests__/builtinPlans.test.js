@@ -23,7 +23,7 @@ const appFeaturesOn = (plan) => APP_FEATURE_KEYS.filter((key) => plan.features[k
 // Features of this app newer than the recorded plans: the admin platform gets
 // them in its feature catalogue and Tier Configs first.
 // Once it has them, run `npm run plans:snapshot` and empty this list.
-const NOT_YET_RECORDED = ['cloudSync'];
+const NOT_YET_RECORDED = [];
 const RECORDED_APP_FEATURES = APP_FEATURE_KEYS.filter((key) => !NOT_YET_RECORDED.includes(key));
 
 function envProductionValue(name) {
@@ -98,16 +98,18 @@ describe('Built-in plans (the plans snapshot)', () => {
           'stockAdjustments',
         ],
       },
-      // Every feature this app has: the purchasing features too since
-      // 2026-12-02 and Multi-PC (LAN) since 2026-12-03 (owner's changes in
-      // Tier Configs); Enterprise adds only features this app doesn't have yet
+      // Every feature this app has but Cloud Sync: the purchasing features too
+      // since 2026-12-02 and Multi-PC (LAN) since 2026-12-03 (owner's changes
+      // in Tier Configs)
       PROFESSIONAL: {
         name: 'Professional',
         price: '2999',
         limits: { users: 9, branches: 3, products: 500 },
         pcs: -1,
-        features: [...RECORDED_APP_FEATURES].sort(),
+        features: RECORDED_APP_FEATURES.filter((key) => key !== 'cloudSync').sort(),
       },
+      // Every feature this app has: Cloud Sync (2026-12-08, Enterprise only)
+      // and the features this app doesn't have yet
       ENTERPRISE: {
         name: 'Enterprise',
         price: '3999',

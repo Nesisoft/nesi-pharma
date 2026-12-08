@@ -30,8 +30,8 @@
  *    sharing stops. A test copy never puts itself in Windows' start list.
  *    It listens on 127.0.0.1 only (NETWORK_HOST), so Windows' firewall never
  *    asks.
- * 5. Enterprise: the page tour (nothing locked: Enterprise adds only features
- *    this app doesn't have yet).
+ * 5. Enterprise: the page tour (nothing locked: Enterprise adds Cloud Sync,
+ *    which has no page of its own, and features this app doesn't have yet).
  * 6. Closed as Windows closes it, then started again: the same pharmacy (not
  *    the wizard), its sales, stock and plan.
  * 7. The Standard backup restored: the sales, stock and plan of that moment.
@@ -123,7 +123,7 @@ const LOCKED_PAGES = {
 // `npm run plans:snapshot` records them and the recorded value wins). As in
 // NOT_YET_RECORDED in src/config/__tests__/builtinPlans.test.js, e.g.
 // PROFESSIONAL: { someFeature: true }. Empty: the recorded plans have them all.
-const NOT_YET_RECORDED = { ENTERPRISE: { cloudSync: true } };
+const NOT_YET_RECORDED = {};
 const SIGNING_KEY_FILE =
   process.env.ADUROFIE_LICENCE_SIGNING_KEY_FILE || path.join(os.homedir(), '.adurofie', 'licence-signing-key.pem');
 const HAS_SIGNING_KEY = fs.existsSync(SIGNING_KEY_FILE);
