@@ -24,8 +24,9 @@
  * and backups stay on the main PC (middleware/network.js mainPcOnly).
  *
  * A pharmacy's main PC joins with an invite code from Adurofie and then syncs
- * with its device token (phase 3; routes/cloudJoin.js). Still to come
- * (roadmap section 8): sending and fetching changes (phase 3), and what
+ * with its device token (phase 3; routes/cloudJoin.js). Each pharmacy's
+ * record of changes is pruned 10 minutes after the start, then every hour
+ * (services/outboxPruning.js). Still to come (roadmap section 8): what
  * hosting needs (HTTPS, limits: phase 5).
  */
 import fs from 'fs';
@@ -35,6 +36,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { isCloudServer, closeConnections } from './config/database.js';
 import { migrateDirectory } from './db/directory/directory.js';
 import { prepareEveryPharmacy } from './services/cloudPharmacies.js';
+import { startOutboxPruning } from './services/outboxPruning.js';
 import { pharmacyContext } from './middleware/pharmacyContext.js';
 import { joinRouter, syncRouter } from './routes/cloudJoin.js';
 import { mountApiRoutes, addApiErrorHandlers } from './apiRoutes.js';
@@ -129,9 +131,13 @@ export async function startCloudServer({ host = process.env.HOST || '127.0.0.1',
     })
     .catch((error) => log.error({ err: error }, 'Could not update the pharmacy databases'));
 
+  // The record of changes the PCs fetch from no longer keeps what none needs
+  const stopPruning = startOutboxPruning({ log });
+
   const stop = async (signal) => {
     log.info({ signal }, 'Cloud server stopping');
     server.close();
+    await stopPruning();
     await closeConnections();
     await flushLogs();
     process.exit(0);

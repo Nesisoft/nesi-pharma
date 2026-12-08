@@ -30,6 +30,9 @@
  * The cursor is "tx:seq", the last outbox row the PC has been handed (rows
  * it doesn't get count as handed); it starts empty, from the beginning: the
  * PC's data is the copy the cloud started from.
+ *
+ * Pruning keeps what this reads: each row's latest entry in (tx, seq) order of
+ * each origin (services/outboxPruning.js).
  */
 import { SYNC_TABLES, isLocalColumn, comesDown } from '../sync/syncTables.js';
 import { readRowsByKey } from '../sync/rowsByKey.js';

@@ -437,8 +437,7 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   and a line's document's), values through pmsMigrate's `toColumnType`. A refused change goes
   into `sync_refusals` (reason, message, the row as sent) and the rest go in. Tables other
   than a branch's: an older change than the cloud's newest from elsewhere (its `sync_outbox`)
-  is skipped (`older`), so pruning the cloud's outbox (not built yet) must keep each row's
-  newest entry. Supplier balances are worked out again (`services/supplierAccounts.js`). Tests:
+  is skipped (`older`; pruning keeps each row's newest entry, below). Supplier balances are worked out again (`services/supplierAccounts.js`). Tests:
   `test/syncPush.test.js` (PostgreSQL), `test/cloudSync.test.js` (a stand-in cloud), and the
   spawned main PC in `test/cloudJoin.test.js`.
 - Fetching the cloud's changes (cloud phase 3 step 4, migration 052; roadmap section 8): after
@@ -514,6 +513,20 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   `CloudLockNotice`. Tests: `test/pcChanges.test.js` (PostgreSQL), `test/cloudFirst.test.js`
   (a stand-in cloud), and the spawned main PC in `test/cloudJoin.test.js`. A test that writes
   these routes on a joined PC needs the stand-in's act route, or makes the rows first.
+- Pruning the cloud's record of changes (`services/outboxPruning.js`; `startCloudServer` starts
+  it: every pharmacy 10 minutes after the start, then an hour after each run ends, stopped
+  before the connections close): nothing else removes the cloud's `sync_outbox` entries. Of
+  the tables that come down, each table, row and origin (null: the cloud's own pages) keeps its
+  latest entry in (tx, seq) order (fetching hands a PC the rows with an entry after its cursor
+  from anyone but that PC) and its newest by `changed_at` (a PC's change is compared with the
+  newest from anyone else); every other entry goes, and every entry of a branch's records
+  (never fetched, never compared). Only entries with `tx` below the snapshot's xmin are looked
+  at, so one still being written neither goes nor counts as newer. Batches of 5000, each its
+  own transaction under `pg_try_advisory_xact_lock(PRUNE_LOCK)` (held elsewhere: it stops,
+  `busy`). A new reader of the cloud's outbox must still find what it needs after pruning:
+  change the rule with it. A PC's own outbox isn't pruned (it removes what the cloud took).
+  Tests: `test/outboxPruning.test.js` (PostgreSQL) and the schedule in
+  `test/cloudPharmacies.test.js`.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

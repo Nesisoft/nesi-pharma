@@ -523,9 +523,13 @@ Owner's decisions (2026-12-07), phase 3 (sync):
     (each copy the cloud got carries a join id, and the data keeps how far the cloud has its
     changes, as does the link), or when the cloud no longer knows its token. Starting again
     after that is Adurofie support's for now.
-  - Still to do: pruning the cloud's outbox, which must keep the newest entry of each row (the
-    later change wins by it). The cloud refuses web changes to a branch's records once that
-    branch has a PC since step 4 (below).
+  - The cloud's record of changes is pruned every hour (done, `backend/src/services/outboxPruning.js`):
+    of the records that come down, each row keeps, for each PC and for the cloud's own pages,
+    its latest change (fetching needs it) and its newest by when it was made (the later change
+    wins by it); a branch's records keep none, since nothing on the cloud reads them. Only
+    changes whose saving has ended are looked at, in short batches.
+  - The cloud refuses web changes to a branch's records once that branch has a PC since step 4
+    (below).
 - **Fetching the cloud's changes** (phase 3 step 4, first part, done; `backend/src/services/cloudFetch.js`
   on the PC, `syncPull.js` on the cloud, migration 052):
   - After each send (every 15 seconds), the PC fetches up to 500 of the changes made elsewhere:

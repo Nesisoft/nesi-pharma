@@ -185,7 +185,11 @@ export function forgetColumnTypesForTests() {
   columnTypeCache.clear();
 }
 
-/** The latest time each row was changed on the cloud by anyone but this PC: Map rowKey -> changed_at */
+/**
+ * The latest time each row was changed on the cloud by anyone but this PC: Map rowKey -> changed_at.
+ * Pruning keeps what this reads: each row's newest entry by changed_at of each origin
+ * (services/outboxPruning.js).
+ */
 async function latestOtherChanges(trx, table, rowKeys, origin) {
   const latest = new Map();
   const keys = [...new Set(rowKeys)];
