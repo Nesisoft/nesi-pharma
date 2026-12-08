@@ -117,8 +117,10 @@ export const SYNC_TABLES = Object.freeze({
   sync_log: { writer: LOCAL },
   sync_metadata: { writer: LOCAL },
   sync_queue: { writer: LOCAL },
-  // Sync's own (migration 050)
+  // Sync's own (migrations 050, 051)
+  sync_devices: { writer: LOCAL },
   sync_outbox: { writer: LOCAL },
+  sync_refusals: { writer: LOCAL },
   sync_state: { writer: LOCAL },
   system_settings: { writer: CLOUD, localKeys: { column: 'setting_key', values: LOCAL_SETTING_KEYS } },
   user_permissions: { writer: ANYWHERE },

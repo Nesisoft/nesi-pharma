@@ -27,6 +27,9 @@ export const TRIGGER_PREFIX = 'sync_capture_';
 const PG_FUNCTION = 'sync_capture_change';
 // The setting that names, for one transaction, the PC whose changes the cloud saves
 const ORIGIN_SETTING = 'adurofie.sync_origin';
+// And when the change being saved was made on that PC (step 3: the later
+// change wins), recorded instead of the time it reached the cloud
+const CHANGED_AT_SETTING = 'adurofie.sync_changed_at';
 
 const quote = (name) => `"${String(name).replace(/"/g, '""')}"`;
 const literal = (text) => `'${String(text).replace(/'/g, "''")}'`;
@@ -67,7 +70,10 @@ const PG_FUNCTION_SQL = `
 CREATE OR REPLACE FUNCTION ${PG_FUNCTION}() RETURNS trigger LANGUAGE plpgsql AS $sync$
 DECLARE
   state record;
-  v_stamp text := to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  v_stamp text := COALESCE(
+    NULLIF(current_setting('${CHANGED_AT_SETTING}', true), ''),
+    to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  );
   v_origin text := NULLIF(current_setting('${ORIGIN_SETTING}', true), '');
   old_key text;
   new_key text;
@@ -229,6 +235,15 @@ export async function withOrigin(knex, origin, fn) {
     await trx.raw('SELECT set_config(?, ?, true)', [ORIGIN_SETTING, String(origin)]);
     return fn(trx);
   });
+}
+
+/**
+ * PostgreSQL (the cloud), inside withOrigin's transaction: the changes saved
+ * from now until the next call are recorded as made at `changedAt` (an ISO
+ * time) instead of now; null goes back to now
+ */
+export async function setChangeTime(trx, changedAt) {
+  await trx.raw('SELECT set_config(?, ?, true)', [CHANGED_AT_SETTING, changedAt ? String(changedAt) : '']);
 }
 
 /** A row's key as the triggers record it */

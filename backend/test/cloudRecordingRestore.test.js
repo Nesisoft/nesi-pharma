@@ -1,7 +1,9 @@
-// A PC that joined the cloud keeps recording its changes for the cloud
-// after a restore, even from a backup made before it joined (roadmap
-// section 8, phase 3 step 2): the link lives in cloud-link.json, outside
-// pharmacy.db, and the restore turns recording back on from it.
+// Restores and recording for the cloud (roadmap section 8, phase 3). A PC
+// that joined (or is joining) the cloud never goes back to a backup: the
+// cloud has newer data (step 3, owner's decision 2026-12-08), and it keeps
+// recording. On a PC that hasn't joined, a restore keeps the backup's own
+// state. (The restore when the app can't start remains on a joined PC; sync
+// then stops: test/cloudSync.test.js.)
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
@@ -44,32 +46,43 @@ describe('Recording for the cloud after a restore', { skip: sqliteOnly('backups 
     }
   }
 
-  it('turns recording back on for a joined PC restoring a backup from before it joined', async () => {
+  it('refuses to restore on a PC that joined (or is joining) the cloud, which keeps recording; backups are still made', async () => {
     assert.equal((await captureState(t.db)).capture, false);
     const fromBefore = await backupNow();
 
-    // It joins: recording on, and the link beside the database
-    writeCloudLinkIn(dataDir, {
-      state: 'joined',
-      cloudUrl: 'https://cloud.example.test',
-      pharmacy: { code: 'TESTPH' },
-      device: { id: 'device-1' },
-      token: 'not-a-real-token',
-      joinedAt: new Date().toISOString(),
-    });
-    await setCapture(t.db, true);
+    for (const state of ['joined', 'joining']) {
+      // It joins: recording on, and the link beside the database
+      writeCloudLinkIn(dataDir, {
+        state,
+        cloudUrl: 'https://cloud.example.test',
+        pharmacy: { code: 'TESTPH' },
+        device: { id: 'device-1' },
+        token: 'not-a-real-token',
+        joinedAt: new Date().toISOString(),
+      });
+      await setCapture(t.db, true);
+      try {
+        const customer = await t.request('POST', '/customers', { body: { full_name: `Made while ${state}` } });
+        assert.equal(customer.status, 201, JSON.stringify(customer.body));
+        const status = await t.request('GET', '/backups/status');
+        assert.equal(status.body.data.cloudJoined, true);
 
-    try {
-      await restore(fromBefore);
+        const refused = await t.request('POST', '/backups/restore', { body: { path: fromBefore, password: TEST_PASSWORD } });
+        assert.equal(refused.status, 409, JSON.stringify(refused.body));
+        assert.equal(refused.body.error.code, 'CLOUD_JOINED');
+        assert.match(refused.body.error.message, /Backups are still made/);
 
-      assert.equal((await captureState(t.db)).capture, true, 'still recording for the cloud');
-      assert.ok((await captureTriggers(t.db)).length > 0, 'the triggers are there');
-      const customer = await t.request('POST', '/customers', { body: { full_name: 'After the restore' } });
-      assert.equal(customer.status, 201, JSON.stringify(customer.body));
-      assert.equal(await t.count('sync_outbox', { table_name: 'customers' }), 1, 'the new customer is recorded');
-    } finally {
-      clearCloudLinkIn(dataDir);
+        // Nothing changed: the customer is there, still recorded, and recording goes on
+        assert.equal(await t.count('customers', { full_name: `Made while ${state}` }), 1);
+        assert.equal((await captureState(t.db)).capture, true);
+        assert.ok((await captureTriggers(t.db)).length > 0);
+        assert.equal(await t.count('sync_outbox', { table_name: 'customers' }) >= 1, true);
+        await backupNow();
+      } finally {
+        clearCloudLinkIn(dataDir);
+      }
     }
+    assert.equal((await t.request('GET', '/backups/status')).body.data.cloudJoined, false);
   });
 
   it("keeps the backup's own state on a PC that isn't joined", async () => {

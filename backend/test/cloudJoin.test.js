@@ -324,7 +324,7 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
     assert.notEqual((await run(['invite'])).code, 0);
   });
 
-  it('a real main PC joins from Settings > Cloud, and records every change after its copy', async () => {
+  it('a real main PC joins from Settings > Cloud, records every change after its copy and sends them', async () => {
     const pcDir = path.join(DIR, 'main-pc');
     fs.mkdirSync(pcDir, { recursive: true });
     const owner = await buildLicensedPharmacy(path.join(pcDir, 'pharmacy.db'), { name: 'Sunyani Pharmacy', products: 3 });
@@ -361,11 +361,36 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
       assert.equal(customer.status, 201, JSON.stringify(customer.body));
       const after = await pc.request('GET', '/cloud', { token });
       assert.ok(after.body.data.waitingChanges >= 2, JSON.stringify(after.body.data));
+      // It sends them (Send Now; its timer would within seconds): the cloud
+      // has the customer, recorded as this PC's change
+      let sent;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        sent = await pc.request('POST', '/cloud/send', { token });
+        assert.equal(sent.status, 200, JSON.stringify(sent.body));
+        if (sent.body.data.overview.waitingChanges === 0) break;
+      }
+      assert.equal(sent.body.data.overview.waitingChanges, 0, JSON.stringify(sent.body.data));
+      assert.equal(sent.body.data.overview.sync.refusedTotal, 0);
+      assert.ok(sent.body.data.overview.sync.lastPushAt);
+      const onCloud = await conn('customers').where({ organization_id: owner.organizationId, phone: '0244000009' }).first();
+      assert.equal(onCloud?.full_name, 'Yaw Asante');
+      const recorded = await conn('sync_outbox').where({ table_name: 'customers', row_key: JSON.stringify([onCloud.id]) }).first();
+      assert.equal(recorded.origin, cloudDevice.device_id);
+      assert.ok(await conn('audit_logs').where({ entity_type: 'cloud', action: 'join' }).first(), "the join's audit entry went up too");
+      assert.equal(Number((await conn('sync_refusals').count({ count: '*' }).first()).count), 0);
+
       const link = JSON.parse(fs.readFileSync(path.join(pcDir, 'cloud-link.json'), 'utf8'));
       assert.equal(link.pharmacy.code, 'sunyani');
+      assert.ok(link.pushedSeq > 0);
+      const cloudState = await conn('sync_devices').where('device_id', cloudDevice.device_id).first();
+      assert.equal(Number(cloudState.last_seq), link.pushedSeq);
       await pc.shutdown();
       assert.ok(!fs.readFileSync(path.join(pcDir, 'pharmacy.db')).includes(Buffer.from(link.token)));
-      assert.ok(queryFile(path.join(pcDir, 'pharmacy.db'), "SELECT table_name FROM sync_outbox WHERE table_name = 'customers'").length >= 1);
+      // The data and the link agree on what the cloud has
+      assert.deepEqual(queryFile(path.join(pcDir, 'pharmacy.db'), 'SELECT join_id, pushed_seq FROM sync_state'), [
+        { join_id: link.joinId, pushed_seq: link.pushedSeq },
+      ]);
+      assert.deepEqual(queryFile(path.join(pcDir, 'pharmacy.db'), "SELECT seq FROM sync_outbox WHERE table_name = 'customers'"), []);
     } finally {
       await pc.kill();
     }

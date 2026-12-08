@@ -27,10 +27,19 @@ vi.mock('@/services/cloudLink', async (importOriginal) => ({
   checkInvite: vi.fn(),
   joinCloud: vi.fn(),
   stopJoining: vi.fn(),
+  sendChangesNow: vi.fn(),
 }));
 
 import toast from 'react-hot-toast';
-import { getCloudOverview, checkCloudConnection, checkInvite, joinCloud, stopJoining, inviteCodeOrNull } from '@/services/cloudLink';
+import {
+  getCloudOverview,
+  checkCloudConnection,
+  checkInvite,
+  joinCloud,
+  stopJoining,
+  sendChangesNow,
+  inviteCodeOrNull,
+} from '@/services/cloudLink';
 import { CloudSettings } from '../CloudSettings';
 
 const notJoined = (overrides = {}) => ({
@@ -95,7 +104,8 @@ describe('Settings > Cloud', () => {
     expect(await screen.findByText('This pharmacy is on the Adurofie cloud')).toBeInTheDocument();
     expect(toast.success).toHaveBeenCalledWith('This pharmacy has joined the cloud as agnes-pharmacy');
     expect(await screen.findByText('Connected to the cloud')).toBeInTheDocument();
-    expect(screen.getByText(/recorded for the cloud \(4 so far\)/)).toBeInTheDocument();
+    expect(screen.getByText('Changes waiting').nextSibling).toHaveTextContent('4');
+    expect(screen.getByText('Last sent').nextSibling).toHaveTextContent('Not yet');
   });
 
   it("doesn't send a code that can't be one, and shows the cloud's refusal", async () => {
@@ -153,5 +163,53 @@ describe('Settings > Cloud', () => {
     checkCloudConnection.mockResolvedValue({ ok: true });
     fireEvent.click(screen.getByRole('button', { name: /Check Again/ }));
     expect(await screen.findByText('Connected to the cloud')).toBeInTheDocument();
+  });
+
+  it('sends the waiting changes now and shows when they went', async () => {
+    getCloudOverview.mockResolvedValue(joined());
+    const sentAt = '2026-12-08T09:00:00.000Z';
+    sendChangesNow.mockResolvedValue({
+      result: { outcome: 'sent', sent: 4 },
+      overview: joined({ waitingChanges: 0, sync: { lastPushAt: sentAt, lastError: null, refusedTotal: 0, stopped: null } }),
+    });
+    render(<CloudSettings />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Send Now/ }));
+    await waitFor(() => expect(sendChangesNow).toHaveBeenCalled());
+    expect(toast.success).toHaveBeenCalledWith('Sent 4 changes to the cloud');
+    await waitFor(() => expect(screen.getByText('Changes waiting').nextSibling).toHaveTextContent('0'));
+    expect(screen.getByText('Last sent').nextSibling).toHaveTextContent(new Date(sentAt).toLocaleString());
+  });
+
+  it("shows the cloud's error when the changes didn't go", async () => {
+    getCloudOverview.mockResolvedValue(joined());
+    const message = "Can't reach the cloud from this PC at the moment. Its changes wait here.";
+    sendChangesNow.mockResolvedValue({
+      result: { outcome: 'failed', error: { code: 'CLOUD_UNREACHABLE', message } },
+      overview: joined({ sync: { lastPushAt: null, lastError: { code: 'CLOUD_UNREACHABLE', message }, refusedTotal: 0, stopped: null } }),
+    });
+    render(<CloudSettings />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Send Now/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+    expect(await screen.findByText("The last changes didn't reach the cloud")).toBeInTheDocument();
+  });
+
+  it('says how many changes the cloud refused', async () => {
+    getCloudOverview.mockResolvedValue(joined({ sync: { lastPushAt: '2026-12-08T09:00:00.000Z', lastError: null, refusedTotal: 2, stopped: null } }));
+    render(<CloudSettings />);
+    expect(await screen.findByText("The cloud refused 2 of this PC's changes")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Now/ })).toBeEnabled();
+  });
+
+  it('says the PC stopped sending, and keeps Send Now off', async () => {
+    const message = "This PC's data was restored from a backup, so it no longer matches the cloud's. It has stopped sending its changes to the cloud: contact Adurofie support.";
+    getCloudOverview.mockResolvedValue(
+      joined({ sync: { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: { code: 'DATA_RESTORED', message, at: '2026-12-08T09:00:00.000Z' } } })
+    );
+    render(<CloudSettings />);
+    expect(await screen.findByText('This PC has stopped sending its changes to the cloud')).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Now/ })).toBeDisabled();
   });
 });

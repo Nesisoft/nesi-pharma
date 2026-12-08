@@ -58,9 +58,9 @@ const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'latin1');
 // Not copied: a sign-in session works only with the desktop PC's own secret
 export const SKIPPED_TABLES = Object.freeze(['sessions']);
 // Written by the migrations on each side, never copied; so is sync's state
-// and outbox (migration 050): changes a PC hadn't sent yet are not the new
+// and outbox (migrations 050, 051): changes a PC hadn't sent yet are not the new
 // database's, and the cloud turns its own recording on
-const OWN_TABLES = new Set(['knex_migrations', 'knex_migrations_lock', 'sync_outbox', 'sync_state']);
+const OWN_TABLES = new Set(['knex_migrations', 'knex_migrations_lock', 'sync_outbox', 'sync_state', 'sync_devices', 'sync_refusals']);
 // Each database's own rows, replaced by the source's (the pharmacy's dates)
 const REPLACED_TABLES = new Set(['database_info']);
 

@@ -101,3 +101,37 @@ describe('BackupSettings: the backup when Adurofie closes', () => {
     expect(await screen.findByText(/didn't finish: Adurofie was closed before it was done/)).toBeInTheDocument();
   });
 });
+
+describe('BackupSettings: a PC that joined the cloud', () => {
+  const backup = {
+    path: 'C:\\Data\\backups\\adurofie-2026-12-08.db',
+    name: 'adurofie-2026-12-08.db',
+    kind: 'manual',
+    createdAt: '2026-12-08T09:00:00Z',
+    sizeBytes: 4096,
+  };
+
+  beforeEach(() => {
+    getBackupStatus.mockReset();
+  });
+
+  it("can't restore a backup, and says why; backups are still made", async () => {
+    getBackupStatus.mockResolvedValue({ ...statusWith(), backups: [backup], cloudJoined: true });
+    render(<BackupSettings onShowPlans={vi.fn()} />);
+
+    expect(await screen.findByText("Backups can't be restored on this PC")).toBeInTheDocument();
+    expect(screen.getByText(/which has newer data than any backup/)).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: /^Restore$/ })) expect(button).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Restore from another file/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Back up now/i })).toBeEnabled();
+  });
+
+  it('restores as before on a PC that has not joined', async () => {
+    getBackupStatus.mockResolvedValue({ ...statusWith(), backups: [backup], cloudJoined: false });
+    render(<BackupSettings onShowPlans={vi.fn()} />);
+
+    expect(await screen.findByRole('button', { name: /Restore from another file/ })).toBeEnabled();
+    expect(screen.queryByText("Backups can't be restored on this PC")).not.toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: /^Restore$/ })) expect(button).toBeEnabled();
+  });
+});

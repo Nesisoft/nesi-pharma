@@ -1495,7 +1495,8 @@ async function createBackupUnlocked(kind, { protect = [], mirror: mirrorOptions 
 /**
  * Sync's record of changes (cloud phase 3) after the data was replaced: the
  * triggers made again from the restored tables, and recording on for a PC
- * that joined the cloud (a backup from before it joined has it off). Logged,
+ * that joined the cloud (a backup from before it joined has it off; such a PC
+ * refuses restores since phase 3 step 3, so this is a second guard). Logged,
  * not thrown, as at the start: sync checks they are there before it sends.
  */
 async function remakeChangeCapture() {
@@ -1504,6 +1505,15 @@ async function remakeChangeCapture() {
   } catch (error) {
     log.error({ err: error }, "Could not make sync's change records after the restore");
   }
+}
+
+/** Restores are refused on a PC that joined the cloud (restoreBackup) */
+export function cloudJoinedRefusal() {
+  return new ApiError(
+    409,
+    'CLOUD_JOINED',
+    "This PC sends its data to the Adurofie cloud, which has newer data than any backup, so a backup can't be restored here. Backups are still made. If this PC's data is damaged, contact Adurofie support."
+  );
 }
 
 /**
@@ -2201,6 +2211,12 @@ async function auditRestore({ preview, safetyCopy, actor, finishedAtStart = fals
  */
 export async function restoreBackup(filePath, { actor = null, user = null, setupLogin = null, beforeRestore = null, ownRequests = 0, backupPassword = null } = {}) {
   return withJobLock('restore', async () => {
+    // A PC that joined the cloud (or is joining) never goes back to a backup:
+    // the cloud has every change since, and would no longer match it (owner's
+    // decision 2026-12-08). Only the restore when the app can't start
+    // (electron/startupRestore.js) remains; sync then stops until Adurofie
+    // support checks it (services/cloudSync.js)
+    if (recordsForCloud(getDataDir())) throw cloudJoinedRefusal();
     if (beforeRestore) {
       await beforeRestore();
     }
@@ -2880,6 +2896,8 @@ export async function getBackupOverview() {
     // notInExtraFolder, lastCopy, lastBringBack, bringingBack }
     attachments,
     running: currentJob,
+    // Joined (or joining) the cloud: restores are refused (restoreBackup)
+    cloudJoined: recordsForCloud(folders.dataDir),
     lastSuccess: status.lastSuccess,
     lastAttempt: status.lastAttempt,
     lastMirror: status.lastMirror,

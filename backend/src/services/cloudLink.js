@@ -21,13 +21,20 @@
  *
  * Kept in the data folder (cloud-link.json), outside pharmacy.db like the
  * device id and the session secret, so a backup carries no device token:
- *   { state: 'joining', cloudUrl, invite, pharmacyCode, name, startedAt }
- *   { state: 'joined', cloudUrl, pharmacy: { code, name }, device, token, joinedAt }
+ *   { state: 'joining', cloudUrl, invite, pharmacyCode, name, startedAt, joinId }
+ *   { state: 'joined', cloudUrl, pharmacy: { code, name }, device, token, joinedAt,
+ *     joinId, pushedSeq, sync: { lastPushAt, lastError, refusedTotal, stopped } }
+ *
+ * joinId: a random id written into sync_state with the copy the cloud got,
+ * and pushedSeq: the last of this PC's changes the cloud has (also in
+ * sync_state). Data restored from a backup has another join id or a smaller
+ * pushed seq, and the PC stops sending (services/cloudSync.js sends the
+ * changes, phase 3 step 3).
  *
  * The cloud's address is ADUROFIE_CLOUD_URL (electron/cloudServer.js passes
- * it; none in an installed app until the cloud is hosted, phase 5). Sending
- * the recorded changes is phase 3 step 3.
+ * it; none in an installed app until the cloud is hosted, phase 5).
  */
+import crypto from 'crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import os from 'os';
@@ -69,7 +76,7 @@ export function readLink() {
   return folder ? readCloudLinkIn(folder) : memoryLink;
 }
 
-function writeLink(link) {
+export function writeLink(link) {
   const folder = dataFolder();
   if (folder) writeCloudLinkIn(folder, link);
   else memoryLink = link;
@@ -88,7 +95,7 @@ export function forgetLinkForTests() {
 
 // --- Talking to the cloud ---------------------------------------------------
 
-function cloudError(status, body) {
+export function cloudError(status, body) {
   const code = body?.error?.code || 'CLOUD_ERROR';
   const message = body?.error?.message || `The cloud answered ${status}`;
   return new ApiError(status >= 400 && status < 500 ? status : 502, code, message);
@@ -101,7 +108,7 @@ const unreachable = () =>
  * A request to the cloud: { status, body } (body: the parsed JSON, or null),
  * or { error } when no answer came. Never rejects.
  */
-async function cloudRequest(url, apiPath, { method = 'GET', json = undefined, body = undefined, headers = {}, timeoutMs = REQUEST_MS } = {}) {
+export async function cloudRequest(url, apiPath, { method = 'GET', json = undefined, body = undefined, headers = {}, timeoutMs = REQUEST_MS } = {}) {
   try {
     const response = await fetch(`${url}/api/v1${apiPath}`, {
       method,
@@ -184,6 +191,14 @@ export async function cloudOverview(conn, organizationId) {
     overview.pharmacy = link.pharmacy;
     overview.device = { id: link.device?.id, name: link.device?.name || null };
     overview.joinedAt = link.joinedAt;
+    // Sending the changes (services/cloudSync.js)
+    const sync = link.sync || {};
+    overview.sync = {
+      lastPushAt: sync.lastPushAt || null,
+      lastError: sync.lastError || null,
+      refusedTotal: Number(sync.refusedTotal) || 0,
+      stopped: sync.stopped || null,
+    };
   }
   return overview;
 }
@@ -252,7 +267,13 @@ async function stopRecording(conn) {
   await conn('sync_outbox').del();
 }
 
-async function saveJoined(conn, { url, answer, organizationId, userId, ipAddress, again }) {
+// The join id the data holds now (sync_state, migration 051)
+async function dataJoinId(conn) {
+  const row = await conn('sync_state').where('id', 1).first('join_id');
+  return row?.join_id || null;
+}
+
+async function saveJoined(conn, { url, answer, joinId, organizationId, userId, ipAddress, again }) {
   writeLink({
     state: 'joined',
     cloudUrl: url,
@@ -260,6 +281,10 @@ async function saveJoined(conn, { url, answer, organizationId, userId, ipAddress
     device: { id: answer.device.id, name: answer.device.name || null, branchIds: answer.device.branchIds || [] },
     token: answer.token,
     joinedAt: now(),
+    // The copy the cloud got (a PC that lost its link: the data's own)
+    joinId: joinId || (await dataJoinId(conn)),
+    pushedSeq: 0,
+    sync: { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: null },
   });
   await createAuditLog(conn, {
     organizationId,
@@ -311,11 +336,12 @@ export async function joinCloud(conn, { organizationId, invite = null, userId = 
     if (answer.joined) {
       // It had joined: only this PC's token went missing
       const again = answerOf(await cloudRequest(url, '/join/again', { method: 'POST', json: { invite: code, deviceId, name: deviceName } }));
-      await saveJoined(conn, { url, answer: again, organizationId, userId, ipAddress, again: true });
+      await saveJoined(conn, { url, answer: again, joinId: link?.joinId, organizationId, userId, ipAddress, again: true });
       return cloudOverview(conn, organizationId);
     }
 
-    writeLink({ state: 'joining', cloudUrl: url, invite: code, pharmacyCode: answer.pharmacyCode, name: answer.name || null, startedAt: now() });
+    const joinId = crypto.randomUUID();
+    writeLink({ state: 'joining', cloudUrl: url, invite: code, pharmacyCode: answer.pharmacyCode, name: answer.name || null, startedAt: now(), joinId });
     const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'adurofie-cloud-'));
     try {
       const file = path.join(folder, 'pharmacy.db');
@@ -324,7 +350,9 @@ export async function joinCloud(conn, { organizationId, invite = null, userId = 
         await copyDatabaseForCloud(file, {
           before: (connection) => {
             connection.prepare('DELETE FROM sync_outbox').run();
-            connection.prepare('UPDATE sync_state SET capture = 1, applying = 0, updated_at = ? WHERE id = 1').run(now());
+            connection
+              .prepare('UPDATE sync_state SET capture = 1, applying = 0, join_id = ?, pushed_seq = 0, updated_at = ? WHERE id = 1')
+              .run(joinId, now());
           },
         });
       } catch (error) {
@@ -333,6 +361,10 @@ export async function joinCloud(conn, { organizationId, invite = null, userId = 
         if (link?.state !== 'joining') {
           await stopRecording(conn);
           clearLink();
+        } else {
+          // The join id of the data as it is now (the new one if the copy
+          // got that far)
+          writeLink({ ...link, joinId: await dataJoinId(conn) });
         }
         throw error;
       }
@@ -355,7 +387,7 @@ export async function joinCloud(conn, { organizationId, invite = null, userId = 
           "The pharmacy's data was sent, but the cloud's answer didn't arrive, so this PC can't tell whether it joined. Check the internet connection and choose Try again."
         );
       }
-      await saveJoined(conn, { url, answer: sent.body.data, organizationId, userId, ipAddress, again: false });
+      await saveJoined(conn, { url, answer: sent.body.data, joinId, organizationId, userId, ipAddress, again: false });
       return cloudOverview(conn, organizationId);
     } finally {
       await fsp.rm(folder, { recursive: true, force: true }).catch(() => {});

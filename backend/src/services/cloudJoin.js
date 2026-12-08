@@ -42,7 +42,7 @@ function checkDeviceId(deviceId) {
 const pharmacyOf = (row) => ({ code: row.code, name: row.name });
 
 // The catalogue's name for it once the plans snapshot has it
-function cloudFeatureName() {
+export function cloudFeatureName() {
   const name = featureName(FEATURE_MODULES.CLOUD_SYNC);
   return name === FEATURE_MODULES.CLOUD_SYNC ? 'Cloud Sync' : name;
 }

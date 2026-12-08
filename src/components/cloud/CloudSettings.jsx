@@ -10,6 +10,7 @@ import {
   checkInvite,
   joinCloud,
   stopJoining,
+  sendChangesNow,
   inviteCodeOrNull,
 } from '@/services/cloudLink';
 
@@ -45,11 +46,51 @@ function Row({ label, children }) {
   );
 }
 
+// Sending this PC's changes (backend services/cloudSync.js)
+function SyncStatus({ overview, sendingNow, onSendNow }) {
+  const sync = overview.sync || {};
+  const refused = sync.refusedTotal || 0;
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+      <div className="space-y-2">
+        <Row label="Last sent">{sync.lastPushAt ? formatDate(sync.lastPushAt) : 'Not yet'}</Row>
+        <Row label="Changes waiting">{overview.waitingChanges ?? 0}</Row>
+      </div>
+      {sync.stopped ? (
+        <Alert type="error" title="This PC has stopped sending its changes to the cloud" message={sync.stopped.message} />
+      ) : (
+        sync.lastError && (
+          <Alert
+            type="warning"
+            title="The last changes didn't reach the cloud"
+            message={`${sync.lastError.message} This PC tries again by itself.`}
+          />
+        )
+      )}
+      {refused > 0 && (
+        <Alert
+          type="warning"
+          title={`The cloud refused ${refused} of this PC's changes`}
+          message="They are still on this PC, and the cloud keeps them for Adurofie support. The other changes went in. Contact Adurofie support if this number grows."
+        />
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" icon={Send} onClick={onSendNow} disabled={sendingNow || Boolean(sync.stopped)}>
+          {sendingNow ? 'Sending...' : 'Send Now'}
+        </Button>
+        <span className="text-xs text-slate-500 dark:text-slate-400">
+          Changes made on this PC are sent to the cloud every few seconds while it is connected.
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Settings > Cloud on the main PC: join the Adurofie cloud with an invite
  * code from Adurofie (services/cloudLink.js; the cloudSync plan feature).
- * The data is sent once, and from that moment every change on this PC is
- * recorded for the cloud.
+ * The data is sent once, and from then on every change on this PC is sent
+ * to the cloud.
  */
 export function CloudSettings() {
   const [overview, setOverview] = useState(null);
@@ -62,6 +103,7 @@ export function CloudSettings() {
   const [connection, setConnection] = useState(null);
   const [checkingConnection, setCheckingConnection] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [sendingNow, setSendingNow] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -145,6 +187,27 @@ export function CloudSettings() {
     }
   };
 
+  const sendNow = async () => {
+    setSendingNow(true);
+    try {
+      const { result, overview: data } = await sendChangesNow();
+      setOverview(data);
+      if (result.outcome === 'sent') {
+        toast.success(result.sent ? `Sent ${result.sent} ${result.sent === 1 ? 'change' : 'changes'} to the cloud` : 'The cloud is up to date');
+      } else if (result.outcome === 'failed') {
+        toast.error(result.error?.message || 'Could not send the changes');
+      } else if (result.outcome === 'stopped') {
+        toast.error(result.stopped?.message || 'This PC has stopped sending its changes');
+      } else if (result.outcome === 'busy') {
+        toast.error('A backup is being restored. Try again when it has finished.');
+      }
+    } catch (error) {
+      toast.error(error.message || 'Could not send the changes');
+    } finally {
+      setSendingNow(false);
+    }
+  };
+
   const stop = async () => {
     setConfirmStop(false);
     setBusy(true);
@@ -204,10 +267,7 @@ export function CloudSettings() {
             </Button>
           </div>
 
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Every change made on this PC since it joined is recorded for the cloud ({overview.waitingChanges ?? 0} so far). Sending them
-            comes in a later version of Adurofie.
-          </p>
+          <SyncStatus overview={overview} sendingNow={sendingNow} onSendNow={sendNow} />
         </div>
       </Card>
     );
