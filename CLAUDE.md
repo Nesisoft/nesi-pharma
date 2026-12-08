@@ -994,7 +994,10 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   - `initializeDatabase()` frees a stale knex migration lock, finishes or undoes a restore
     cut off by a crash (restore-pending.json), and takes a safety copy before migrations
     change an existing database (skipped if the previous start was killed while copying,
-    so a slow PC can't be locked out by Electron's 60 s ready timeout).
+    so a slow PC can't be locked out by Electron's 60 s ready timeout). A restore ends in
+    this order: its audit entry, `lastRestore` in backup-status.json, the mark cleared from
+    the file's header, the marker removed. The next start handles a stop between any two
+    (recorded once, no mark left; `restoreRecovery.test.js`), so keep that order.
   - Paid tier only: the backend reads `system_settings.feature_config.backupRestore`, the
     same flag as the UI; restoring a file in `safety-copies/` (the undo) is exempt. The
     pre-update safety copy runs on every tier.
