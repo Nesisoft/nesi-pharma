@@ -6,6 +6,8 @@ import { ACTIVE_BY_NAME, productLabel } from '@/components/common/pickers';
 import { ShieldAlert, Plus, Search, Eye } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
+import { useCloudLock } from '@/hooks/useCloudLock';
+import { CloudLockNotice } from '@/components/cloud/CloudLockNotice';
 import api from '@/api/client';
 import { RECALL_SOURCES } from '../../backend/src/constants/recalls.js';
 import toast from 'react-hot-toast';
@@ -22,6 +24,9 @@ const formatDateTime = (value) =>
 export const Recalls = () => {
   const { hasPermission } = useAuth();
   const canManage = hasPermission('inventory.manage_batches');
+  // On a PC that joined the cloud, recalls are recorded there first: locked
+  // while it can't be reached
+  const cloudLock = useCloudLock();
   const [status, setStatus] = useState('open');
   const list = useServerList('/recalls', { params: { status } });
   const [showNew, setShowNew] = useState(false);
@@ -50,11 +55,16 @@ export const Recalls = () => {
           <p className="text-slate-600 dark:text-slate-300 mt-1">A recalled batch is put on hold in every branch, with the list of who bought it</p>
         </div>
         {canManage && (
-          <Button variant="primary" icon={Plus} onClick={() => setShowNew(true)}>
+          <Button variant="primary" icon={Plus} onClick={() => setShowNew(true)} disabled={cloudLock.locked}>
             Record a Recall
           </Button>
         )}
       </div>
+      {cloudLock.locked && (
+        <div className="mb-6">
+          <CloudLockNotice lock={cloudLock} />
+        </div>
+      )}
       <Card className="mb-6">
         <div className="flex flex-wrap gap-4 items-end">
           <div className="flex-1 min-w-[200px]">
@@ -95,7 +105,7 @@ export const Recalls = () => {
           setOpenId(recall.id);
         }}
       />
-      <RecallDetail id={openId} canManage={canManage} onClose={() => setOpenId(null)} onChanged={list.reload} />
+      <RecallDetail id={openId} canManage={canManage} locked={cloudLock.locked} onClose={() => setOpenId(null)} onChanged={list.reload} />
     </div>
   );
 };
@@ -162,7 +172,7 @@ function NewRecallModal({ isOpen, onClose, onCreated }) {
   );
 }
 
-function RecallDetail({ id, canManage, onClose, onChanged }) {
+function RecallDetail({ id, canManage, locked = false, onClose, onChanged }) {
   const [recall, setRecall] = useState(null);
   const [notes, setNotes] = useState('');
   const [release, setRelease] = useState(false);
@@ -290,7 +300,7 @@ function RecallDetail({ id, canManage, onClose, onChanged }) {
                 <span>Release the stock still on hold (for a recall withdrawn or found not to affect this stock)</span>
               </label>
               <div className="flex justify-end">
-                <Button variant="primary" onClick={close} disabled={busy}>{busy ? 'Closing...' : 'Close Recall'}</Button>
+                <Button variant="primary" onClick={close} disabled={busy || locked}>{busy ? 'Closing...' : 'Close Recall'}</Button>
               </div>
             </div>
           )}

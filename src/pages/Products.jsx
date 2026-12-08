@@ -18,6 +18,8 @@ import { AttachmentImage } from '@/components/features/AttachmentImage';
 import { uploadAttachment } from '@/services/attachments';
 import { packsProblem, packLabel, packRow, packsForApi, showsBranchPackPrices } from '@/utils/packSizes';
 import { listActiveBranches } from '@/services/branches';
+import { useCloudLock } from '@/hooks/useCloudLock';
+import { CloudLockNotice } from '@/components/cloud/CloudLockNotice';
 
 // The smallest unit stock is counted in (pack sizes hold a number of it)
 const UNITS_OF_MEASURE = ['Pieces', 'Tablets', 'Capsules', 'Bottles', 'Sachets', 'Tubes', 'Vials', 'Ampoules', 'Strips', 'Boxes'];
@@ -25,6 +27,10 @@ const UNITS_OF_MEASURE = ['Pieces', 'Tablets', 'Capsules', 'Bottles', 'Sachets',
 export const Products = () => {
   const { organizationId, branchId, hasPermission } = useAuth();
   const canImport = hasPermission('products.create');
+  // On a PC that joined the cloud, products are saved there first: locked
+  // while it can't be reached (an import of stock only still works)
+  const cloudLock = useCloudLock();
+  const locked = cloudLock.locked;
   // Pack sizes of the product in the form (1.5.0)
   const [packRows, setPackRows] = useState([]);
   // The pharmacy's active branches: with more than one, the form also sets
@@ -259,7 +265,10 @@ export const Products = () => {
           </button>
           <button
             onClick={() => handleDelete(row.id)}
-            className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded"
+            disabled={locked}
+            title={locked ? cloudLock.message : undefined}
+            aria-label="Delete product"
+            className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -274,6 +283,12 @@ export const Products = () => {
         <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Products</h1>
         <p className="text-slate-600 dark:text-slate-300 mt-1">Manage your product catalog</p>
       </div>
+
+      {locked && (
+        <div className="mb-4">
+          <CloudLockNotice lock={cloudLock} />
+        </div>
+      )}
 
       <Card>
         <div className="flex justify-between items-center mb-6">
@@ -305,6 +320,7 @@ export const Products = () => {
               variant="secondary"
               icon={Tag}
               onClick={() => setShowCategoryModal(true)}
+              disabled={locked}
             >
               Categories
             </Button>
@@ -320,6 +336,7 @@ export const Products = () => {
             <Button
               variant="primary"
               icon={Plus}
+              disabled={locked}
               onClick={() => {
                 setEditingProduct(null);
                 productValidation.resetForm();
@@ -538,7 +555,7 @@ export const Products = () => {
             <Button
               type="submit"
               variant="primary"
-              disabled={productValidation.isSubmitting}
+              disabled={productValidation.isSubmitting || locked}
             >
               {productValidation.isSubmitting ? 'Saving...' : (editingProduct ? 'Update Product' : 'Add Product')}
             </Button>

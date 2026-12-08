@@ -401,6 +401,29 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
       const fetchedOverview = (await pc.request('GET', '/cloud', { token })).body.data;
       assert.ok(fetchedOverview.sync.lastFetchAt);
       assert.equal(fetchedOverview.waitingChanges, 0, 'what came down is not sent back');
+
+      // A product made on the PC is saved by the cloud first, then fetched
+      // back before the PC answers (step 4, second part)
+      const product = await pc.request('POST', '/products', {
+        token,
+        body: { name: 'Cloud First Paracetamol', unit_of_measure: 'Tablets', packs: [{ name: 'Strip', size: 10 }] },
+      });
+      assert.equal(product.status, 201, JSON.stringify(product.body));
+      const productId = product.body.data.id;
+      assert.equal((await conn('products').where('id', productId).first())?.name, 'Cloud First Paracetamol');
+      const productEntry = await conn('sync_outbox').where({ table_name: 'products', row_key: JSON.stringify([productId]) }).first();
+      assert.equal(productEntry.origin, null, 'saved by the cloud, so it comes down to the PC too');
+      // Here at once, unless a long save elsewhere on the server held the
+      // cloud's changes back (the answer says so): then with the next syncs
+      let back = await pc.request('GET', `/products/${productId}`, { token });
+      for (let attempt = 0; attempt < 20 && back.status !== 200 && product.body.notice; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await pc.request('POST', '/cloud/sync', { token });
+        back = await pc.request('GET', `/products/${productId}`, { token });
+      }
+      assert.equal(back.status, 200, JSON.stringify(back.body));
+      assert.deepEqual(back.body.data.packs.map((pack) => pack.size), [10]);
+      assert.equal((await pc.request('GET', '/cloud/lock', { token })).body.data.throughCloud, true);
       await pc.shutdown();
       assert.ok(!fs.readFileSync(path.join(pcDir, 'pharmacy.db')).includes(Buffer.from(link.token)));
       // The data and the link agree on what the cloud has
@@ -408,7 +431,7 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
         { join_id: link.joinId, pushed_seq: link.pushedSeq },
       ]);
       assert.ok(queryFile(path.join(pcDir, 'pharmacy.db'), 'SELECT pull_cursor FROM sync_state')[0].pull_cursor, 'how far it has the cloud\'s changes');
-      assert.deepEqual(queryFile(path.join(pcDir, 'pharmacy.db'), "SELECT seq FROM sync_outbox WHERE table_name = 'customers'"), []);
+      assert.deepEqual(queryFile(path.join(pcDir, 'pharmacy.db'), "SELECT seq FROM sync_outbox WHERE table_name IN ('customers', 'products', 'product_packs')"), []);
     } finally {
       await pc.kill();
     }

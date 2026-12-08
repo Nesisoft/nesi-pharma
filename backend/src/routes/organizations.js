@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { now, successResponse, errorResponse } from '../utils/helpers.js';
+import { throughCloud } from '../services/cloudFirst.js';
 // Organizations are returned with the licence key masked for non-admins
 import { organizationForViewer } from '../utils/licenceKey.js';
 
@@ -46,7 +47,8 @@ router.get('/current', requirePermission('settings.view'), async (req, res, next
 });
 
 // PUT /api/v1/organizations/current - Update current user's organization
-router.put('/current', requirePermission('settings.edit_general'), async (req, res, next) => {
+// On a joined PC, saved on the cloud first (services/cloudFirst.js)
+router.put('/current', requirePermission('settings.edit_general'), throughCloud(), async (req, res, next) => {
   try {
 
     const { name, email, phone, address } = req.body;
@@ -104,7 +106,7 @@ router.get('/:id', requirePermission('settings.view'), async (req, res, next) =>
 });
 
 // PUT /api/v1/organizations/:id
-router.put('/:id', requirePermission('settings.edit_general'), async (req, res, next) => {
+router.put('/:id', requirePermission('settings.edit_general'), throughCloud(), async (req, res, next) => {
   try {
     const { id } = req.params;
 

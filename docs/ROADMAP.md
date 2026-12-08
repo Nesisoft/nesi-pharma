@@ -449,10 +449,10 @@ Owner's decisions (2026-12-07), phase 3 (sync):
      each change is the PC's to make and works out supplier balances from every branch.
      Done, below.
   4. Fetching the cloud's changes on each PC, and products, packs and categories changed from a
-     PC through the cloud; recall holds made by each branch on its own batches. Fetching, the
-     recall holds and the cloud leaving each branch's records to its PC are done (below);
-     products, packs, categories and the pharmacy's settings changed from a PC through the
-     cloud come next, as a second pull request (owner's decision 2026-12-08, above).
+     PC through the cloud; recall holds made by each branch on its own batches. Done, below:
+     fetching, the recall holds and the cloud leaving each branch's records to its PC, then
+     products, packs, categories, branches, recalls and the pharmacy's settings saved on the
+     cloud first (owner's decision 2026-12-08, above).
   5. A new branch's PC joining from the cloud (the cloud's Branches screen, a code for the
      branch, the first-run wizard).
 - **Recording every change** (phase 3 step 1, done; `backend/src/sync/`, migration 050):
@@ -513,9 +513,10 @@ Owner's decisions (2026-12-07), phase 3 (sync):
     only from a PC that writes for that branch (also the row it replaces, and a line's
     document); values its columns can hold; the pharmacy's own rows. Settings each PC keeps for
     itself are left out on both sides.
-  - Customers, suppliers and staff (and, until step 4, products and the other records changed
-    online): the later change wins, by when it was made on the PC, its clock corrected by the
-    time it sent. An older change is skipped, not refused.
+  - Customers, suppliers and staff (and what a PC still saves itself of the records changed
+    online, such as its licence's tier on the pharmacy: since step 4 its screens save those on
+    the cloud first): the later change wins, by when it was made on the PC, its clock
+    corrected by the time it sent. An older change is skipped, not refused.
   - Supplier balances aren't synced: the cloud works out those of the suppliers a batch touched
     from every branch's invoices and payments.
   - A PC stops sending (Settings > Cloud says why) when its data was restored from a backup
@@ -552,11 +553,32 @@ Owner's decisions (2026-12-07), phase 3 (sync):
     are still written there. A recall recorded on the cloud holds only the batches of branches
     without a PC, and closing it releases only theirs; removing a pack on the cloud keeps the
     branch prices of branches with a PC (their PCs remove them).
-  - Known gaps, for the second part: two places can still number a document of the
-    organization the same way (a recall made on the cloud by a user of a branch with a PC, and
-    one made at that PC), and a setting first saved at two places gets two rows the cloud
-    refuses to merge. Both go once products, packs, categories and settings are changed through
-    the cloud.
+  - Two gaps of this first part went with the second (below): recalls are numbered by the
+    cloud only, and a shared setting is saved there only, so two places can no longer number
+    a recall the same way or make two rows of one setting.
+- **Products, packs, categories and settings saved on the cloud first** (phase 3 step 4,
+  second part, done; `backend/src/services/cloudFirst.js` on the PC, `routes/pcChanges.js` on
+  the cloud; owner's decision of 2026-12-08):
+  - On a joined PC, adding, changing or removing a product (its packs and barcode), a
+    category, a branch, the pharmacy's details or a shared setting, and recording or closing
+    a recall, is passed to the cloud as the signed-in user. The cloud checks and saves it with
+    the same rules as its own pages (unique barcodes, the plan's limits, that user's
+    permissions; it numbers every recall), and the PC fetches it back before the screen gets
+    the answer, usually within a second. A change that takes longer still comes with the next
+    sync, and the screen says so.
+  - While the PC can't reach the cloud, or has stopped syncing, these changes are refused and
+    nothing is saved: the Products, Recalls and Settings (Pharmacy Info, System) screens say
+    why and keep their Save buttons off. Selling, stock, customers, suppliers and staff work
+    as before, offline too.
+  - What is the branch's own stays on its PC and goes up as its change: the pack prices of the
+    user's branch (saved once the product is back) and the opening stock of Import CSV (the
+    file's new products go to the cloud first, then the same file adds the stock here; a file
+    of products the PC already has adds its stock at once, offline too). So does each PC's own
+    plan (Settings > Features), and a recall's holds on the PC's batches, made when the recall
+    comes back.
+  - The audit log entry of such a change is the cloud's (where it was made); the PC adds its
+    own for what it saves itself (its branch's pack prices, the import's stock, recall holds).
+  - A PC that hasn't joined, or is still joining, saves everything itself as before.
 
 ## 9. Electron vs Tauri vs Kotlin
 

@@ -5,6 +5,7 @@ import { requirePermission } from '../middleware/permissions.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { generateId, now, successResponse, errorResponse, paginatedResponse, handleRouteError } from '../utils/helpers.js';
 import { nocase, parseListQuery, applySort, parseActiveFilter, whereSearch } from '../utils/listQuery.js';
+import { throughCloud } from '../services/cloudFirst.js';
 
 const router = express.Router();
 
@@ -54,7 +55,8 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/v1/product-categories
-router.post('/', requirePermission('products.manage_categories'), async (req, res, next) => {
+// On a joined PC, saved on the cloud first (services/cloudFirst.js)
+router.post('/', requirePermission('products.manage_categories'), throughCloud(), async (req, res, next) => {
   try {
     const { name, description } = req.body;
 
@@ -81,7 +83,7 @@ router.post('/', requirePermission('products.manage_categories'), async (req, re
 });
 
 // PUT /api/v1/product-categories/:id
-router.put('/:id', requirePermission('products.manage_categories'), async (req, res, next) => {
+router.put('/:id', requirePermission('products.manage_categories'), throughCloud(), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { name, description, is_active } = req.body;
@@ -111,7 +113,7 @@ router.put('/:id', requirePermission('products.manage_categories'), async (req, 
 });
 
 // DELETE /api/v1/product-categories/:id (soft delete)
-router.delete('/:id', requirePermission('products.manage_categories'), async (req, res, next) => {
+router.delete('/:id', requirePermission('products.manage_categories'), throughCloud(), async (req, res, next) => {
   try {
     const { id } = req.params;
 

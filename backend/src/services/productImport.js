@@ -22,11 +22,13 @@
  *   like the product form's (constants/packSizes.js); a pack's barcode can't be
  *   another product's or pack's. Existing products keep their packs.
  */
-import { generateId, now, roundMoney, createAuditLog } from '../utils/helpers.js';
+import { generateId, now, roundMoney, createAuditLog, ApiError } from '../utils/helpers.js';
 import { toPesewas } from '../constants/money.js';
 import { MAX_PACKS, packsProblem } from '../constants/packSizes.js';
 import { toDb } from '../utils/moneyDb.js';
+import { hasPermission } from '../middleware/permissions.js';
 import { stockSettings } from './stockSettings.js';
+import { assertWithinLimit } from './planLimits.js';
 
 export const MAX_IMPORT_ROWS = 5000;
 
@@ -625,6 +627,54 @@ export async function planImport(db, rawRows, { organizationId, branchId, canCre
 
   return { rows, groups, batches, newCategories: [...newCategories.values()], errors, warnings, summary };
 }
+
+/** What planning an import needs from the request (after its permission check) */
+export function importContext(req) {
+  return {
+    organizationId: req.organizationId,
+    branchId: req.branchId,
+    canCreateCategories: hasPermission(req, 'products.manage_categories'),
+    // The screen's PC shows dates month first (US region): see planImport
+    pcMonthFirst: req.body?.pcMonthFirst === true,
+  };
+}
+
+/**
+ * Plan the import of these rows and check this user may do it, also on
+ * "Check file": the new products within the plan's product limit, the pack
+ * prices and stock permissions, a branch for the stock. The plan, or throws.
+ */
+export async function checkImport(database, req, rows, context = importContext(req)) {
+  const plan = await planImport(database, rows, context);
+  await assertWithinLimit(database, req.organizationId, 'products', plan.summary.productsToCreate);
+  // A pack's own price, like on the product form (services/productPacks.js savePacks)
+  if (plan.summary.packPricesToSet && !hasPermission(req, 'inventory.edit_prices')) {
+    throw new ApiError(
+      403,
+      'FORBIDDEN',
+      'Setting the price of a pack needs the "Change Selling Prices" permission. Leave the pack price columns empty, or ask an administrator to import the file.'
+    );
+  }
+  if (plan.batches.length && !hasPermission(req, 'inventory.add_stock')) {
+    throw new ApiError(
+      403,
+      'FORBIDDEN',
+      'Your account can import products but not stock. Remove the quantities from the file, or ask an administrator to import it.'
+    );
+  }
+  if (plan.batches.length && !req.branchId) {
+    throw new ApiError(400, 'NO_BRANCH', 'Your account has no branch, so stock can\'t be added. Ask an administrator to set your branch.');
+  }
+  return plan;
+}
+
+/** The import's answer */
+export const importReport = (plan, imported) => ({
+  imported,
+  summary: plan.summary,
+  errors: plan.errors,
+  warnings: plan.warnings,
+});
 
 function rowDiffers(first, later) {
   return ['generic_name', 'brand', 'category', 'unit_of_measure', 'description'].some(

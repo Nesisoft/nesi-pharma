@@ -15,6 +15,12 @@
  *   POST /cloud/sync        send the waiting changes and fetch the cloud's now
  *                           (services/cloudSync.js does both every 15 s
  *                           anyway): { result, overview }
+ *
+ * And for every signed-in user, from any PC of the shop network:
+ *   GET  /cloud/lock        whether products, packs, categories, branches,
+ *                           recalls and the pharmacy's settings can be
+ *                           changed from here (services/cloudFirst.js):
+ *                           { throughCloud, locked, code, message }
  */
 import express from 'express';
 import db from '../config/database.js';
@@ -25,8 +31,14 @@ import { mainPcOnly } from '../middleware/network.js';
 import { successResponse, handleRouteError } from '../utils/helpers.js';
 import { cloudOverview, cloudConnection, checkInviteCode, joinCloud, stopJoining } from '../services/cloudLink.js';
 import { syncWithCloud } from '../services/cloudSync.js';
+import { cloudFirstState } from '../services/cloudFirst.js';
 
 const router = express.Router();
+
+// Before the main PC's routes: the screens of every user and PC show it
+router.get('/lock', authenticate, (req, res) => {
+  res.json(successResponse(cloudFirstState()));
+});
 
 router.use(mainPcOnly);
 router.use(authenticate);

@@ -42,6 +42,8 @@ import {
 import { NotificationSettings } from '@/components/features/NotificationSettings';
 import { ReceiptLogoSetting } from '@/components/features/ReceiptLogoSetting';
 import { BranchCodeSetting } from '@/components/branches/BranchCodeSetting';
+import { useCloudLock } from '@/hooks/useCloudLock';
+import { CloudLockNotice } from '@/components/cloud/CloudLockNotice';
 import toast from 'react-hot-toast';
 
 // The settings the System tab edits, with their defaults
@@ -168,6 +170,9 @@ export const Settings = () => {
   // the shop network are the main PC's too
   const onCloud = isCloud();
   const licenceOnMainPc = usesMainPc || onCloud;
+  // On a PC that joined the cloud, the pharmacy's details, settings and
+  // branches are saved there first: locked while it can't be reached
+  const cloudLock = useCloudLock();
   // Activating, deactivating and checking the licence on demand are for admins
   const canManageLicence = Boolean(isAdmin);
   // A link can open a tab directly, e.g. #/settings?tab=backup from the backup banner
@@ -734,6 +739,7 @@ export const Settings = () => {
           {activeTab === 'pharmacy' && (
             <Card title="Pharmacy Information" subtitle="Update your pharmacy details">
               <div className="space-y-4">
+                <CloudLockNotice lock={cloudLock} />
                 <Input
                   label="Pharmacy Name"
                   name="name"
@@ -774,13 +780,13 @@ export const Settings = () => {
                     variant="primary"
                     icon={Save}
                     onClick={savePharmacySettings}
-                    disabled={loading}
+                    disabled={loading || cloudLock.locked}
                   >
                     {loading ? 'Saving...' : 'Save Changes'}
                   </Button>
                 </div>
                 {/* This PC's branch: its code for document numbers (there is no Branches screen yet) */}
-                <BranchCodeSetting branchId={branchId} canEdit={Boolean(isAdmin)} />
+                <BranchCodeSetting branchId={branchId} canEdit={Boolean(isAdmin) && !cloudLock.locked} />
               </div>
             </Card>
           )}
@@ -788,6 +794,7 @@ export const Settings = () => {
           {activeTab === 'system' && (
             <Card title="System Settings" subtitle="Configure system defaults">
               <div className="space-y-4">
+                <CloudLockNotice lock={cloudLock} />
                 <div className="grid grid-cols-2 gap-4">
                   <Input
                     label="Currency"
@@ -933,7 +940,7 @@ export const Settings = () => {
                     variant="primary"
                     icon={Save}
                     onClick={saveSystemSettings}
-                    disabled={loading}
+                    disabled={loading || cloudLock.locked}
                   >
                     {loading ? 'Saving...' : 'Save Changes'}
                   </Button>

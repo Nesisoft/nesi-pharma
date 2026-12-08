@@ -20,8 +20,9 @@
  *   later change wins. Store credit is an insert-only ledger, so every branch
  *   sees a customer's whole balance.
  * - cloud: shared, and changed online only (products, pack sizes,
- *   categories, the pharmacy's details and settings): a PC sends the change
- *   to the cloud first, and it comes down to every PC.
+ *   categories, branches, recalls, the pharmacy's details and settings): a
+ *   joined PC passes the change to the cloud first (services/cloudFirst.js),
+ *   and it comes down to every PC.
  * - local: this database's own, never synced: sign-in sessions, the licence
  *   activation (each PC activates the pharmacy's key; its licence goes to the
  *   cloud with each sync), backups, the shop network's PCs, document counters

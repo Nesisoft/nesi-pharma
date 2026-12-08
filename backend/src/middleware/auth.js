@@ -13,6 +13,12 @@ const log = createLogger('auth');
  * Middleware to verify JWT token and attach user to request
  */
 export const authenticate = async (req, res, next) => {
+  // On the cloud, a change a joined PC passes on for its signed-in user: the
+  // PC's device token and the user were checked (routes/pcChanges.js)
+  if (req.actingForPc) {
+    req.user = req.actingForPc;
+    return next();
+  }
   try {
     const authHeader = req.headers.authorization;
 

@@ -175,17 +175,25 @@ export async function savePacks(trx, req, product, sentPacks) {
       await trx('product_packs').insert({ id: packId, product_id: product.id, ...values, created_at: stamp });
     }
     if (pack.branch_price === undefined) continue;
-    if (pack.branch_price === null) {
-      await trx('branch_pack_prices').where({ pack_id: packId, branch_id: branchId }).del();
-    } else {
-      await trx('branch_pack_prices')
-        .insert({ pack_id: packId, branch_id: branchId, selling_price: toDb(pack.branch_price), updated_by: req.user?.id || null, created_at: stamp, updated_at: stamp })
-        .onConflict(['pack_id', 'branch_id'])
-        .merge(['selling_price', 'updated_by', 'updated_at']);
-    }
+    await setBranchPackPrice(trx, { packId, branchId, price: pack.branch_price, userId: req.user?.id || null, at: stamp });
   }
   const after = await packQuery(trx, branchId).where('pk.product_id', product.id).orderBy('pk.size');
   return { before: existing.map(packToApi), after: after.map(packToApi) };
+}
+
+/**
+ * A branch's own price of a pack (pesewas), or none (null): it sells at the
+ * pharmacy's price
+ */
+export async function setBranchPackPrice(trx, { packId, branchId, price, userId = null, at = now() }) {
+  if (price === null) {
+    await trx('branch_pack_prices').where({ pack_id: packId, branch_id: branchId }).del();
+    return;
+  }
+  await trx('branch_pack_prices')
+    .insert({ pack_id: packId, branch_id: branchId, selling_price: toDb(price), updated_by: userId, created_at: at, updated_at: at })
+    .onConflict(['pack_id', 'branch_id'])
+    .merge(['selling_price', 'updated_by', 'updated_at']);
 }
 
 /**
