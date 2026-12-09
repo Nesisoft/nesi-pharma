@@ -1073,9 +1073,13 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
     (`components/reports/ReportBranchPicker.jsx`): `branch` is null for the user's own (send
     nothing: `withBranch(branch, params)`), `otherBranch` the row while another is shown. A
     page showing another branch only shows: hide its writes while `otherBranch` is set (the
-    server's write rules stay as they are). Done: Sales History, Inventory, Stock History, Cash
-    Reconciliation, Expiry and Low Stock Alerts. Another branch's sale (`visibleSale`) and tills
-    (`requestedBranch`, `findVisibleSession` in routes/cashSessions.js) open with
+    server's write rules stay as they are). Every list page has it: Sales History, Inventory, Stock
+    History, Cash Reconciliation, Expiry and Low Stock Alerts, Purchase Orders, Goods Receiving,
+    Supplier Invoices, Accounts Payable, Prescriptions, Expenses and Stock Take; a new list page
+    gets it too, and its cards and statistics take the same branch (services take it as an
+    argument, null for the user's own: `withBranch` in `src/utils/branchScope.js`). Another
+    branch's sale (`visibleSale`), tills (`requestedBranch`, `findVisibleSession` in
+    routes/cashSessions.js) and stock takes (`findTake(..., { read: true })`) open with
     `seesEveryBranch(req)`, the lists' rule.
   - Low stock is per product on sellable stock (active, unexpired batches of active
     products that have had stock): out = 0, critical = at most 25% of the reorder level,

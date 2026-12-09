@@ -317,3 +317,68 @@ describe('One branch at a time: what the lists open', () => {
     }
   });
 });
+
+describe('One branch at a time: the back office cards and stock takes', () => {
+  it("counts the purchasing cards for the branch shown, as the lists do", async () => {
+    const counts = [
+      ['/purchase-orders/statistics', 'totalOrders'],
+      ['/goods-receipts/statistics', 'totalReceipts'],
+      ['/supplier-invoices/statistics', 'totalInvoices'],
+    ];
+    for (const [path, field] of counts) {
+      // Each branch has one: not the pharmacy's two
+      const own = await t.request('GET', path);
+      assert.equal(own.status, 200, JSON.stringify(own.body));
+      assert.equal(own.body.data[field], 1, `${path}: the user's own branch`);
+      const asked = await t.request('GET', withBranch(path, other.id));
+      assert.equal(asked.body.data[field], 1, `${path}: the branch asked for`);
+      assert.equal((await t.request('GET', withBranch(path, 'all'))).status, 400, `${path}: one branch at a time`);
+      assert.equal((await t.request('GET', withBranch(path, foreign.id))).status, 403, `${path}: another pharmacy's branch`);
+    }
+
+    const paths = [...counts.map(([path]) => path), '/goods-receipts/variance-report'];
+    const check = async (expected) => {
+      for (const path of paths) {
+        const answer = await t.request('GET', withBranch(path, other.id), { as: 'pharmacist' });
+        assert.equal(answer.status, expected, `pharmacist GET ${path} of another branch: ${JSON.stringify(answer.body).slice(0, 200)}`);
+      }
+    };
+    await check(403);
+    await t.setPermission('pharmacist', 'reports.view_all_branches', 1);
+    try {
+      await check(200);
+    } finally {
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 0);
+    }
+  });
+
+  it("opens another branch's stock take to look at, never to change", async () => {
+    const stamp = helpers.now();
+    const take = {
+      id: helpers.generateId(),
+      organization_id: t.organization.id,
+      branch_id: other.id,
+      stock_take_number: 'ST-OTHER-READ',
+      status: 'counting',
+      blind: 0,
+      created_by: t.users.admin.id,
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    await t.db('stock_takes').insert(take);
+    const status = async (method, url) => (await t.request(method, url, { as: 'pharmacist', body: method === 'POST' ? {} : undefined })).status;
+
+    assert.equal(await status('GET', `/stock-takes/${take.id}`), 404);
+    assert.equal(await status('GET', `/stock-takes/${take.id}/lines`), 404);
+    await t.setPermission('pharmacist', 'reports.view_all_branches', 1);
+    try {
+      assert.equal(await status('GET', `/stock-takes/${take.id}`), 200);
+      assert.equal(await status('GET', `/stock-takes/${take.id}/lines`), 200);
+      // Changes keep their rule: another branch's stock take is an admin's
+      assert.equal(await status('POST', `/stock-takes/${take.id}/cancel`), 404);
+      assert.equal((await t.db('stock_takes').where('id', take.id).first()).status, 'counting');
+    } finally {
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 0);
+    }
+  });
+});

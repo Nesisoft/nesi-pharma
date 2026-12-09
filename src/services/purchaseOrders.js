@@ -6,6 +6,7 @@
  */
 
 import { api } from "../api/client";
+import { withBranch } from "../utils/branchScope";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("purchaseOrders");
@@ -275,13 +276,9 @@ export const closePurchaseOrder = async (poId) => {
 /**
  * Get PO statistics
  */
-export const getPOStatistics = async (
-	organizationId,
-	branchId,
-	period = "month"
-) => {
+export const getPOStatistics = async (branch = null, period = "month") => {
 	try {
-		const response = await api.get("/purchase-orders/statistics", { period });
+		const response = await api.get("/purchase-orders/statistics", withBranch(branch, { period }));
 		return (
 			response.data || {
 				totalOrders: 0,

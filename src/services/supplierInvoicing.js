@@ -6,6 +6,7 @@
  */
 
 import { api } from "../api/client";
+import { withBranch } from "../utils/branchScope";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("supplierInvoicing");
@@ -255,13 +256,9 @@ export const getSupplierPayments = async (organizationId, options = {}) => {
 	}
 };
 
-export const getInvoicingStatistics = async (
-	organizationId,
-	branchId,
-	period = "month"
-) => {
+export const getInvoicingStatistics = async (branch = null, period = "month") => {
 	try {
-		const response = await api.get("/supplier-invoices/statistics", { period });
+		const response = await api.get("/supplier-invoices/statistics", withBranch(branch, { period }));
 		return (
 			response.data || {
 				totalInvoices: 0,

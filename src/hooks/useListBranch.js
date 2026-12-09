@@ -1,4 +1,5 @@
 import { useBranchChoice } from '@/hooks/useBranchChoice';
+import { withBranch } from '@/utils/branchScope';
 
 /**
  * The branch a list shows (Sales History, Inventory, Cash Reconciliation and
@@ -14,6 +15,6 @@ export function useListBranch() {
 }
 
 /** `params` with the list's branch (nothing for the user's own) */
-export const withBranch = (branch, params = {}) => (branch ? { ...params, branch_id: branch } : params);
+export { withBranch };
 
 export default useListBranch;

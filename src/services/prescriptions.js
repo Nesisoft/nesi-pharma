@@ -6,6 +6,7 @@
  */
 
 import { api } from "../api/client";
+import { withBranch } from "../utils/branchScope";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("prescriptions");
@@ -98,9 +99,9 @@ export const cancelPrescription = async (prescriptionId, reason) => {
  * The page's cards: { total, pending, partial, dispensed, cancelled, open,
  * expired, todayCount } for the user's branch
  */
-export const getPrescriptionStats = async () => {
+export const getPrescriptionStats = async (branch = null) => {
 	try {
-		const response = await api.get("/prescriptions/stats");
+		const response = await api.get("/prescriptions/stats", withBranch(branch));
 		return response.data;
 	} catch (error) {
 		log.error("Error getting prescription stats:", error);

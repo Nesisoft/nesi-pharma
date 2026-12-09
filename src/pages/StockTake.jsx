@@ -6,6 +6,8 @@ import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useServerList } from '@/hooks/useServerList';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { formatCurrency } from '@/utils/money';
 import { stockInPacks, changeInPacks, packsBiggestFirst, packCountTexts, quantityFromPackCounts, packLabel, unitNameOf } from '@/utils/packSizes';
 import {
@@ -42,14 +44,21 @@ export const StockTake = () => {
   const { organizationId, hasPermission } = useAuth();
   const { isFeatureEnabled } = useFeatures();
   const hasFeature = isFeatureEnabled('stockAdjustments');
-  const canCount = hasPermission('inventory.stock_take');
+  // The branch shown: the user's own, or on the cloud another to look at (only)
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
+  const canCount = hasPermission('inventory.stock_take') && !otherBranch;
   const [selectedId, setSelectedId] = useState(null);
   const [showStart, setShowStart] = useState(false);
-  const takes = useServerList('/stock-takes', { enabled: Boolean(organizationId) && hasFeature });
+  const takes = useServerList('/stock-takes', {
+    params: withBranch(viewBranch),
+    enabled: Boolean(organizationId) && hasFeature && listBranch.ready,
+  });
 
-  // The branch's open stock take, if any, opens straight away
+  // The user's own branch's open stock take, if any, opens straight away
   useEffect(() => {
-    if (!organizationId || !hasFeature) return undefined;
+    if (!organizationId || !hasFeature || !listBranch.ready || viewBranch) return undefined;
     let cancelled = false;
     getOpenStockTake()
       .then((open) => {
@@ -59,7 +68,7 @@ export const StockTake = () => {
     return () => {
       cancelled = true;
     };
-  }, [organizationId, hasFeature]);
+  }, [organizationId, hasFeature, listBranch.ready, viewBranch]);
 
   if (!hasFeature) {
     return <FeatureUpgradePage feature="stockAdjustments" featureName="Stock Adjustments" icon={ClipboardCheck} />;
@@ -69,6 +78,7 @@ export const StockTake = () => {
     return (
       <StockTakeDetail
         id={selectedId}
+        otherBranch={otherBranch}
         onBack={() => {
           setSelectedId(null);
           takes.reload();
@@ -112,12 +122,20 @@ export const StockTake = () => {
             Count what is on the shelves; once approved, each batch is set to what was found
           </p>
         </div>
-        {canCount && !openTake && (
-          <Button variant="primary" icon={Plus} onClick={() => setShowStart(true)}>
-            Start Stock Take
-          </Button>
-        )}
+        <div className="flex flex-wrap items-start gap-3">
+          <ListBranchPicker {...listBranch} />
+          {canCount && !openTake && (
+            <Button variant="primary" icon={Plus} onClick={() => setShowStart(true)}>
+              Start Stock Take
+            </Button>
+          )}
+        </div>
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="stock takes" />
+        </div>
+      )}
 
       <Card>
         {takes.loading && takes.rows.length === 0 ? (
@@ -282,10 +300,11 @@ function actionMessage(name, take) {
   }
 }
 
-function StockTakeDetail({ id, onBack }) {
+function StockTakeDetail({ id, otherBranch = null, onBack }) {
   const { userId, hasPermission } = useAuth();
-  const canCount = hasPermission('inventory.stock_take');
-  const canApprove = hasPermission('inventory.approve_stock_take');
+  // Another branch's stock take is only looked at
+  const canCount = hasPermission('inventory.stock_take') && !otherBranch;
+  const canApprove = hasPermission('inventory.approve_stock_take') && !otherBranch;
   const [take, setTake] = useState(null);
   const [filter, setFilter] = useState('');
   const [pendingAction, setPendingAction] = useState(null);
@@ -329,7 +348,7 @@ function StockTakeDetail({ id, onBack }) {
   const submitted = take.status === 'submitted';
   const countEditable = counting && canCount;
   const reasonEditable = (counting && canCount) || (submitted && canApprove);
-  const canCancel = isOpenStockTake(take) && (canApprove || (counting && take.created_by === userId));
+  const canCancel = !otherBranch && isOpenStockTake(take) && (canApprove || (counting && take.created_by === userId));
   const showCost = !hidden && take.value_short !== null;
 
   const saveLine = async (line, changes) => {

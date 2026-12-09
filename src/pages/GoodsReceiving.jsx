@@ -18,6 +18,8 @@ import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useBarcodeScanner } from '@/hooks/useBarcodeScanner';
 import { useServerList } from '@/hooks/useServerList';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, findProductByBarcode } from '@/components/common/pickers';
@@ -44,6 +46,10 @@ import { formatCurrency, lineTotal, addAmounts } from '@/utils/money';
 
 export const GoodsReceiving = () => {
   const { userId, branchId, organizationId } = useAuth();
+  // The branch shown: the user's own, or on the cloud another to look at (only)
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
   // Scanning barcodes needs the plan's Barcode Scanning (the server refuses barcode lookups without it)
   const { isFeatureEnabled } = useFeatures();
   const canScanBarcodes = isFeatureEnabled('barcodeScanning');
@@ -52,8 +58,8 @@ export const GoodsReceiving = () => {
   // One page of the branch's goods receipts from the server, newest first;
   // the search (GRN, invoice and PO numbers, supplier) and status filter run there
   const grnList = useServerList('/goods-receipts', {
-    params: { status: statusFilter === 'all' ? undefined : statusFilter },
-    enabled: Boolean(organizationId && branchId),
+    params: withBranch(viewBranch, { status: statusFilter === 'all' ? undefined : statusFilter }),
+    enabled: Boolean(organizationId && branchId) && listBranch.ready,
   });
   const { rows: filteredReceipts, loading, searchTerm, setSearchTerm } = grnList;
   const [statistics, setStatistics] = useState(null);
@@ -95,11 +101,11 @@ export const GoodsReceiving = () => {
   const [cancelReason, setCancelReason] = useState('');
 
   useEffect(() => {
-    if (organizationId && branchId) {
+    if (organizationId && branchId && listBranch.ready) {
       loadData();
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when the branch is known
-  }, [organizationId, branchId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when the branch (and the one shown) is known
+  }, [organizationId, branchId, listBranch.ready, viewBranch]);
 
   const loadData = async () => {
     try {
@@ -132,7 +138,7 @@ export const GoodsReceiving = () => {
 
   const loadStatistics = async () => {
     try {
-      const stats = await getGRNStatistics(organizationId, branchId);
+      const stats = await getGRNStatistics(viewBranch);
       setStatistics(stats);
     } catch (error) {
       console.error('Error loading statistics:', error);
@@ -498,7 +504,7 @@ export const GoodsReceiving = () => {
             onClick={() => viewGRN(row.id)}
             title="View"
           />
-          {row.status === GRN_STATUS.DRAFT && (
+          {!otherBranch && row.status === GRN_STATUS.DRAFT && (
             <>
               <Button
                 size="sm"
@@ -525,12 +531,20 @@ export const GoodsReceiving = () => {
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Goods Receiving</h1>
-        <p className="text-slate-600 dark:text-slate-300 mt-1">
-          Receive goods and update inventory from supplier deliveries
-        </p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Goods Receiving</h1>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">
+            Receive goods and update inventory from supplier deliveries
+          </p>
+        </div>
+        <ListBranchPicker {...listBranch} />
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="goods receipts" />
+        </div>
+      )}
 
       {/* Statistics Cards */}
       {statistics && (
@@ -583,7 +597,7 @@ export const GoodsReceiving = () => {
       )}
 
       {/* Pending POs Alert */}
-      {pendingPOs.length > 0 && (
+      {!otherBranch && pendingPOs.length > 0 && (
         <Alert
           type="info"
           title={`${pendingPOs.length} Purchase Order${pendingPOs.length > 1 ? 's' : ''} Pending Delivery`}
@@ -614,20 +628,22 @@ export const GoodsReceiving = () => {
               ]}
             />
           </div>
-          <div className="flex gap-2">
-            {pendingPOs.length > 0 && (
-              <Button
-                variant="secondary"
-                icon={ClipboardList}
-                onClick={() => openCreateModal('from_po')}
-              >
-                Receive from PO
+          {!otherBranch && (
+            <div className="flex gap-2">
+              {pendingPOs.length > 0 && (
+                <Button
+                  variant="secondary"
+                  icon={ClipboardList}
+                  onClick={() => openCreateModal('from_po')}
+                >
+                  Receive from PO
+                </Button>
+              )}
+              <Button variant="primary" icon={Plus} onClick={() => openCreateModal('direct')}>
+                Direct Receive
               </Button>
-            )}
-            <Button variant="primary" icon={Plus} onClick={() => openCreateModal('direct')}>
-              Direct Receive
-            </Button>
-          </div>
+            </div>
+          )}
         </div>
 
         <Table columns={columns} data={filteredReceipts} loading={loading} />
@@ -957,7 +973,7 @@ export const GoodsReceiving = () => {
               <Badge variant={GRN_STATUS_COLORS[viewingGRN.status]} size="lg">
                 {GRN_STATUS_LABELS[viewingGRN.status]}
               </Badge>
-              {viewingGRN.status === GRN_STATUS.DRAFT && (
+              {!otherBranch && viewingGRN.status === GRN_STATUS.DRAFT && (
                 <Button
                   size="sm"
                   variant="primary"

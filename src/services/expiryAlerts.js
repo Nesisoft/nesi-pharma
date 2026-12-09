@@ -6,6 +6,7 @@
  */
 
 import { api } from "../api/client";
+import { withBranch } from "../utils/branchScope";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("expiryAlerts");
@@ -33,9 +34,6 @@ export const EXPIRY_RANGE_DAYS = {
 	[EXPIRY_RANGES.WARNING]: 30,
 	[EXPIRY_RANGES.UPCOMING]: 90,
 };
-
-// ?branch_id= only for another branch (null: the user's own, the server's choice)
-const withBranch = (branch, params = {}) => (branch ? { ...params, branch_id: branch } : params);
 
 /**
  * Get all expiring/expired inventory items. `branch`: another branch to look

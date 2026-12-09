@@ -4,6 +4,7 @@
  * (backend/src/services/payables.js, routes/supplierReturns.js, routes/expenses.js).
  */
 import { api } from "../api/client";
+import { withBranch } from "../utils/branchScope";
 import { EXPENSE_CATEGORIES, EXPENSE_PAYMENT_METHODS } from "../../backend/src/constants/expenses.js";
 
 export { EXPENSE_CATEGORIES, EXPENSE_PAYMENT_METHODS };
@@ -17,8 +18,8 @@ export const AGING_COLUMNS = [
 	{ key: "over_90", label: "Over 90 days" },
 ];
 
-/** What each supplier is owed by age, on asOf (YYYY-MM-DD; today when empty) */
-export const getPayablesAging = async (asOf) => (await api.get("/supplier-invoices/aging", asOf ? { as_of: asOf } : {})).data;
+/** What each supplier is owed by age, on asOf (YYYY-MM-DD; today when empty), in the branch shown (null: the user's own) */
+export const getPayablesAging = async (asOf, branch = null) => (await api.get("/supplier-invoices/aging", withBranch(branch, asOf ? { as_of: asOf } : {}))).data;
 
 export const getSupplierReturn = async (id) => (await api.get(`/supplier-returns/${id}`)).data;
 
@@ -54,7 +55,7 @@ export const getOpenInvoices = async (supplierId) => {
 	return Array.isArray(response?.data) ? response.data : [];
 };
 
-export const getExpenseSummary = async (period) => (await api.get("/expenses/summary", { period })).data;
+export const getExpenseSummary = async (period, branch = null) => (await api.get("/expenses/summary", withBranch(branch, { period }))).data;
 
 /** { expenseDate, category, description, payee, amount, paymentMethod, reference, paidFromTill } */
 export const createExpense = async (expense) =>

@@ -18,6 +18,8 @@ import {
 import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME } from '@/components/common/pickers';
@@ -42,6 +44,10 @@ import { formatCurrency, toPesewas, fromPesewas, addAmounts } from '@/utils/mone
 
 export const SupplierInvoices = () => {
   const { userId, branchId, organizationId } = useAuth();
+  // The branch shown: the user's own, or on the cloud another to look at (only)
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
   const [pendingGRNCount, setPendingGRNCount] = useState(0);
   const [statusFilter, setStatusFilter] = useState('all');
   const [overdueFilter, setOverdueFilter] = useState(false);
@@ -49,11 +55,11 @@ export const SupplierInvoices = () => {
   // search (our and the supplier's invoice number, supplier), status and
   // overdue filters run there
   const invoiceList = useServerList('/supplier-invoices', {
-    params: {
+    params: withBranch(viewBranch, {
       status: statusFilter === 'all' ? undefined : statusFilter,
       overdue_only: overdueFilter ? 1 : undefined,
-    },
-    enabled: Boolean(organizationId && branchId),
+    }),
+    enabled: Boolean(organizationId && branchId) && listBranch.ready,
   });
   const { rows: filteredInvoices, loading, searchTerm, setSearchTerm } = invoiceList;
   const [statistics, setStatistics] = useState(null);
@@ -101,11 +107,11 @@ export const SupplierInvoices = () => {
   const [cancelReason, setCancelReason] = useState('');
 
   useEffect(() => {
-    if (organizationId && branchId) {
+    if (organizationId && branchId && listBranch.ready) {
       loadData();
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when the branch is known
-  }, [organizationId, branchId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when the branch (and the one shown) is known
+  }, [organizationId, branchId, listBranch.ready, viewBranch]);
 
   const loadData = async () => {
     try {
@@ -140,7 +146,7 @@ export const SupplierInvoices = () => {
 
   const loadStatistics = async () => {
     try {
-      const stats = await getInvoicingStatistics(organizationId, branchId);
+      const stats = await getInvoicingStatistics(viewBranch);
       setStatistics(stats);
     } catch (error) {
       console.error('Error loading statistics:', error);
@@ -524,7 +530,7 @@ export const SupplierInvoices = () => {
             onClick={() => viewInvoice(row.id)}
             title="View"
           />
-          {row.status === INVOICE_STATUS.DRAFT && (
+          {!otherBranch && row.status === INVOICE_STATUS.DRAFT && (
             <>
               <Button
                 size="sm"
@@ -551,12 +557,20 @@ export const SupplierInvoices = () => {
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Supplier Invoices</h1>
-        <p className="text-slate-600 dark:text-slate-300 mt-1">
-          Manage supplier invoices and accounts payable
-        </p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Supplier Invoices</h1>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">
+            Manage supplier invoices and accounts payable
+          </p>
+        </div>
+        <ListBranchPicker {...listBranch} />
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="supplier invoices" />
+        </div>
+      )}
 
       {/* Statistics Cards */}
       {statistics && (
@@ -663,20 +677,22 @@ export const SupplierInvoices = () => {
               <span className="text-sm text-slate-600">Overdue Only</span>
             </label>
           </div>
-          <div className="flex gap-2">
-            {pendingGRNCount > 0 && (
-              <Button
-                variant="secondary"
-                icon={FileText}
-                onClick={() => openCreateModal('from_grn')}
-              >
-                Create from GRN
+          {!otherBranch && (
+            <div className="flex gap-2">
+              {pendingGRNCount > 0 && (
+                <Button
+                  variant="secondary"
+                  icon={FileText}
+                  onClick={() => openCreateModal('from_grn')}
+                >
+                  Create from GRN
+                </Button>
+              )}
+              <Button variant="primary" icon={Plus} onClick={() => openCreateModal('manual')}>
+                New Invoice
               </Button>
-            )}
-            <Button variant="primary" icon={Plus} onClick={() => openCreateModal('manual')}>
-              New Invoice
-            </Button>
-          </div>
+            </div>
+          )}
         </div>
 
         <Table columns={columns} data={filteredInvoices} loading={loading} />
@@ -958,7 +974,7 @@ export const SupplierInvoices = () => {
                 )}
               </div>
               <div className="flex gap-2">
-                {viewingInvoice.status === INVOICE_STATUS.DRAFT && (
+                {!otherBranch && viewingInvoice.status === INVOICE_STATUS.DRAFT && (
                   <>
                     <Button
                       size="sm"
@@ -978,7 +994,7 @@ export const SupplierInvoices = () => {
                     </Button>
                   </>
                 )}
-                {[INVOICE_STATUS.POSTED, INVOICE_STATUS.PARTIAL].includes(viewingInvoice.status) && (
+                {!otherBranch && [INVOICE_STATUS.POSTED, INVOICE_STATUS.PARTIAL].includes(viewingInvoice.status) && (
                   <>
                     <Button
                       size="sm"

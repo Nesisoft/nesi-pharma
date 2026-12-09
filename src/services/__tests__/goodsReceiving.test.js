@@ -227,8 +227,10 @@ describe('Goods Receiving Service', () => {
         },
       });
 
-      const result = await getGRNStatistics('org-1', 'branch-1', 'month');
+      // null: the user's own branch, which the server picks
+      const result = await getGRNStatistics(null, 'month');
 
+      expect(api.get).toHaveBeenCalledWith('/goods-receipts/statistics', { period: 'month' });
       expect(result.totalReceipts).toBe(100);
       expect(result.postedReceipts).toBe(90);
     });
@@ -236,8 +238,10 @@ describe('Goods Receiving Service', () => {
     it('returns defaults on null data', async () => {
       api.get.mockResolvedValue({ data: null });
 
-      const result = await getGRNStatistics('org-1', 'branch-1');
+      // Another branch to look at (on the cloud)
+      const result = await getGRNStatistics('branch-2');
 
+      expect(api.get).toHaveBeenCalledWith('/goods-receipts/statistics', { period: 'month', branch_id: 'branch-2' });
       expect(result.totalReceipts).toBe(0);
       expect(result.totalValue).toBe(0);
     });

@@ -19,6 +19,8 @@ import { ScanPages, PendingScanPages } from '@/components/features/ScanPages';
 import { uploadAttachment } from '@/services/attachments';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { Pager } from '@/components/common/Pager';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { ACTIVE_BY_NAME, productLabel } from '@/components/common/pickers';
@@ -78,14 +80,21 @@ const emptyItem = () => ({ product_id: '', quantity: 1, dosage: '', frequency: '
 export const Prescriptions = () => {
   const { organizationId, hasPermission } = useAuth();
   const navigate = useNavigate();
-  const canEdit = hasPermission('prescriptions.edit');
-  const canCreate = hasPermission('prescriptions.create');
-  const canUseTill = hasPermission('pos.access');
+  // The branch shown: the user's own, or on the cloud another to look at (only)
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
+  const canEdit = hasPermission('prescriptions.edit') && !otherBranch;
+  const canCreate = hasPermission('prescriptions.create') && !otherBranch;
+  const canUseTill = hasPermission('pos.access') && !otherBranch;
   const [stats, setStats] = useState(null);
   const [status, setStatus] = useState('open');
   // One page of the branch's prescriptions from the server, newest first;
   // the search (number, prescriber, patient) runs there
-  const prescriptionList = useServerList('/prescriptions', { params: { status }, enabled: Boolean(organizationId) });
+  const prescriptionList = useServerList('/prescriptions', {
+    params: withBranch(viewBranch, { status }),
+    enabled: Boolean(organizationId) && listBranch.ready,
+  });
   const { rows: prescriptions, loading, searchTerm, setSearchTerm } = prescriptionList;
 
   // Modal states
@@ -111,15 +120,15 @@ export const Prescriptions = () => {
 
   const loadStats = useCallback(async () => {
     try {
-      setStats(await getPrescriptionStats());
+      setStats(await getPrescriptionStats(viewBranch));
     } catch {
       // The cards stay hidden; the list still works
     }
-  }, []);
+  }, [viewBranch]);
 
   useEffect(() => {
-    if (organizationId) loadStats();
-  }, [organizationId, loadStats]);
+    if (organizationId && listBranch.ready) loadStats();
+  }, [organizationId, listBranch.ready, loadStats]);
 
   useEffect(() => {
     if (prescriptionList.error) toast.error(prescriptionList.error.message || 'Failed to load prescriptions');
@@ -396,7 +405,8 @@ export const Prescriptions = () => {
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Prescriptions</h1>
           <p className="text-slate-600 dark:text-slate-300 mt-1">Record prescriptions and dispense them at the till, checked by a pharmacist</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap items-start gap-3">
+          <ListBranchPicker {...listBranch} />
           <ExportButton
             fetchRows={prescriptionList.fetchAll}
             columns={[
@@ -415,7 +425,7 @@ export const Prescriptions = () => {
             filename="prescriptions"
             sheetName="Prescriptions"
           />
-          {hasPermission('prescriptions.create') && (
+          {canCreate && (
             <Button
               variant="primary"
               icon={Plus}
@@ -429,6 +439,11 @@ export const Prescriptions = () => {
           )}
         </div>
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="prescriptions" />
+        </div>
+      )}
 
       {/* Stats Cards */}
       {stats && (

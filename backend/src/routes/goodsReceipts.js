@@ -98,7 +98,9 @@ router.get('/', requirePermission('goods_receipts.view'), async (req, res, next)
 // GET /api/v1/goods-receipts/statistics - Get GRN statistics
 router.get('/statistics', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
-    const { period = 'month', branch_id } = req.query;
+    const { period = 'month' } = req.query;
+    // The lists' branch: the user's own, another for users who see every branch
+    const scope = await reportScope(db, req, 'goods receipts');
 
     // Calculate date range
     let startDate = new Date();
@@ -118,13 +120,10 @@ router.get('/statistics', requirePermission('goods_receipts.view'), async (req, 
         break;
     }
 
-    let query = db('goods_receipts')
-      .where('organization_id', req.organizationId)
+    const query = db('goods_receipts')
+      .where('organization_id', scope.organizationId)
       .where('created_at', '>=', startDate.toISOString());
-
-    if (branch_id) {
-      query = query.where('branch_id', branch_id);
-    }
+    whereInScope(query, scope, 'branch_id');
 
     const stats = await query.clone()
       .select(
@@ -152,20 +151,17 @@ router.get('/statistics', requirePermission('goods_receipts.view'), async (req, 
 // GET /api/v1/goods-receipts/variance-report - Compare ordered vs received quantities
 router.get('/variance-report', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
-    const { start_date, end_date, supplier_id, branch_id } = req.query;
-    const branchFilter = branch_id || req.branchId;
+    const { start_date, end_date, supplier_id } = req.query;
+    const scope = await reportScope(db, req, 'goods receipts');
 
     // Build query for PO items with their received quantities
     let query = db('purchase_order_items as poi')
       .join('purchase_orders as po', 'poi.po_id', 'po.id')
       .join('products as p', 'poi.product_id', 'p.id')
       .join('suppliers as s', 'po.supplier_id', 's.id')
-      .where('po.organization_id', req.organizationId)
+      .where('po.organization_id', scope.organizationId)
       .whereIn('po.status', ['received', 'partial', 'closed']);
-
-    if (branchFilter) {
-      query = query.where('po.branch_id', branchFilter);
-    }
+    whereInScope(query, scope, 'po.branch_id');
 
     if (supplier_id) {
       query = query.where('po.supplier_id', supplier_id);
