@@ -55,6 +55,10 @@ vi.mock('@/services/reports', () => ({
   getDeadStockReport: vi.fn(),
 }));
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+// On the cloud, users who may see every branch pick the branch (cloud phase 4)
+const cloud = vi.hoisted(() => ({ on: false }));
+vi.mock('@/api/cloud', async (importOriginal) => ({ ...(await importOriginal()), isCloud: () => cloud.on }));
+vi.mock('@/services/branches', () => ({ listActiveBranches: vi.fn() }));
 
 import toast from 'react-hot-toast';
 import * as reports from '@/services/reports';
@@ -63,6 +67,7 @@ import { Reports } from '../Reports';
 import { getCurrentLicense } from '@/services/license';
 import { builtinPlan } from '@/config/builtinPlans';
 import { clearPlanEntitlement } from '@/services/upgradeHints';
+import { listActiveBranches } from '@/services/branches';
 
 const periodStats = (label, netRevenue, extra = {}) => ({
   label,
@@ -142,6 +147,11 @@ describe('Reports page', () => {
     auth.isAdmin = false;
     auth.permissions = [];
     auth.branchId = 'b1';
+    cloud.on = false;
+    listActiveBranches.mockResolvedValue([
+      { id: 'b1', name: 'Main' },
+      { id: 'b2', name: 'Kumasi' },
+    ]);
     features.current = { ...ALL_REPORTS };
     mockReports();
   });
@@ -203,15 +213,15 @@ describe('Reports page', () => {
     const { container } = renderReports();
     fireEvent.click(await screen.findByText('Period Comparison'));
 
-    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenCalledWith('b1', 'week', 'previous'));
+    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenCalledWith(null, 'week', 'previous'));
     // Nothing earlier to compare with shows a dash, not 0% or 100%
     expect((await screen.findAllByTitle('Nothing to compare with in the earlier period')).length).toBeGreaterThan(0);
 
     fireEvent.change(container.querySelector('select[name="comparePeriod"]'), { target: { value: 'today' } });
-    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b1', 'today', 'previous'));
+    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith(null, 'today', 'previous'));
 
     fireEvent.change(container.querySelector('select[name="compareTo"]'), { target: { value: 'last_year' } });
-    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b1', 'today', 'last_year'));
+    await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith(null, 'today', 'last_year'));
   });
 
   it('says when the compared period is not over yet', async () => {
@@ -310,7 +320,7 @@ describe('Reports page', () => {
     const select = container.querySelector('select[name="deadStockDays"]');
     expect(select).not.toBeNull();
     fireEvent.change(select, { target: { value: '30' } });
-    await waitFor(() => expect(reports.getDeadStockReport).toHaveBeenLastCalledWith('b1', 30));
+    await waitFor(() => expect(reports.getDeadStockReport).toHaveBeenLastCalledWith(null, 30));
   });
 
   it('says what the stock value leaves out, and lets the server pick the expiring window', async () => {
@@ -333,7 +343,7 @@ describe('Reports page', () => {
     );
     expect(screen.getByText('Not counting expired stock (GHS 8.00 at cost)')).toBeInTheDocument();
     // Settings > System "Expiring Soon (days)": the server's default, 90 here
-    expect(reports.getExpiringProductsReport).toHaveBeenCalledWith('b1');
+    expect(reports.getExpiringProductsReport).toHaveBeenCalledWith(null);
     expect(screen.getByText('Batches expiring in the next 90 days')).toBeInTheDocument();
   });
 
@@ -407,6 +417,33 @@ describe('Reports page', () => {
       ).toBeInTheDocument();
       expect(screen.queryByRole('link', { name: 'See plans' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'See plans' })).toBeNull();
+    });
+  });
+
+  describe('on the cloud', () => {
+    it('adds every branch up for an admin, and reports on the branch picked', async () => {
+      cloud.on = true;
+      auth.isAdmin = true;
+      renderReports();
+      expect(await screen.findByText(/Every branch added up/)).toBeInTheDocument();
+      expect(reports.getSalesSummary).toHaveBeenCalledWith('all', 'month');
+      expect(reports.getBatchWiseStockReport).toHaveBeenCalledWith('all');
+      expect(reports.getSalesSummary).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(screen.getByRole('combobox', { name: 'Branch' }), { target: { value: 'b2' } });
+      await waitFor(() => expect(reports.getSalesSummary).toHaveBeenLastCalledWith('b2', 'month'));
+      fireEvent.click(await screen.findByText('Period Comparison'));
+      await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b2', 'week', 'previous'));
+    });
+
+    it('keeps a user who may not see every branch on their own', async () => {
+      cloud.on = true;
+      auth.permissions = ROLE_DEFAULT_PERMISSIONS.accountant;
+      renderReports();
+      expect(await screen.findByText('Gross Sales')).toBeInTheDocument();
+      expect(reports.getSalesSummary).toHaveBeenCalledWith(null, 'month');
+      expect(screen.queryByRole('combobox', { name: 'Branch' })).toBeNull();
+      expect(listActiveBranches).not.toHaveBeenCalled();
     });
   });
 });

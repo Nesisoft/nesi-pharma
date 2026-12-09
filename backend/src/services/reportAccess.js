@@ -1,8 +1,11 @@
 /**
  * Who sees what in reports and stock alerts.
  *
- * - Branch: reports cover the user's own branch. Only an admin may ask for
- *   another branch (?branch_id=), and only one of their own organization.
+ * - Branch: reports cover the user's own branch. An admin, or a user with
+ *   reports.view_all_branches, may ask for another branch of their own
+ *   organization (?branch_id=), and on the reports and the Dashboard for
+ *   every branch together (?branch_id=all; cloud phase 4, owner's decisions
+ *   2026-12-09: the cloud's pages offer it, lists stay one branch at a time).
  * - Sales cost, profit and margin need reports.view_financial; without it
  *   the server leaves those fields out (the UI hides them too).
  * - Stock valued at cost (inventory value, restock cost, dead stock value)
@@ -12,19 +15,33 @@
 import { hasPermission } from '../middleware/permissions.js';
 import { ApiError } from '../utils/helpers.js';
 
+// ?branch_id= for every branch of the pharmacy together
+export const ALL_BRANCHES = 'all';
+
+/** Whether the user may look at other branches than their own */
+export function seesEveryBranch(req) {
+  return hasPermission(req, 'reports.view_all_branches');
+}
+
 /**
  * The organization and branch a report (or a list read the same way) covers:
- * { organizationId, branchId }. branchId is null only for a user without a
- * branch (then every branch of the organization). `what` names the records
- * in the refusal ('reports', 'sales', ...).
+ * { organizationId, branchId, allBranches }. branchId is null for every branch
+ * of the organization: a user without a branch, or ?branch_id=all where the
+ * caller allows it (`allBranches: true`: reports, whose figures add up; a
+ * list answers 400 ONE_BRANCH_ONLY). `what` names the records in the
+ * refusal ('reports', 'sales', ...).
  */
-export async function reportScope(db, req, what = 'reports') {
+export async function reportScope(db, req, what = 'reports', { allBranches = false } = {}) {
   const requested = req.query.branch_id;
-  const scope = { organizationId: req.organizationId, branchId: req.branchId || null };
+  const scope = { organizationId: req.organizationId, branchId: req.branchId || null, allBranches: !req.branchId };
   if (!requested || requested === req.branchId) return scope;
 
-  if (req.user?.role !== 'admin') {
+  if (!seesEveryBranch(req)) {
     throw new ApiError(403, 'FORBIDDEN', `You can only see ${what} for your own branch`);
+  }
+  if (String(requested) === ALL_BRANCHES) {
+    if (!allBranches) throw new ApiError(400, 'ONE_BRANCH_ONLY', `Choose one branch to see its ${what}`);
+    return { ...scope, branchId: null, allBranches: true };
   }
   const branch = await db('branches')
     .where({ id: String(requested), organization_id: req.organizationId })
@@ -32,7 +49,7 @@ export async function reportScope(db, req, what = 'reports') {
   if (!branch) {
     throw new ApiError(403, 'FORBIDDEN', 'That branch is not part of your pharmacy');
   }
-  return { ...scope, branchId: branch.id };
+  return { ...scope, branchId: branch.id, allBranches: false };
 }
 
 /**

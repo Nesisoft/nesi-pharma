@@ -176,7 +176,8 @@ export const Inventory = () => {
   const loadFEFORecommendations = async () => {
     if (!branchId) return;
     try {
-      const fefo = await getFEFORecommendations(branchId);
+      // The user's own branch (the server's choice)
+      const fefo = await getFEFORecommendations(null);
       setFefoRecommendations(fefo);
     } catch (error) {
       console.error('Error loading FEFO recommendations:', error);

@@ -188,3 +188,88 @@ describe('Stock read permissions', () => {
     assert.equal((await t.request('GET', `/inventory/${docs.home.batch.id}`, { as: 'pharmacist' })).body.data.cost_price, 5);
   });
 });
+
+// Every branch together (cloud phase 4, owner's decisions 2026-12-09): the
+// reports and the Dashboard add every branch up with ?branch_id=all; lists
+// stay one branch at a time. Admins, and users given
+// reports.view_all_branches, may ask for another branch or every branch.
+const REPORTS = [
+  '/reports/dashboard-stats',
+  '/reports/daily-trend',
+  '/reports/profit-analysis',
+  '/reports/category-breakdown',
+  '/reports/sales-summary',
+  '/reports/top-products',
+  '/reports/low-stock',
+  '/reports/out-of-stock',
+  '/reports/inventory-value',
+  '/reports/sales-by-hour',
+  '/reports/profit-margin',
+  '/reports/sales-by-category',
+  '/reports/batch-stock',
+  '/reports/expiring',
+  '/reports/fefo-recommendations',
+  '/reports/product-performance',
+  '/reports/expiry-details',
+  '/reports/dead-stock',
+  '/reports/period-comparison',
+];
+
+describe('Every branch together', () => {
+  it('adds every branch up on each report', async () => {
+    for (const path of REPORTS) {
+      const { status, body } = await t.request('GET', withBranch(path, 'all'));
+      assert.equal(status, 200, `GET ${path}?branch_id=all: ${JSON.stringify(body).slice(0, 300)}`);
+    }
+    const summary = async (branchId) => (await t.request('GET', withBranch('/reports/sales-summary?period=today', branchId))).body.data;
+    const [mine, theirs, all] = [await summary(home.id), await summary(other.id), await summary('all')];
+    assert.ok(mine.totalTransactions > 0 && theirs.totalTransactions > 0);
+    assert.equal(all.totalTransactions, mine.totalTransactions + theirs.totalTransactions);
+    assert.equal(all.totalRevenue, mine.totalRevenue + theirs.totalRevenue);
+    assert.equal(all.totalRefunds, mine.totalRefunds + theirs.totalRefunds);
+
+    // The stock of every branch, and each recent sale names its branch
+    const levels = async (branchId) => (await t.request('GET', withBranch('/reports/batch-stock', branchId))).body.data.batches.map((b) => b.id);
+    const everyBatch = await levels('all');
+    assert.ok(everyBatch.includes(docs.home.batch.id) && everyBatch.includes(docs.other.batch.id));
+    assert.ok(!(await levels(home.id)).includes(docs.other.batch.id));
+    const dashboard = (await t.request('GET', withBranch('/reports/dashboard-stats', 'all'))).body.data;
+    const recent = new Map(dashboard.recentSales.map((sale) => [sale.id, sale.branch_name]));
+    assert.equal(recent.get(docs.home.sale.id), home.name);
+    assert.equal(recent.get(docs.other.sale.id), 'Other');
+  });
+
+  it("doesn't add lists up: those show one branch at a time", async () => {
+    for (const [route] of READS) {
+      const path = typeof route === 'function' ? route() : route;
+      const { status, body } = await t.request('GET', withBranch(path, 'all'));
+      assert.equal(status, 400, `GET ${path}?branch_id=all: ${JSON.stringify(body).slice(0, 300)}`);
+      assert.equal(body.error.code, 'ONE_BRANCH_ONLY');
+    }
+  });
+
+  it('opens other branches to users given the permission, and to nobody else', async () => {
+    const cases = (expected) => [
+      [withBranch('/reports/sales-summary', other.id), expected],
+      [withBranch('/reports/sales-summary', 'all'), expected],
+      [withBranch('/returns', other.id), expected],
+      [withBranch('/reports/sales-summary', foreign.id), 403],
+    ];
+    const check = async (expected) => {
+      for (const [url, status] of cases(expected)) {
+        const answer = await t.request('GET', url, { as: 'pharmacist' });
+        assert.equal(answer.status, status, `pharmacist GET ${url}: ${JSON.stringify(answer.body).slice(0, 200)}`);
+      }
+    };
+    await check(403);
+    try {
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 1);
+      await check(200);
+      const ids = (await t.request('GET', withBranch('/returns', other.id), { as: 'pharmacist' })).body.data.map((row) => row.id);
+      assert.deepEqual(ids, [docs.other.returnId]);
+    } finally {
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 0);
+    }
+    await check(403);
+  });
+});
