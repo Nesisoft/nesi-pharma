@@ -62,6 +62,11 @@ const FINANCIAL_FIELDS = ['cost', 'profit', 'profitMargin', 'totalCost', 'grossP
 
 const financialOnly = (req, object) => (canSeeFinancial(req) ? object : omit(object, FINANCIAL_FIELDS));
 
+// The branch a report covers: the user's own, another (?branch_id=) or every
+// branch together (?branch_id=all), for admins and reports.view_all_branches
+// (services/reportAccess.js; the cloud's Dashboard and Reports pick it)
+const reportsScope = (req) => reportScope(db, req, 'reports', { allBranches: true });
+
 const periodWindow = (period, fallback) => localPeriod(period === undefined || period === '' ? fallback : String(period));
 
 // Money is worked out in pesewas (salesMetrics, utils/moneyDb.js) and sent
@@ -77,16 +82,27 @@ router.get(
   '/dashboard-stats',
   requirePermission('reports.view_basic', 'dashboard.view_analytics', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const canSeeSales = hasPermission(req, 'reports.view_basic') || hasPermission(req, 'dashboard.view_analytics');
 
     let sales = { todaySales: null, todayGrossSales: null, todayRefunds: null, todayTransactions: null, recentSales: null };
     if (canSeeSales) {
       const today = await salesTotals(db, scope, localPeriod('today'));
       const recentSales = await whereInScope(db('sales as s'), scope, 's.branch_id')
+        .leftJoin('branches as b', 'b.id', 's.branch_id')
         .orderBy('s.sale_date', 'desc')
         .limit(5)
-        .select('s.id', 's.sale_number', 's.sale_date', 's.total_amount', 's.refund_total', 's.net_amount', 's.payment_method', 's.status');
+        .select(
+          's.id',
+          's.sale_number',
+          's.sale_date',
+          's.total_amount',
+          's.refund_total',
+          's.net_amount',
+          's.payment_method',
+          's.status',
+          'b.name as branch_name'
+        );
       sales = {
         // Net: sales made today less refunds made today
         todaySales: toApi(today.netRevenue),
@@ -151,7 +167,7 @@ router.get(
   requireFeature('dashboardAnalytics', { readAlso: ['salesAnalytics'] }),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const days = intParam(req.query.days, { name: 'days', min: 1, max: 366, fallback: 7 });
     const rows = await dailyTrend(db, scope, lastDays(days));
     return rows.map((row) => financialOnly(req, moneyToApi(row, LINE_MONEY)));
@@ -164,7 +180,7 @@ router.get(
   requireFeature('dashboardAnalytics', { readAlso: ['salesAnalytics'] }),
   requirePermission('reports.view_financial'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const window = periodWindow(req.query.period, 'month');
     const before = previousWindow(window);
     const current = await salesTotals(db, scope, window);
@@ -194,7 +210,7 @@ router.get(
   requireFeature('dashboardAnalytics', { readAlso: ['salesAnalytics'] }),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const window = periodWindow(req.query.period, 'month');
     const categories = categoryFigures(await productFigures(db, scope, window))
       .map((category) => ({ name: category.category, ...figureLine(category) }))
@@ -217,7 +233,7 @@ router.get(
   requireFeature('salesAnalytics'),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const window = periodWindow(req.query.period, 'month');
     const totals = await salesTotals(db, scope, window);
     const trend = await dailyTrend(db, scope, window);
@@ -244,7 +260,7 @@ router.get(
   requireFeature('advancedReporting'),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const window = periodWindow(req.query.period, 'month');
     const limit = intParam(req.query.limit, { name: 'limit', min: 1, max: 100, fallback: 10 });
     const products = [...(await productFigures(db, scope, window)).values()]
@@ -268,7 +284,7 @@ router.get(
   requireFeature('inventoryReports'),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const showCost = canSeeStockCost(req);
     return (await productStockLevels(db, scope))
       .filter((level) => level.status === STOCK_STATUS.CRITICAL || level.status === STOCK_STATUS.LOW)
@@ -293,7 +309,7 @@ router.get(
   requireFeature('inventoryReports', { readAlso: ['advancedReporting'] }),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     return (await productStockLevels(db, scope))
       .filter((level) => level.status === STOCK_STATUS.OUT_OF_STOCK)
       .sort(byUrgency)
@@ -316,7 +332,7 @@ router.get(
   requireFeature('inventoryReports'),
   requirePermission('reports.view_financial', 'inventory.view_cost_prices'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const today = localToday();
     const base = () =>
       whereInScope(
@@ -398,7 +414,7 @@ router.get(
   requireFeature('salesAnalytics'),
   requirePermission('reports.view_advanced'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const hours = await salesByHour(db, scope, periodWindow(req.query.period, 'week'));
     return hours.map((hour) => moneyToApi(hour, HOUR_MONEY));
   })
@@ -410,7 +426,7 @@ router.get(
   requireFeature('salesAnalytics'),
   requirePermission('reports.view_financial'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const totals = await salesTotals(db, scope, periodWindow(req.query.period, 'month'));
     return {
       totalRevenue: toApi(totals.totalRevenue),
@@ -429,7 +445,7 @@ router.get(
   requireFeature('salesAnalytics'),
   requirePermission('reports.view_basic'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const window = periodWindow(req.query.period, 'month');
     const saleCounts = await categorySaleCounts(db, scope, window);
     const categories = categoryFigures(await productFigures(db, scope, window))
@@ -482,7 +498,7 @@ router.get(
   requireFeature('inventoryReports'),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const showCost = canSeeStockCost(req);
 
     const batches = await whereInScope(
@@ -562,7 +578,7 @@ router.get(
   requireFeature('inventoryReports'),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     // ?days=, else Settings > System "Expiring Soon (days)"
     const daysAhead = intParam(req.query.days, {
       name: 'days',
@@ -624,7 +640,7 @@ router.get(
   requireFeature('fefoRecommendations'),
   requirePermission('reports.view_advanced', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const products = await whereInScope(
       db('inventory as i')
         .join('products as p', 'i.product_id', 'p.id')
@@ -667,7 +683,7 @@ router.get(
   requireFeature('advancedReporting'),
   requirePermission('reports.view_advanced'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const window = periodWindow(req.query.period, 'month');
     const limit = intParam(req.query.limit, { name: 'limit', min: 1, max: 500, fallback: 50 });
     const financial = canSeeFinancial(req);
@@ -715,7 +731,7 @@ router.get(
   requireFeature('inventoryReports', { readAlso: ['expiryAlerts'] }),
   requirePermission('reports.view_basic', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const daysAhead = intParam(req.query.days, { name: 'days', min: 1, max: 3650, fallback: 30 });
     const today = localToday();
     const base = () =>
@@ -753,7 +769,7 @@ router.get(
   requireFeature('inventoryReports'),
   requirePermission('reports.view_advanced', 'inventory.view'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const days = intParam(req.query.days, { name: 'days', min: 1, max: 3650, fallback: 90 });
     const since = lastDays(days).start.toISOString();
     const showCost = canSeeStockCost(req);
@@ -862,7 +878,7 @@ router.get(
   requireFeature('periodComparison'),
   requirePermission('reports.view_advanced'),
   handle(async (req) => {
-    const scope = await reportScope(db, req);
+    const scope = await reportsScope(req);
     const period = String(req.query.period || req.query.period1 || 'week');
     const compareTo = String(req.query.compare_to || 'previous');
     if (!['previous', 'last_year'].includes(compareTo)) {

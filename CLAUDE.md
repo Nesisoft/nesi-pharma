@@ -1040,9 +1040,22 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
     `services/reportAccess.js`). The same rule leaves cost prices out of the stock lists, the
     till's products, the stock and expiry alerts (null) and a sale's lines (`GET /sales/:id`,
     `/receipt`); pages hide those columns with the same permissions. Purchasing (orders,
-    goods receipts, supplier invoices) shows costs to whoever may use it. `?branch_id=` is for
-    admins of the same organization only. Report pages load each section with
-    `Promise.allSettled`.
+    goods receipts, supplier invoices) shows costs to whoever may use it. Report pages load each
+    section with `Promise.allSettled`.
+  - Which branch (`reportScope` in `services/reportAccess.js`, also every list): the user's own;
+    `?branch_id=<id>` (another branch of the same organization) only for admins and users with
+    `reports.view_all_branches` ("See Every Branch's Reports", cloud phase 4, owner's decisions
+    2026-12-09); `?branch_id=all` (every branch added up, `branchId` null as for a user without a
+    branch) only where the route passes `{ allBranches: true }`: the reports and the Dashboard
+    (`reportsScope` in routes/reports.js), never a list (400 `ONE_BRANCH_ONLY`). Writes keep their
+    own rule (services/branchWrites.js: another branch for admins only). On every branch, stock
+    levels are the pharmacy's whole stock against each product's reorder level. In the app the
+    report functions (`src/services/reports.js`) take the branch first: null for the user's own
+    (nothing sent), an id, or `ALL_BRANCHES` (`src/utils/branchScope.js`). On the cloud the
+    Dashboard and Reports show `ReportBranchPicker` from `useReportBranch` (`src/hooks/`: only
+    `isCloud()` with that permission and more than one active branch; All branches first, the
+    choice kept in localStorage `report_branch`; pages wait for its `ready`). Desktop PCs show no
+    picker: a branch's PC holds only its own branch's records.
   - Low stock is per product on sellable stock (active, unexpired batches of active
     products that have had stock): out = 0, critical = at most 25% of the reorder level,
     low = at most the reorder level; a reorder level of 0 means "warn only when it runs out".

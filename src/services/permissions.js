@@ -104,6 +104,7 @@ export const PERMISSION_LABELS = {
 	"reports.view_advanced": "View Advanced Reports",
 	"reports.view_financial": "View Financial Reports",
 	"reports.export": "Export Reports",
+	"reports.view_all_branches": "See Every Branch's Reports",
 
 	// Users
 	"users.view": "View Users",
@@ -203,6 +204,7 @@ export const PERMISSION_GROUPS = {
 		"reports.view_advanced",
 		"reports.view_financial",
 		"reports.export",
+		"reports.view_all_branches",
 	],
 	"User Management": [
 		"users.view",

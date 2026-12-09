@@ -157,7 +157,7 @@ describe('Dashboard', () => {
 
     // It used to wait for a branch and spin for ever
     expect(await screen.findByText("Today's Sales (net of refunds)")).toBeInTheDocument();
-    expect(api.get).toHaveBeenCalledWith('/reports/dashboard-stats');
+    expect(api.get).toHaveBeenCalledWith('/reports/dashboard-stats', {});
     expect(await screen.findByTestId('sales-trend')).toHaveTextContent('1 days');
     expect(await screen.findByText('Profit Analysis')).toBeInTheDocument();
   });

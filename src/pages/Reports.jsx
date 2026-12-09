@@ -37,6 +37,9 @@ import {
 import { formatCurrency } from '@/services/receipt';
 import { useNavigate } from 'react-router-dom';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
+import { useReportBranch } from '@/hooks/useReportBranch';
+import { ALL_BRANCHES } from '@/utils/branchScope';
+import ReportBranchPicker from '@/components/reports/ReportBranchPicker';
 import toast from 'react-hot-toast';
 
 const PERIOD_OPTIONS = [
@@ -167,6 +170,9 @@ const UpgradeCard = ({ title, description, feature, tone }) => (
 
 export const Reports = () => {
   const { branchId, hasPermission } = useAuth();
+  // On the cloud: one branch or every branch added up (null: the user's own)
+  const reportBranch = useReportBranch();
+  const scope = reportBranch.branch;
   const { expiryAlertDays } = useStockSettings();
   const navigate = useNavigate();
   const {
@@ -193,7 +199,7 @@ export const Reports = () => {
   const [period, setPeriod] = useState('month');
   const [refreshCount, setRefreshCount] = useState(0);
   // The reports on screen are for this branch, period and refresh
-  const reportsKey = `${branchId}|${period}|${refreshCount}`;
+  const reportsKey = `${branchId}|${scope}|${period}|${refreshCount}`;
   const [loadedKey, setLoadedKey] = useState(null);
   const loading = loadedKey !== reportsKey;
 
@@ -219,24 +225,25 @@ export const Reports = () => {
   // the branch (a user without one gets every branch of the pharmacy), so
   // the reports load without a branch too.
   useEffect(() => {
+    if (!reportBranch.ready) return undefined;
     let cancelled = false;
-    const key = `${branchId}|${period}|${refreshCount}`;
+    const key = `${branchId}|${scope}|${period}|${refreshCount}`;
     // Only the reports of the tabs the plan includes: the server refuses the
     // others (a report needs its tab's plan feature, as on the server)
     const sales = hasSalesAnalytics;
     const stock = hasInventoryReports;
     const requests = [
-      [sales && canBasic, 'Sales summary', () => getSalesSummary(branchId, period), setSalesSummary, null],
-      [advancedReportsEnabled && canBasic, 'Top products', () => getTopSellingProducts(branchId, period, 10), setTopProducts, []],
-      [stock && canStock, 'Low stock', () => getLowStockReport(branchId), setLowStock, []],
+      [sales && canBasic, 'Sales summary', () => getSalesSummary(scope, period), setSalesSummary, null],
+      [advancedReportsEnabled && canBasic, 'Top products', () => getTopSellingProducts(scope, period, 10), setTopProducts, []],
+      [stock && canStock, 'Low stock', () => getLowStockReport(scope), setLowStock, []],
       // Within Settings > System "Expiring Soon (days)", which the server reads
-      [stock && canStock, 'Expiring products', () => getExpiringProductsReport(branchId), setExpiringProducts, []],
-      [(stock || advancedReportsEnabled) && canStock, 'Out of stock', () => getOutOfStockReport(branchId), setOutOfStock, []],
-      [stock && canStockValue, 'Inventory value', () => getInventoryValueReport(branchId), setInventoryValue, null],
-      [sales && canAdvanced, 'Sales by hour', () => getSalesByHourReport(branchId, period), setSalesByHour, []],
-      [sales && canFinancial, 'Profit margin', () => getProfitMarginReport(branchId, period), setProfitMargin, null],
-      [sales && canBasic, 'Sales by category', () => getSalesByCategoryReport(branchId, period), setSalesByCategory, null],
-      [stock && canStock, 'Batch stock', () => getBatchWiseStockReport(branchId), setBatchWiseStock, null],
+      [stock && canStock, 'Expiring products', () => getExpiringProductsReport(scope), setExpiringProducts, []],
+      [(stock || advancedReportsEnabled) && canStock, 'Out of stock', () => getOutOfStockReport(scope), setOutOfStock, []],
+      [stock && canStockValue, 'Inventory value', () => getInventoryValueReport(scope), setInventoryValue, null],
+      [sales && canAdvanced, 'Sales by hour', () => getSalesByHourReport(scope, period), setSalesByHour, []],
+      [sales && canFinancial, 'Profit margin', () => getProfitMarginReport(scope, period), setProfitMargin, null],
+      [sales && canBasic, 'Sales by category', () => getSalesByCategoryReport(scope, period), setSalesByCategory, null],
+      [stock && canStock, 'Batch stock', () => getBatchWiseStockReport(scope), setBatchWiseStock, null],
     ];
 
     Promise.allSettled(requests.map(([allowed, , load]) => (allowed ? load() : Promise.resolve(undefined)))).then(
@@ -266,6 +273,8 @@ export const Reports = () => {
     };
   }, [
     branchId,
+    scope,
+    reportBranch.ready,
     period,
     refreshCount,
     canBasic,
@@ -281,9 +290,9 @@ export const Reports = () => {
   // These reload with the values just chosen (not the ones from the
   // previous render); a slower, older answer never replaces a newer one
   useEffect(() => {
-    if (!canAdvanced || !hasPeriodComparison) return undefined;
+    if (!canAdvanced || !hasPeriodComparison || !reportBranch.ready) return undefined;
     let cancelled = false;
-    getPeriodComparisonReport(branchId, comparePeriod, compareTo)
+    getPeriodComparisonReport(scope, comparePeriod, compareTo)
       .then((data) => {
         if (!cancelled) setPeriodComparison(data);
       })
@@ -296,12 +305,12 @@ export const Reports = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, canAdvanced, hasPeriodComparison, comparePeriod, compareTo, refreshCount]);
+  }, [scope, reportBranch.ready, canAdvanced, hasPeriodComparison, comparePeriod, compareTo, refreshCount]);
 
   useEffect(() => {
-    if (!canDeadStock || !hasInventoryReports) return undefined;
+    if (!canDeadStock || !hasInventoryReports || !reportBranch.ready) return undefined;
     let cancelled = false;
-    getDeadStockReport(branchId, deadStockThreshold)
+    getDeadStockReport(scope, deadStockThreshold)
       .then((data) => {
         if (!cancelled) setDeadStock(data);
       })
@@ -314,7 +323,7 @@ export const Reports = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, canDeadStock, hasInventoryReports, deadStockThreshold, refreshCount]);
+  }, [scope, reportBranch.ready, canDeadStock, hasInventoryReports, deadStockThreshold, refreshCount]);
 
   const tabs = [
     ...(canBasic || canAdvanced || canFinancial ? [{ id: 'sales', label: 'Sales Analytics', icon: BarChart3 }] : []),
@@ -345,9 +354,14 @@ export const Reports = () => {
       <div className="mb-6 flex justify-between items-start">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Reports & Analytics</h1>
-          <p className="text-slate-600 dark:text-slate-300 mt-1">Insights into your pharmacy performance</p>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">
+            {scope === ALL_BRANCHES
+              ? "Every branch added up: stock levels are the pharmacy's whole stock"
+              : 'Insights into your pharmacy performance'}
+          </p>
         </div>
         <div className="flex gap-3">
+          <ReportBranchPicker {...reportBranch} />
           <Select value={period} onChange={(e) => setPeriod(e.target.value)} options={PERIOD_OPTIONS} />
           <Button variant="outline" icon={RefreshCw} onClick={() => setRefreshCount((count) => count + 1)}>
             Refresh

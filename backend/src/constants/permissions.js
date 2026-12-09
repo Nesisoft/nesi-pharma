@@ -141,6 +141,10 @@ export const PERMISSIONS = {
     VIEW_ADVANCED: 'reports.view_advanced',
     VIEW_FINANCIAL: 'reports.view_financial',
     EXPORT: 'reports.export',
+    // Any branch's reports, and every branch's together (on the cloud: cloud
+    // phase 4, owner's decision 2026-12-09; services/reportAccess.js).
+    // Admins by default
+    VIEW_ALL_BRANCHES: 'reports.view_all_branches',
   },
 
   // Users

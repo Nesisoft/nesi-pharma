@@ -9,6 +9,10 @@
  * Sales figures: totalRevenue is gross sales by sale date, totalRefunds the
  * refunds made in the period, netRevenue = totalRevenue - totalRefunds.
  * Cost, profit and margin are only returned with reports.view_financial.
+ *
+ * Each takes the branch to report on first: null for the user's own, a
+ * branch's id, or ALL_BRANCHES (every branch added up; admins and
+ * reports.view_all_branches, on the cloud: hooks/useReportBranch.js).
  */
 
 import { api } from "../api/client";
@@ -16,12 +20,18 @@ import { createLogger } from "../utils/logger";
 
 const log = createLogger("reports");
 
+export { ALL_BRANCHES } from "../utils/branchScope";
+
+// GET a report, for the branch asked for (none: the user's own)
+const reportGet = (branch, endpoint, params = {}) =>
+	api.get(endpoint, branch ? { ...params, branch_id: branch } : params);
+
 /**
  * Sales Summary Report
  */
-export const getSalesSummary = async (branchId, period = "month") => {
+export const getSalesSummary = async (branch, period = "month") => {
 	try {
-		const response = await api.get("/reports/sales-summary", { period });
+		const response = await reportGet(branch, "/reports/sales-summary", { period });
 		return (
 			response.data || {
 				totalRevenue: 0,
@@ -44,12 +54,12 @@ export const getSalesSummary = async (branchId, period = "month") => {
  * Top Selling Products Report
  */
 export const getTopSellingProducts = async (
-	branchId,
+	branch,
 	period = "month",
 	limit = 10
 ) => {
 	try {
-		const response = await api.get("/reports/top-products", { period, limit });
+		const response = await reportGet(branch, "/reports/top-products", { period, limit });
 		return response.data || [];
 	} catch (error) {
 		log.error("Error getting top selling products:", error);
@@ -61,9 +71,9 @@ export const getTopSellingProducts = async (
  * Low Stock Report: products with some sellable stock at or below their
  * reorder level (one row per product)
  */
-export const getLowStockReport = async () => {
+export const getLowStockReport = async (branch) => {
 	try {
-		const response = await api.get("/reports/low-stock");
+		const response = await reportGet(branch, "/reports/low-stock");
 		return response.data || [];
 	} catch (error) {
 		log.error("Error getting low stock report:", error);
@@ -75,9 +85,10 @@ export const getLowStockReport = async () => {
  * Expiring Products Report: batches expiring within daysThreshold days, or
  * without it Settings > System "Expiring Soon (days)" (the server reads it)
  */
-export const getExpiringProductsReport = async (branchId, daysThreshold) => {
+export const getExpiringProductsReport = async (branch, daysThreshold) => {
 	try {
-		const response = await api.get(
+		const response = await reportGet(
+			branch,
 			"/reports/expiring",
 			daysThreshold === undefined ? {} : { days: daysThreshold }
 		);
@@ -91,9 +102,9 @@ export const getExpiringProductsReport = async (branchId, daysThreshold) => {
 /**
  * Out of Stock Report
  */
-export const getOutOfStockReport = async () => {
+export const getOutOfStockReport = async (branch) => {
 	try {
-		const response = await api.get("/reports/out-of-stock");
+		const response = await reportGet(branch, "/reports/out-of-stock");
 		return response.data || [];
 	} catch (error) {
 		log.error("Error getting out of stock report:", error);
@@ -104,9 +115,9 @@ export const getOutOfStockReport = async () => {
 /**
  * Inventory Value Report
  */
-export const getInventoryValueReport = async () => {
+export const getInventoryValueReport = async (branch) => {
 	try {
-		const response = await api.get("/reports/inventory-value");
+		const response = await reportGet(branch, "/reports/inventory-value");
 		return (
 			response.data || {
 				totalCostValue: 0,
@@ -127,9 +138,9 @@ export const getInventoryValueReport = async () => {
 /**
  * Sales by Hour Report
  */
-export const getSalesByHourReport = async (branchId, period = "week") => {
+export const getSalesByHourReport = async (branch, period = "week") => {
 	try {
-		const response = await api.get("/reports/sales-by-hour", { period });
+		const response = await reportGet(branch, "/reports/sales-by-hour", { period });
 		return (
 			response.data ||
 			Array(24)
@@ -150,9 +161,9 @@ export const getSalesByHourReport = async (branchId, period = "week") => {
 /**
  * Profit Margin Report
  */
-export const getProfitMarginReport = async (branchId, period = "month") => {
+export const getProfitMarginReport = async (branch, period = "month") => {
 	try {
-		const response = await api.get("/reports/profit-margin", { period });
+		const response = await reportGet(branch, "/reports/profit-margin", { period });
 		return (
 			response.data || {
 				totalRevenue: 0,
@@ -170,9 +181,9 @@ export const getProfitMarginReport = async (branchId, period = "month") => {
 /**
  * Sales by Category Report
  */
-export const getSalesByCategoryReport = async (branchId, period = "month") => {
+export const getSalesByCategoryReport = async (branch, period = "month") => {
 	try {
-		const response = await api.get("/reports/sales-by-category", { period });
+		const response = await reportGet(branch, "/reports/sales-by-category", { period });
 		return (
 			response.data || {
 				categories: [],
@@ -190,9 +201,9 @@ export const getSalesByCategoryReport = async (branchId, period = "month") => {
 /**
  * Batch-wise Stock Report
  */
-export const getBatchWiseStockReport = async () => {
+export const getBatchWiseStockReport = async (branch) => {
 	try {
-		const response = await api.get("/reports/batch-stock");
+		const response = await reportGet(branch, "/reports/batch-stock");
 		return response.data || { batches: [], summary: {} };
 	} catch (error) {
 		log.error("Error getting batch-wise stock report:", error);
@@ -206,12 +217,12 @@ export const getBatchWiseStockReport = async () => {
  * ("last_year")
  */
 export const getPeriodComparisonReport = async (
-	branchId,
+	branch,
 	period = "week",
 	compareTo = "previous"
 ) => {
 	try {
-		const response = await api.get("/reports/period-comparison", {
+		const response = await reportGet(branch, "/reports/period-comparison", {
 			period,
 			compare_to: compareTo,
 		});
@@ -225,9 +236,9 @@ export const getPeriodComparisonReport = async (
 /**
  * Dead Stock Report
  */
-export const getDeadStockReport = async (branchId, daysThreshold = 90) => {
+export const getDeadStockReport = async (branch, daysThreshold = 90) => {
 	try {
-		const response = await api.get("/reports/dead-stock", {
+		const response = await reportGet(branch, "/reports/dead-stock", {
 			days: daysThreshold,
 		});
 		return response.data || { products: [], summary: {} };
@@ -240,9 +251,9 @@ export const getDeadStockReport = async (branchId, daysThreshold = 90) => {
 /**
  * FEFO Recommendations Report
  */
-export const getFEFORecommendations = async () => {
+export const getFEFORecommendations = async (branch) => {
 	try {
-		const response = await api.get("/reports/fefo-recommendations");
+		const response = await reportGet(branch, "/reports/fefo-recommendations");
 		return response.data || { products: [], summary: {} };
 	} catch (error) {
 		log.error("Error getting FEFO recommendations:", error);
@@ -253,9 +264,9 @@ export const getFEFORecommendations = async () => {
 /**
  * Daily Sales Trend
  */
-export const getDailySalesTrend = async (branchId, days = 7) => {
+export const getDailySalesTrend = async (branch, days = 7) => {
 	try {
-		const response = await api.get("/reports/daily-trend", { days });
+		const response = await reportGet(branch, "/reports/daily-trend", { days });
 		return response.data || [];
 	} catch (error) {
 		log.error("Error getting daily sales trend:", error);
@@ -266,9 +277,9 @@ export const getDailySalesTrend = async (branchId, days = 7) => {
 /**
  * Profit Analysis
  */
-export const getProfitAnalysis = async (branchId, period = "month") => {
+export const getProfitAnalysis = async (branch, period = "month") => {
 	try {
-		const response = await api.get("/reports/profit-analysis", { period });
+		const response = await reportGet(branch, "/reports/profit-analysis", { period });
 		return (
 			response.data || {
 				totalRevenue: 0,
@@ -294,9 +305,9 @@ export const getProfitAnalysis = async (branchId, period = "month") => {
 /**
  * Category Breakdown
  */
-export const getCategoryBreakdown = async (branchId, period = "month") => {
+export const getCategoryBreakdown = async (branch, period = "month") => {
 	try {
-		const response = await api.get("/reports/category-breakdown", { period });
+		const response = await reportGet(branch, "/reports/category-breakdown", { period });
 		return response.data || [];
 	} catch (error) {
 		log.error("Error getting category breakdown:", error);
@@ -308,11 +319,11 @@ export const getCategoryBreakdown = async (branchId, period = "month") => {
  * Product Performance Metrics
  */
 export const getProductPerformanceMetrics = async (
-	branchId,
+	branch,
 	period = "month"
 ) => {
 	try {
-		const response = await api.get("/reports/product-performance", { period });
+		const response = await reportGet(branch, "/reports/product-performance", { period });
 		return (
 			response.data || {
 				products: [],

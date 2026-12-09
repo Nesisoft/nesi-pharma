@@ -31,6 +31,9 @@ import {
 } from '@/services/reports';
 import { STOCK_STATUS, STOCK_STATUS_LABELS } from '@/services/lowStockAlerts';
 import { formatCurrency } from '@/utils/money';
+import { useReportBranch } from '@/hooks/useReportBranch';
+import ReportBranchPicker from '@/components/reports/ReportBranchPicker';
+import { ALL_BRANCHES } from '@/utils/branchScope';
 
 const SALE_STATUS = {
   completed: { label: 'Completed', variant: 'success' },
@@ -61,6 +64,10 @@ const Growth = ({ value }) => {
 export const Dashboard = () => {
   const { branchId, hasPermission } = useAuth();
   const { hasDashboardAnalytics } = useFeatures();
+  // On the cloud: one branch or every branch added up (null: the user's own)
+  const reportBranch = useReportBranch();
+  const scope = reportBranch.branch;
+  const ready = reportBranch.ready;
 
   // What this user may see (the backend enforces the same keys)
   const canSeeSales = hasPermission('reports.view_basic', 'dashboard.view_analytics');
@@ -79,18 +86,18 @@ export const Dashboard = () => {
   const [categoryBreakdown, setCategoryBreakdown] = useState([]);
   const [analyticsKey, setAnalyticsKey] = useState(null);
 
-  const loadKey = `${branchId}|${refreshCount}`;
+  const loadKey = `${branchId}|${scope}|${refreshCount}`;
   const loading = canSeeStats && statsKey !== loadKey;
   const analyticsLoading = analyticsKey !== loadKey;
 
   // The server picks the branch (a user without one gets every branch of the
   // pharmacy), so the dashboard loads without a branch too
   useEffect(() => {
-    if (!canSeeStats) return undefined;
+    if (!canSeeStats || !ready) return undefined;
     let cancelled = false;
-    const key = `${branchId}|${refreshCount}`;
+    const key = `${branchId}|${scope}|${refreshCount}`;
     api
-      .get('/reports/dashboard-stats')
+      .get('/reports/dashboard-stats', scope ? { branch_id: scope } : {})
       .then((response) => {
         if (!cancelled) setStats(response?.success ? response.data : null);
       })
@@ -104,17 +111,17 @@ export const Dashboard = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, canSeeStats, refreshCount]);
+  }, [branchId, scope, ready, canSeeStats, refreshCount]);
 
   // Each chart loads on its own, and only if the user may see it
   useEffect(() => {
-    if (!showAnalytics) return undefined;
+    if (!showAnalytics || !ready) return undefined;
     let cancelled = false;
-    const key = `${branchId}|${refreshCount}`;
+    const key = `${branchId}|${scope}|${refreshCount}`;
     const requests = [
-      [canSeeTrend, () => getDailySalesTrend(branchId, 7), setSalesTrend, []],
-      [canSeeFinancial, () => getProfitAnalysis(branchId, 'month'), setProfitAnalysis, null],
-      [canSeeTrend, () => getCategoryBreakdown(branchId, 'month'), setCategoryBreakdown, []],
+      [canSeeTrend, () => getDailySalesTrend(scope, 7), setSalesTrend, []],
+      [canSeeFinancial, () => getProfitAnalysis(scope, 'month'), setProfitAnalysis, null],
+      [canSeeTrend, () => getCategoryBreakdown(scope, 'month'), setCategoryBreakdown, []],
     ];
     Promise.allSettled(requests.map(([allowed, load]) => (allowed ? load() : Promise.resolve(undefined)))).then(
       (results) => {
@@ -134,10 +141,12 @@ export const Dashboard = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, showAnalytics, canSeeTrend, canSeeFinancial, refreshCount]);
+  }, [branchId, scope, ready, showAnalytics, canSeeTrend, canSeeFinancial, refreshCount]);
 
   const salesColumns = [
     { header: 'Sale #', accessor: 'sale_number' },
+    // Every branch together: whose sale each is
+    ...(scope === ALL_BRANCHES ? [{ header: 'Branch', accessor: 'branch_name' }] : []),
     {
       header: 'Date',
       accessor: 'sale_date',
@@ -200,15 +209,22 @@ export const Dashboard = () => {
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Dashboard</h1>
-          <p className="text-slate-600 dark:text-slate-300 mt-1">Welcome back! Here's what's happening today.</p>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">
+            {scope === ALL_BRANCHES
+              ? "Every branch added up: stock levels are the pharmacy's whole stock"
+              : "Welcome back! Here's what's happening today."}
+          </p>
         </div>
-        <button
-          onClick={() => setRefreshCount((count) => count + 1)}
-          className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-700"
-        >
-          <RefreshCw className="w-4 h-4" />
-          Refresh
-        </button>
+        <div className="flex items-center gap-3">
+          <ReportBranchPicker {...reportBranch} />
+          <button
+            onClick={() => setRefreshCount((count) => count + 1)}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-700"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Stats */}

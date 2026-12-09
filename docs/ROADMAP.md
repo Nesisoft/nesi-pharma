@@ -641,6 +641,36 @@ Owner's decisions (2026-12-08), phase 3 step 5 (a new branch's PC joining from t
   - Then users sign in with their usual accounts, and an administrator activates the pharmacy's
     licence in Settings > License; until then the PC is on the free plan and its changes wait.
 
+Owner's decisions (2026-12-09), phase 4 (the owner's online view and reports across branches):
+
+- **Every branch together on the cloud only.** The owner signs in to the cloud's pages with the
+  pharmacy code; each branch's PC keeps only its own branch's records, and nothing more is sent
+  down to the main PC. Chosen over also showing every branch on the main PC.
+- **Who: administrators, and users given a new permission**, "See Every Branch's Reports"
+  (`reports.view_all_branches`, administrators by default), which the owner can give an
+  accountant or an area manager on the Users page. Chosen over administrators only.
+- **First: a branch picker with "All branches" on the Dashboard and Reports** (every branch
+  added up), **and a Branches report** comparing them: each branch's sales, refunds, profit,
+  stock value, low stock, open tills, and when its PC last sent its figures.
+- **Lists stay one branch at a time** (Sales History, Inventory, Cash Reconciliation and the
+  others): the same picker chooses the branch; "All branches" is only for the Dashboard and
+  Reports, where figures add up. Chosen over every branch in the lists too.
+- Phase 4, the steps: (1) the permission, every branch added up and the picker on the Dashboard
+  and Reports; (2) the Branches report; (3) the picker on the lists.
+- **Every branch on the Dashboard and Reports** (phase 4 step 1, done;
+  `backend/src/services/reportAccess.js`, `src/hooks/useReportBranch.js`):
+  - On the cloud, an administrator or a user with the new permission sees a Branch picker on
+    the Dashboard and Reports of a pharmacy with more than one active branch. It opens on All
+    branches (every branch's sales, refunds, stock and charts added up; the Dashboard's recent
+    sales name their branch) and keeps the branch chosen for the next visit. On All branches,
+    stock levels are the pharmacy's whole stock against each product's reorder level; a
+    branch's own shortages show when that branch is chosen (and in the Branches report, step 2).
+  - The permission also lets its holders look at another branch through the lists' reads
+    (`?branch_id=`), as administrators could; the lists' picker is step 3. Every branch at once
+    is refused on a list. Changing another branch's records stays the administrators' (and on a
+    branch's PC, nobody's).
+  - Desktop PCs show no picker: a branch's PC holds only its own branch's records.
+
 ## 9. Electron vs Tauri vs Kotlin
 
 **Stay on Electron.** The 60k-line React UI and the Node/Knex backend are reused as they
