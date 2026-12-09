@@ -10,7 +10,7 @@ import { allocate, share, sum, formatPlain, formatMoney } from '../constants/mon
 import { fromDb, fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
 import { findTillSession, normalizeRefundMethod, saleCashForRefund, refundCashPaidOut } from '../services/cashSessions.js';
-import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { reportScope, whereInScope, whereVisibleBranch } from '../services/reportAccess.js';
 import { assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
 import { cashSessionRequired } from '../services/runtimeSettings.js';
 import { controlSettings, refundNeedsApproval } from '../services/controlSettings.js';
@@ -61,7 +61,7 @@ router.get('/', requirePermission('sales.process_refund', 'sales.view'), async (
 });
 
 // GET /api/v1/returns/:id - a refund of the user's branch (any branch of the
-// organization for admins); 404 otherwise
+// organization for users who see every branch); 404 otherwise
 router.get('/:id', requirePermission('sales.process_refund', 'sales.view'), async (req, res, next) => {
   try {
     const query = db('returns as r')
@@ -71,7 +71,7 @@ router.get('/:id', requirePermission('sales.process_refund', 'sales.view'), asyn
       .where('r.id', req.params.id)
       .where('b.organization_id', req.organizationId)
       .select('r.*', 's.sale_number', 'u.full_name as processed_by_name');
-    if (req.branchId && req.user.role !== 'admin') query.where('r.branch_id', req.branchId);
+    whereVisibleBranch(query, req, 'r.branch_id');
     const returnRecord = await query.first();
 
     if (!returnRecord) {

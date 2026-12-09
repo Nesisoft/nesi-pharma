@@ -341,3 +341,126 @@ describe("A user's branch", () => {
     assert.equal(back.body.data.branch_id, t.branch.id);
   });
 });
+
+describe('Changing a purchasing record or prescription of another branch', () => {
+  // Permissions the pharmacist lacks by default, for this test only
+  const EXTRA = ['purchasing.approve', 'supplier_invoices.void', 'supplier_payments.create'];
+  let docs;
+
+  before(async () => {
+    for (const key of EXTRA) await t.setPermission('pharmacist', key, 1);
+    // The other branch's own pharmacist makes each record there
+    const made = async (path, body) => {
+      const answer = await asOther('pharmacist', 'POST', path, body);
+      assert.ok([200, 201].includes(answer.status), `${path}: ${JSON.stringify(answer.body)}`);
+      return answer.body.data;
+    };
+    const product = await t.createProduct();
+    docs = {
+      order: await made('/purchase-orders', { supplier_id: supplier.id, items: [{ product_id: product.id, expected_quantity: 2, unit_cost: 1 }] }),
+      receipt: await made('/goods-receipts', {
+        supplier_id: supplier.id,
+        items: [{ product_id: product.id, batch_number: 'OTHER-GRN', received_quantity: 1, unit_cost: 1, selling_price: 2 }],
+      }),
+      invoice: await made('/supplier-invoices', { supplier_id: supplier.id, items: [{ product_id: product.id, quantity: 1, unit_cost: 5 }] }),
+      prescription: await made('/prescriptions', { items: [{ product_id: product.id, quantity: 1 }] }),
+    };
+  });
+
+  after(async () => {
+    for (const key of EXTRA) await t.setPermission('pharmacist', key, 0);
+  });
+
+  const statusOf = async (table, id) => (await t.db(table).where('id', id).first('status')).status;
+  const refused = async (method, path, body) => {
+    const answer = await t.request(method, path, { as: 'pharmacist', body });
+    assert.equal(answer.status, 403, `${method} ${path}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.error.code, 'BRANCH_FORBIDDEN');
+  };
+  const allowed = async (method, path, body) => {
+    const answer = await t.request(method, path, { as: 'admin', body });
+    assert.ok([200, 201].includes(answer.status), `admin ${method} ${path}: ${JSON.stringify(answer.body)}`);
+  };
+
+  it('a purchase order: refused for a pharmacist of another branch, allowed for an admin', async () => {
+    const path = `/purchase-orders/${docs.order.id}`;
+    await refused('PUT', path, { notes: 'Changed' });
+    await refused('PUT', `${path}/approve`);
+    await refused('PUT', `${path}/cancel`, { reason: 'No' });
+    assert.equal(await statusOf('purchase_orders', docs.order.id), 'draft');
+    assert.equal((await t.db('purchase_orders').where('id', docs.order.id).first('notes')).notes ?? null, null);
+    await allowed('PUT', `${path}/approve`);
+    assert.equal(await statusOf('purchase_orders', docs.order.id), 'approved');
+    await refused('PUT', `${path}/send`);
+    assert.equal(await statusOf('purchase_orders', docs.order.id), 'approved');
+  });
+
+  it('a goods receipt: received only against an order of its own branch, posted and cancelled there', async () => {
+    // Receiving the other branch's order here would change that order
+    const lines = await t.db('purchase_order_items').where('po_id', docs.order.id);
+    const against = await t.request('POST', '/goods-receipts', {
+      as: 'pharmacist',
+      body: {
+        supplier_id: supplier.id,
+        po_id: docs.order.id,
+        items: [{ product_id: lines[0].product_id, po_item_id: lines[0].id, batch_number: 'HERE-GRN', received_quantity: 1, unit_cost: 1, selling_price: 2 }],
+      },
+    });
+    assert.equal(against.status, 400, JSON.stringify(against.body));
+    assert.match(against.body.error.message, /another branch/);
+    assert.equal(await t.count('goods_receipt_items', { batch_number: 'HERE-GRN' }), 0);
+
+    const path = `/goods-receipts/${docs.receipt.id}`;
+    await refused('PUT', `${path}/post`);
+    await refused('PUT', `${path}/cancel`, { reason: 'No' });
+    assert.equal(await statusOf('goods_receipts', docs.receipt.id), 'draft');
+    assert.equal(await t.count('inventory', { batch_number: 'OTHER-GRN' }), 0);
+    await allowed('PUT', `${path}/post`);
+    assert.equal(await statusOf('goods_receipts', docs.receipt.id), 'posted');
+
+    // Invoiced in its own branch only
+    await refused('POST', `${path}/create-invoice`, {});
+    const items = await t.db('goods_receipt_items').where('grn_id', docs.receipt.id);
+    const invoiceHere = await t.request('POST', '/supplier-invoices', {
+      as: 'pharmacist',
+      body: { supplier_id: supplier.id, grn_id: docs.receipt.id, items: [{ product_id: items[0].product_id, grn_item_id: items[0].id, quantity: 1, unit_cost: 1 }] },
+    });
+    assert.equal(invoiceHere.status, 400, JSON.stringify(invoiceHere.body));
+    assert.equal(await t.count('supplier_invoices', { grn_id: docs.receipt.id }), 0);
+  });
+
+  it('a supplier invoice: posted, paid and voided in its own branch', async () => {
+    const path = `/supplier-invoices/${docs.invoice.id}`;
+    await refused('POST', `${path}/post`);
+    assert.equal(await statusOf('supplier_invoices', docs.invoice.id), 'draft');
+    await allowed('POST', `${path}/post`);
+
+    await refused('POST', '/supplier-payments', { invoice_id: docs.invoice.id, amount: 1, payment_method: 'cash' });
+    await refused('PUT', `${path}/void`, { reason: 'No' });
+    const invoice = await t.db('supplier_invoices').where('id', docs.invoice.id).first();
+    assert.equal(invoice.status, 'posted');
+    assert.equal(t.cedis(invoice.amount_paid), 0);
+    assert.equal(await t.count('supplier_payments', { invoice_id: docs.invoice.id }), 0);
+    await allowed('POST', '/supplier-payments', { invoice_id: docs.invoice.id, amount: 1, payment_method: 'cash' });
+  });
+
+  it('a prescription and its scans: changed in its own branch', async () => {
+    const path = `/prescriptions/${docs.prescription.id}`;
+    await refused('PUT', path, { notes: 'Changed' });
+    await refused('POST', `${path}/cancel`, { reason: 'Wrong patient' });
+    // A scan: another branch's prescription isn't even seen without the
+    // permission to see every branch; seen with it, it is still not changed
+    const scan = { entity_type: 'prescription', entity_id: docs.prescription.id, data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64') };
+    assert.equal((await t.request('POST', '/attachments', { as: 'pharmacist', body: scan })).status, 404);
+    await t.setPermission('pharmacist', 'reports.view_all_branches', 1);
+    try {
+      await refused('POST', '/attachments', scan);
+    } finally {
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 0);
+    }
+    assert.equal(await statusOf('prescriptions', docs.prescription.id), 'pending');
+    assert.equal(await t.count('attachments', { entity_id: docs.prescription.id }), 0);
+    await allowed('POST', `${path}/cancel`, { reason: 'Wrong patient' });
+    assert.equal(await statusOf('prescriptions', docs.prescription.id), 'cancelled');
+  });
+});

@@ -9,6 +9,8 @@ import { lockForUpdate } from '../db/dialect.js';
 import { toPesewas, formatPlain } from '../constants/money.js';
 import { fromDbOr0, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
+import { reportScope, whereInScope } from '../services/reportAccess.js';
+import { assertBranchWritable } from '../services/branchWrites.js';
 
 const router = express.Router();
 
@@ -31,10 +33,13 @@ router.get('/', requirePermission('supplier_payments.view'), async (req, res, ne
   try {
     const list = parseListQuery(req.query, { sorts: PAYMENT_SORTS, defaultSort: 'payment_date' });
 
+    // The invoices' branch: the user's own, another for users who see every branch
+    const scope = await reportScope(db, req, 'supplier payments');
     const query = db('supplier_payments as sp')
       .join('suppliers as s', 'sp.supplier_id', 's.id')
       .join('supplier_invoices as si', 'sp.invoice_id', 'si.id')
-      .where('sp.organization_id', req.organizationId);
+      .where('sp.organization_id', scope.organizationId);
+    whereInScope(query, scope, 'si.branch_id');
     for (const filter of ['supplier_id', 'invoice_id', 'payment_method']) {
       const value = queryText(req.query[filter]);
       if (value) query.where(`sp.${filter}`, value);
@@ -82,6 +87,7 @@ router.post('/', requirePermission('supplier_payments.create'), async (req, res,
       if (!invoice) {
         throw new ApiError(404, 'NOT_FOUND', 'Invoice not found');
       }
+      await assertBranchWritable(trx, req, invoice.branch_id, 'This invoice belongs to another branch: pay it there.');
 
       if (req.body.supplier_id && req.body.supplier_id !== invoice.supplier_id) {
         throw new ApiError(400, 'VALIDATION_ERROR', 'The invoice belongs to a different supplier');

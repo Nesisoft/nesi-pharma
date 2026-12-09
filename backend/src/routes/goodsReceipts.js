@@ -8,8 +8,8 @@ import { generateId, now, successResponse, errorResponse, paginatedResponse, nex
 import { toPesewas, multiply, sum, formatPlain, roundHalfAwayFromZero } from '../constants/money.js';
 import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
-import { reportScope, whereInScope } from '../services/reportAccess.js';
-import { writeBranch } from '../services/branchWrites.js';
+import { reportScope, whereInScope, whereVisibleBranch } from '../services/reportAccess.js';
+import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { assertOwnRecords, assertLinesOf } from '../services/ownRecords.js';
 import { linePack, packColumns, unitCostOfPack, assertWholePacks } from '../services/productPacks.js';
 
@@ -261,7 +261,7 @@ router.get('/variance-report', requirePermission('goods_receipts.view'), async (
 // GET /api/v1/goods-receipts/:id
 router.get('/:id', requirePermission('goods_receipts.view'), async (req, res, next) => {
   try {
-    const receipt = await db('goods_receipts as gr')
+    const receipt = await whereVisibleBranch(db('goods_receipts as gr'), req, 'gr.branch_id')
       .join('suppliers as s', 'gr.supplier_id', 's.id')
       .where('gr.id', req.params.id)
       .where('gr.organization_id', req.organizationId)
@@ -341,6 +341,13 @@ router.post('/', requirePermission('goods_receipts.manage'), async (req, res, ne
     // The stock goes into this branch when the receipt is posted: the user's
     // own, another one only for an admin (services/branchWrites.js)
     const targetBranch = await writeBranch(db, req, branch_id);
+    // Goods are received against an order of the same branch
+    if (po_id) {
+      const order = await db('purchase_orders').where({ id: String(po_id), organization_id: req.organizationId }).first('branch_id');
+      if (order && order.branch_id !== targetBranch) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'This purchase order is for another branch: receive its goods there.');
+      }
+    }
 
     const receipt = await db.transaction(async trx => {
       const grnNumber = await nextDocumentNumber(trx, 'goods_receipt', req.organizationId, { branchId: targetBranch });
@@ -421,6 +428,7 @@ router.put('/:id/post', requirePermission('goods_receipts.manage'), async (req, 
       if (!receipt) {
         throw new ApiError(404, 'NOT_FOUND', 'Goods receipt not found');
       }
+      await assertBranchWritable(trx, req, receipt.branch_id, 'This goods receipt belongs to another branch: change it there.');
 
       const flipped = await trx('goods_receipts')
         .where('id', id)
@@ -580,6 +588,7 @@ router.post('/:id/create-invoice', requirePermission('supplier_invoices.manage')
       if (!receipt) {
         throw new ApiError(404, 'NOT_FOUND', 'Goods receipt not found');
       }
+      await assertBranchWritable(trx, req, receipt.branch_id, 'This goods receipt belongs to another branch: change it there.');
 
       if (receipt.status !== 'posted') {
         throw new ApiError(400, 'INVALID_STATUS', 'Can only create invoice from posted goods receipts');
@@ -710,6 +719,7 @@ router.put('/:id/cancel', requirePermission('goods_receipts.manage'), async (req
     if (!receipt) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Goods receipt not found'));
     }
+    await assertBranchWritable(db, req, receipt.branch_id, 'This goods receipt belongs to another branch: change it there.');
 
     // Only a draft can be cancelled; checked in the update itself so a
     // receipt being posted at the same moment is never also cancelled

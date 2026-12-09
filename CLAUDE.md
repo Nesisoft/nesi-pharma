@@ -1080,7 +1080,14 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
     argument, null for the user's own: `withBranch` in `src/utils/branchScope.js`). Another
     branch's sale (`visibleSale`), tills (`requestedBranch`, `findVisibleSession` in
     routes/cashSessions.js) and stock takes (`findTake(..., { read: true })`) open with
-    `seesEveryBranch(req)`, the lists' rule.
+    `seesEveryBranch(req)`, the lists' rule. One record read by id takes it too:
+    `whereVisibleBranch(query, req, column)` (reportAccess.js; purchase orders, goods receipts,
+    supplier invoices and returns, prescriptions and their scans, refunds, stock batches), 404
+    otherwise. Changing a record of a branch checks `assertBranchWritable` once it is found
+    (another branch: admins only, never on a branch PC); a new route that reads or changes one
+    record of a branch does the same. A receipt is received against an order of its own branch,
+    an invoice made from a receipt of its own branch; supplier credit stays the pharmacy's
+    (any branch's return applies, to an invoice the user may change).
   - Low stock is per product on sellable stock (active, unexpired batches of active
     products that have had stock): out = 0, critical = at most 25% of the reorder level,
     low = at most the reorder level; a reorder level of 0 means "warn only when it runs out".

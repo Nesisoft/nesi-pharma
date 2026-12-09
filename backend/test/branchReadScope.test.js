@@ -382,3 +382,61 @@ describe('One branch at a time: the back office cards and stock takes', () => {
     }
   });
 });
+
+describe('One record of another branch', () => {
+  it('opens to users who see every branch, and to nobody else', async () => {
+    const rowOf = async (table, branch) => (await t.db(table).where('branch_id', branch.id).first('id')).id;
+    // A return to a supplier made at the other branch (an admin may name it)
+    const supplier = await t.createSupplier();
+    const made = await t.request('POST', '/supplier-returns', {
+      body: { supplier_id: supplier.id, branch_id: other.id, reason: 'Damaged', items: [{ inventory_id: docs.other.batch.id, quantity: 1 }] },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+
+    const paths = async (branch) => {
+      const order = await rowOf('purchase_orders', branch);
+      const prescription = await rowOf('prescriptions', branch);
+      return [
+        `/purchase-orders/${order}`,
+        `/purchase-orders/${order}/items-for-receiving`,
+        `/goods-receipts/${await rowOf('goods_receipts', branch)}`,
+        `/supplier-invoices/${await rowOf('supplier_invoices', branch)}`,
+        `/prescriptions/${prescription}`,
+        `/attachments?entity_type=prescription&entity_id=${prescription}`,
+        `/returns/${docs[branch === home ? 'home' : 'other'].returnId}`,
+        `/inventory/${docs[branch === home ? 'home' : 'other'].batch.id}`,
+      ];
+    };
+    const check = async (urls, expected) => {
+      for (const url of urls) {
+        const answer = await t.request('GET', url, { as: 'pharmacist' });
+        assert.equal(answer.status, expected, `pharmacist GET ${url}: ${JSON.stringify(answer.body).slice(0, 200)}`);
+      }
+    };
+    const others = [...(await paths(other)), `/supplier-returns/${made.body.data.id}`];
+    await check(await paths(home), 200);
+    await check(others, 404);
+    await t.setPermission('pharmacist', 'reports.view_all_branches', 1);
+    try {
+      await check(others, 200);
+    } finally {
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 0);
+    }
+  });
+
+  it('lists the orders waiting to be received, and the payments, by the lists\' rule', async () => {
+    const order = await t.db('purchase_orders').where('branch_id', other.id).first('id');
+    await t.db('purchase_orders').where('id', order.id).update({ status: 'approved' });
+    try {
+      const ids = async (url, as = 'admin') => (await t.request('GET', url, { as })).body.data.map((row) => row.id);
+      assert.ok(!(await ids('/purchase-orders/pending-receiving')).includes(order.id), "not the user's own branch's");
+      assert.deepEqual(await ids(withBranch('/purchase-orders/pending-receiving', other.id)), [order.id]);
+      for (const path of ['/purchase-orders/pending-receiving', '/supplier-payments']) {
+        assert.equal((await t.request('GET', withBranch(path, other.id), { as: 'pharmacist' })).status, 403, `${path}: another branch`);
+        assert.equal((await t.request('GET', withBranch(path, foreign.id))).status, 403, `${path}: another pharmacy's branch`);
+      }
+    } finally {
+      await t.db('purchase_orders').where('id', order.id).update({ status: 'draft' });
+    }
+  });
+});
