@@ -378,9 +378,7 @@ Owner's decisions (2026-12-07), phase 2:
     after 10 minutes unused.
   - It serves the desktop app's API, without backups, the shop network and the first-run
     wizard.
-  - Photos and scans of every pharmacy share one folder (named by their content, so a pharmacy
-    reaches only the files its own database names); a folder per pharmacy comes with hosting
-    (phase 5).
+  - Each pharmacy's photos and scans are in a folder of its own on the cloud (phase 5, done).
 - **Adding a pharmacy and updating every pharmacy's database** (phase 2 step 3, done;
   `backend/src/services/cloudPharmacies.js`, `npm run cloud:pharmacy` in `backend/`):
   - `add --code <code> --from <backup>`: a new database for the pharmacy (`pharmacy_<code>`),
@@ -395,7 +393,8 @@ Owner's decisions (2026-12-07), phase 2:
     version one after another, with the money check the desktop runs; a pharmacy's request
     that comes first does its own. A pharmacy whose database can't be updated or checked is
     refused (503) and tried again at its next request; the others go on.
-  - Photos and scans aren't copied (pms-migrate counts them): they join with sync or hosting.
+  - Photos and scans aren't copied (pms-migrate counts them): a joined PC sends them with
+    sync (phase 5, done).
 - **Cloud sign-in and each pharmacy's plan** (phase 2 step 4, done):
   - The app runs in a browser on the cloud: `npm run build:cloud` (at the top of the
     repository) builds it into `dist-cloud/`, and the cloud server serves it at `/`
@@ -491,8 +490,7 @@ Owner's decisions (2026-12-07), phase 3 (sync):
   - Installed apps have no cloud address until the cloud is hosted (phase 5): Settings > Cloud
     says it isn't open yet. Plan feature `cloudSync` ("Cloud Sync"): Enterprise only, in the
     admin platform's catalogue and the recorded plans since 2026-12-08.
-  - Photos and scans don't go with the data yet (step 3 sends their records, not the files:
-    a later step, or hosting).
+  - Photos and scans go with sync since phase 5 (below).
 - **Sending a PC's changes up** (phase 3 step 3, done; `backend/src/services/cloudSync.js` on
   the PC, `syncPush.js` on the cloud, migration 051). Owner's decisions (2026-12-08):
   - **Restores are refused on a joined (or joining) PC.** The cloud has newer data than any
@@ -709,6 +707,18 @@ Owner's decisions (2026-12-09), phase 4 (the owner's online view and reports acr
     against an order of the same branch and invoiced in the receipt's branch. The orders
     waiting to be received and the supplier payments list follow the lists' rule. Dispensing a
     prescription at the till was left as it is.
+- **Photos and scans go with sync** (phase 5, done; `backend/src/services/cloudFiles.js` on a
+  PC, `syncFiles.js` on the cloud). An attachment's row synced like any other, but its picture
+  is a file beside the database, so the cloud showed "not here" for every photo and scan:
+  - A PC sends the files a batch of changes names before the batch, those the cloud lacks, so
+    a record never reaches the cloud before its picture. No answer keeps the batch on the PC; a
+    file the cloud refuses, or one the PC lost before it joined, doesn't hold up the rest.
+  - The photos a PC had when it joined go a few at a time after each sync until all are there.
+  - Each PC fetches the pictures of the records it holds: product photos and the receipt logo
+    at every PC, a prescription's scans only at its own branch's PCs (prescriptions never go to
+    another branch). One the cloud is still waiting for is asked for again an hour later.
+  - Each pharmacy has its own folder on the cloud. A picture still on its way says "Not here
+    yet" (it comes with the next sync), and Settings > Cloud shows how they are going.
 
 ## 9. Electron vs Tauri vs Kotlin
 

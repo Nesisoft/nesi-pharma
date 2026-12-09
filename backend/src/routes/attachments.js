@@ -12,7 +12,8 @@
  * record and the attachment, never the image.
  */
 import express from 'express';
-import db from '../config/database.js';
+import db, { isCloudServer } from '../config/database.js';
+import { readLink } from '../services/cloudLink.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import { loadPermissions } from '../middleware/permissions.js';
@@ -136,7 +137,8 @@ async function sendStoredFile(req, res, { thumbnail }) {
   const sha256 = thumbnail ? row.thumb_sha256 : row.sha256;
   const ext = thumbnail ? row.thumb_ext : row.file_ext;
   if (!sha256 || !ext) throw new ApiError(404, 'NOT_FOUND', 'This photo has no preview.');
-  const bytes = await readStoredFile(sha256, ext);
+  // On the cloud, or a PC joined to it, a missing file is on its way
+  const bytes = await readStoredFile(sha256, ext, { syncing: isCloudServer || readLink()?.state === 'joined' });
   res.set('Content-Type', thumbnail ? `image/${ext === 'jpg' ? 'jpeg' : ext}` : row.mime_type);
   // A file never changes (its name is its contents), but it is the pharmacy's own
   res.set('Cache-Control', 'private, max-age=31536000, immutable');

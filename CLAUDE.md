@@ -344,7 +344,9 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   routes are `backend/src/apiRoutes.js`, mounted by both `src/index.js` and cloud.js: add a
   router there, not in index.js. The cloud leaves out `DESKTOP_ONLY_ROUTES` (backups, network);
   the setup routes and guard stay in index.js. Set `DATA_DIR` on the cloud (the session secret
-  and attachments live there; without it the secret is new at every start). The cloud never
+  lives there, without it new at every start, and each pharmacy's photos and scans in
+  `<DATA_DIR>/pharmacies/<code>/attachments`: `attachmentsDataDir()` takes the request's
+  pharmacy, null outside one). The cloud never
   makes a device id of its own.
   The app on the cloud (phase 2 step 4): cloud.js serves the web build (`npm run build:cloud`,
   `dist-cloud/`, or `CLOUD_WEB_DIR`) at `/`, and answers `/api/v1/setup/status` without a code
@@ -527,6 +529,26 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   change the rule with it. A PC's own outbox isn't pruned (it removes what the cloud took).
   Tests: `test/outboxPruning.test.js` (PostgreSQL) and the schedule in
   `test/cloudPharmacies.test.js`.
+- Photos and scans with sync (cloud phase 5; `services/cloudFiles.js` on a PC,
+  `services/syncFiles.js` and the `/api/v1/sync/files` routes on the cloud): the
+  `attachments` rows sync as any table (written anywhere), the files go apart, by name
+  (`<sha256>.<ext>`). `sendOnce` sends the files its batch's rows name before the batch
+  (`sendFiles`: `POST /sync/files/missing`, then `PUT /sync/files/:name` for those the cloud
+  lacks); no answer fails the send (the outbox stays), a 400/413/415 refusal or a file not on
+  the PC lets the rows go without it. After each fetch `moveFiles` (in `syncOnce`, at most 20
+  files or about 10 MB each way, `files.more` asks for the next pass at once) sends the photos
+  the PC had when it joined (name order, `link.files.sentAfter` until `sentAll`) and fetches
+  (`GET /sync/files/:name`) the files of the records here that aren't: not removed, and a
+  prescription's only while the prescription is on this PC. The cloud hands a file only when a
+  row of the pharmacy names it, and a prescription's scan only to the PCs of its branch
+  (device `branch_ids`; 404 `NOT_FOUND`); 404 `FILE_NOT_HERE_YET` is asked again after an hour
+  (`link.files.waitingHere`). `link.files` (cloud-link.json) is for the link's `joinId`: a new
+  join starts again. The cloud checks a file is a picture of its name's type, at most 5 MB,
+  whose SHA-256 is the name. Its body is read before `deviceContext` (a stream's events don't
+  carry the request's pharmacy). A missing file answers 404 `ATTACHMENT_NOT_HERE_YET` on the
+  cloud and on a joined PC (`AttachmentImage`: "Not here yet"), `ATTACHMENT_FILE_MISSING`
+  elsewhere. Settings > Cloud shows `overview.files` ({ sending, waitingHere, error }). Tests:
+  `test/cloudFiles.test.js` (a stand-in cloud), `test/syncFiles.test.js` (PostgreSQL).
 - A new branch's PC joining from the cloud (cloud phase 3 step 5; owner's decisions
   2026-12-08, roadmap section 8). The cloud's side: on the cloud, Settings > Branches
   (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits

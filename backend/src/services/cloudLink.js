@@ -259,6 +259,13 @@ export async function cloudOverview(conn, organizationId) {
       fetchError: sync.fetchError || null,
       fetchRefusedTotal: Number(sync.fetchRefusedTotal) || 0,
     };
+    // Photos and scans (services/cloudFiles.js), for this join
+    const files = link.files && link.files.joinId === (link.joinId || null) ? link.files : null;
+    overview.files = {
+      sending: !files?.sentAll,
+      waitingHere: Number(files?.waitingHere) || 0,
+      error: files?.error || null,
+    };
   }
   return overview;
 }
