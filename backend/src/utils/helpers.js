@@ -196,7 +196,7 @@ export function formatDocumentNumber(type, year, number, code = null) {
 
 // The counter row's document_type: one series per type, or per type and code
 // ('sale', 'sale:ACC'), so a branch's coded numbers start a series of their own
-const counterType = (type, code) => (code ? `${type}:${code}` : type);
+export const counterType = (type, code) => (code ? `${type}:${code}` : type);
 
 /**
  * The name of the unique (scope, number) index of a document table

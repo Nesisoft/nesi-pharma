@@ -6,4 +6,5 @@ export {
   BRANCH_CODE_MAX_LENGTH,
   branchCodeProblem,
   normalizeBranchCode,
+  suggestBranchCode,
 } from '../../backend/src/constants/branchCodes.js';

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, Input, Button, Select, Alert, Badge, Modal } from '@/components/common';
-import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer, Network, Cloud } from 'lucide-react';
+import { Save, Building, Database, Bell, Palette, HardDrive, RefreshCw, CheckCircle, AlertCircle, Loader2, Key, Crown, Zap, Star, Check, History, Lock, Users, Barcode, ClipboardList, DollarSign, TrendingUp, PieChart, Calendar, Receipt, Printer, Network, Cloud, GitBranch } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { isElectron } from '@/hooks/useElectron';
 import {
@@ -42,6 +42,7 @@ import {
 import { NotificationSettings } from '@/components/features/NotificationSettings';
 import { ReceiptLogoSetting } from '@/components/features/ReceiptLogoSetting';
 import { BranchCodeSetting } from '@/components/branches/BranchCodeSetting';
+import { BranchesSettings } from '@/components/branches/BranchesSettings';
 import { useCloudLock } from '@/hooks/useCloudLock';
 import { CloudLockNotice } from '@/components/cloud/CloudLockNotice';
 import toast from 'react-hot-toast';
@@ -662,6 +663,8 @@ export const Settings = () => {
     ...(canManageBackups && !licenceOnMainPc ? [{ id: 'backup', label: 'Backup & Restore', icon: HardDrive }] : []),
     ...(canManageNetwork && !onCloud ? [{ id: 'network', label: usesMainPc ? 'Main PC (LAN)' : 'Other PCs (LAN)', icon: Network }] : []),
     ...(canManageCloud && !licenceOnMainPc ? [{ id: 'cloud', label: 'Cloud', icon: Cloud }] : []),
+    // The cloud's branches and each one's PC (cloud phase 3 step 5): administrators
+    ...(onCloud && isAdmin ? [{ id: 'branches', label: 'Branches', icon: GitBranch }] : []),
     // Only show the notifications tab if the plan's Notifications feature is on
     ...(hasNotifications ? [{ id: 'notifications', label: 'Notifications', icon: Bell }] : []),
     // Only show printer tab in desktop app
@@ -785,7 +788,7 @@ export const Settings = () => {
                     {loading ? 'Saving...' : 'Save Changes'}
                   </Button>
                 </div>
-                {/* This PC's branch: its code for document numbers (there is no Branches screen yet) */}
+                {/* This PC's branch: its code for document numbers (the cloud has Settings > Branches) */}
                 <BranchCodeSetting branchId={branchId} canEdit={Boolean(isAdmin) && !cloudLock.locked} />
               </div>
             </Card>
@@ -1410,6 +1413,8 @@ export const Settings = () => {
           {activeTab === 'network' && canManageNetwork && !onCloud && (usesMainPc ? <TillConnectionSettings /> : <NetworkSettings />)}
 
           {activeTab === 'cloud' && canManageCloud && !licenceOnMainPc && <CloudSettings />}
+
+          {activeTab === 'branches' && onCloud && isAdmin && <BranchesSettings />}
 
           {activeTab === 'notifications' && <NotificationSettings />}
 

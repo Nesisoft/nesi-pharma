@@ -1,5 +1,7 @@
 import express from 'express';
-import db from '../config/database.js';
+import db, { isCloudServer } from '../config/database.js';
+import { currentPharmacy } from '../db/requestDatabase.js';
+import { makeBranchPcCode, branchPcList } from '../services/branchJoin.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 import {
@@ -90,6 +92,43 @@ router.get('/', async (req, res, next) => {
     const branches = await applySort(query, BRANCH_SORTS, list).limit(list.limit).offset(list.offset);
 
     res.json(paginatedResponse(branches, Number(count) || 0, list.page, list.limit));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// The cloud's own: each branch's PC (services/branchJoin.js)
+function cloudOnly(req, res, next) {
+  if (!isCloudServer) {
+    return res.status(404).json(errorResponse('CLOUD_ONLY', "A branch's PC joins with a code made on the Adurofie cloud (Settings > Branches)."));
+  }
+  next();
+}
+
+// GET /api/v1/branches/pcs - on the cloud: each branch's PCs syncing with it,
+// and when its code for a new PC runs out (one that can still be used)
+router.get('/pcs', cloudOnly, requireRole('admin'), async (req, res, next) => {
+  try {
+    const { pharmacy } = currentPharmacy();
+    res.json(successResponse(await branchPcList(db, { pharmacy, organizationId: req.organizationId })));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// POST /api/v1/branches/:id/pc-code - on the cloud: a code the branch's new PC
+// joins with, in its first-run wizard (shown once, used once, 24 hours)
+router.post('/:id/pc-code', cloudOnly, requireRole('admin'), async (req, res, next) => {
+  try {
+    const { pharmacy } = currentPharmacy();
+    const made = await makeBranchPcCode(db, {
+      pharmacy,
+      organizationId: req.organizationId,
+      branchId: req.params.id,
+      userId: req.user.id,
+      ipAddress: req.ip,
+    });
+    res.status(201).json(successResponse({ ...made, pharmacyCode: pharmacy.code }));
   } catch (error) {
     handleRouteError(error, res, next);
   }

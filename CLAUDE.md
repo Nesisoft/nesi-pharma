@@ -527,6 +527,30 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   change the rule with it. A PC's own outbox isn't pruned (it removes what the cloud took).
   Tests: `test/outboxPruning.test.js` (PostgreSQL) and the schedule in
   `test/cloudPharmacies.test.js`.
+- A new branch's PC joining from the cloud (cloud phase 3 step 5, first part: the cloud's side;
+  owner's decisions 2026-12-08, roadmap section 8): on the cloud, Settings > Branches
+  (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits
+  branches and makes a code for a branch's new PC (`POST /branches/:id/pc-code`,
+  `GET /branches/pcs`: 404 `CLOUD_ONLY` off the cloud; `services/branchJoin.js`; directory
+  table `branch_codes`, migration 003, only the SHA-256 of `branch:<code>`, 24 hours, used
+  once, a new code replaces the branch's open one). Only an active branch with a code, no PC
+  (a branch the main PC writes for keeps it: moving a branch is later) and the plan's Cloud
+  Sync. The PC sends the pharmacy code with it: `POST /join/branch/check`, `POST /join/branch`
+  (its schema must be one the cloud knows: 409 `CLOUD_NEEDS_UPDATE`; the branch row locked,
+  its `sync_devices` row written, so the cloud's guards leave its records to the PC from then
+  on, then the device token with `branch_ids` [that branch]; a failure undoes both),
+  `POST /join/branch/again` (a lost answer, until a token of that PC is used). With its token
+  it fetches `GET /sync/first-copy` (`services/firstCopy.js`): gzipped JSON lines
+  `start` (cursor for its fetching, schema, branchIds), `rows` per table (every row of the
+  tables that come down, less `localKeys` settings and local columns, then its branches'
+  own records, then `document_counters` of its branches and of the pharmacy's series carrying
+  their codes: recalls are the cloud's), `end` (counts). It is read in one REPEATABLE READ
+  snapshot once its xmin is past a transaction id taken at the start (a page that passed the
+  guard before the join may still be saving the branch's records): up to 60 s, then 503
+  `CLOUD_BUSY`. An error after the first line cuts the connection, so a copy without its
+  `end` isn't whole. The PC's side (the first-run wizard, saving the copy, the PC's branch for
+  every write) is the second part. Tests: `test/branchJoin.test.js` (PostgreSQL),
+  `components/branches/__tests__/BranchesSettings.test.jsx`.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

@@ -13,11 +13,23 @@
  *   POST /api/v1/join/again   { invite, deviceId, name }: a new device token
  *                             for a PC that never heard the answer
  *
+ * A new branch's PC joining with a code made on the cloud's Settings >
+ * Branches (services/branchJoin.js), from its first-run wizard:
+ *   POST /api/v1/join/branch/check  { pharmacyCode, code, deviceId }: which
+ *                                   pharmacy and branch it joins
+ *   POST /api/v1/join/branch        { pharmacyCode, code, deviceId, name,
+ *                                   schema }: joins, with its device token
+ *   POST /api/v1/join/branch/again  { pharmacyCode, code, deviceId, name }: a
+ *                                   new token for a PC that never heard it
+ *
  * Syncing, with the PC's device token (middleware/deviceContext.js):
  *   GET  /api/v1/sync/hello   the pharmacy and this PC, as the cloud has them
  *   POST /api/v1/sync/push    a batch of the PC's changes (services/syncPush.js)
  *   GET  /api/v1/sync/pull    ?after=<cursor>&limit=: the changes made
  *                             elsewhere since (services/syncPull.js)
+ *   GET  /api/v1/sync/first-copy  the data a PC that joined from the cloud
+ *                             starts from, gzipped JSON lines
+ *                             (services/firstCopy.js)
  *   *    /api/v1/sync/act/... products, packs, categories, settings, branches
  *                             and recalls changed on the PC, saved here first
  *                             as its signed-in user (routes/pcChanges.js)
@@ -26,10 +38,13 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 import { once } from 'events';
 import { finished } from 'stream/promises';
 import express from 'express';
 import { checkInvite, joinWithInvite, rejoinWithInvite } from '../services/cloudJoin.js';
+import { checkBranchCode, joinAsBranchPc, rejoinBranchPc } from '../services/branchJoin.js';
+import { writeFirstCopy } from '../services/firstCopy.js';
 import { receivePush, assertCloudSyncPlan } from '../services/syncPush.js';
 import { changesForPc } from '../services/syncPull.js';
 import { keepDeviceBranches } from '../sync/branchPcs.js';
@@ -145,7 +160,75 @@ export function joinRouter({ maxBytes = maxUploadBytes() } = {}) {
     }
   });
 
+  // A new branch's PC (services/branchJoin.js)
+  router.post('/branch/check', async (req, res, next) => {
+    try {
+      const { pharmacyCode, code, deviceId } = req.body || {};
+      res.json(successResponse(await checkBranchCode({ pharmacyCode, code, deviceId })));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  router.post('/branch', async (req, res, next) => {
+    try {
+      const { pharmacyCode, code, deviceId, name, schema } = req.body || {};
+      const joined = await joinAsBranchPc({ pharmacyCode, code, deviceId, deviceName: name || null, schema });
+      (req.log || log).info({ pharmacy: joined.pharmacy.code, branch: joined.branch.code }, "A branch's PC joined the cloud");
+      res.status(201).json(successResponse(joined));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  router.post('/branch/again', async (req, res, next) => {
+    try {
+      const { pharmacyCode, code, deviceId, name } = req.body || {};
+      res.json(successResponse(await rejoinBranchPc({ pharmacyCode, code, deviceId, deviceName: name || null })));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
   return router;
+}
+
+/**
+ * GET /sync/first-copy: services/firstCopy.js writes the records, sent here as
+ * gzipped JSON lines as they are read. An error before the first record is
+ * the answer; after it, the connection is cut, so the PC, which waits for the
+ * 'end' record, knows the copy isn't whole and asks again.
+ */
+async function sendFirstCopy(req, res, next) {
+  let gzip = null;
+  let closed = false;
+  const closing = once(res, 'close')
+    .catch(() => {})
+    .then(() => {
+      closed = true;
+    });
+  const write = async (record) => {
+    if (closed) throw new Error('The PC stopped reading the first copy');
+    if (!gzip) {
+      res.status(200);
+      res.set({ 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store' });
+      gzip = zlib.createGzip();
+      gzip.pipe(res);
+    }
+    if (!gzip.write(`${JSON.stringify(record)}
+`)) await Promise.race([once(gzip, 'drain'), closing]);
+  };
+  try {
+    await assertCloudSyncPlan(db, req.pharmacy.organizationId);
+    await keepDeviceBranches(db, { deviceId: req.device.device_id, branchIds: req.device.branch_ids });
+    const copied = await writeFirstCopy(db, { device: req.device, pharmacy: req.pharmacy, organizationId: req.pharmacy.organizationId, write });
+    gzip.end();
+    (req.log || log).info({ pharmacy: req.pharmacy.code, device: req.device.id, rows: copied.rows }, 'Sent a first copy to a PC');
+  } catch (error) {
+    if (!gzip) return handleRouteError(error, res, next);
+    (req.log || log).error({ err: error, pharmacy: req.pharmacy.code }, "A first copy couldn't be finished");
+    res.destroy();
+  }
 }
 
 export function syncRouter() {
@@ -178,6 +261,8 @@ export function syncRouter() {
       handleRouteError(error, res, next);
     }
   });
+
+  router.get('/first-copy', sendFirstCopy);
 
   router.get('/pull', async (req, res, next) => {
     try {

@@ -454,7 +454,7 @@ Owner's decisions (2026-12-07), phase 3 (sync):
      products, packs, categories, branches, recalls and the pharmacy's settings saved on the
      cloud first (owner's decision 2026-12-08, above).
   5. A new branch's PC joining from the cloud (the cloud's Branches screen, a code for the
-     branch, the first-run wizard).
+     branch, the first-run wizard). The cloud's side done, below; the PC's side next.
 - **Recording every change** (phase 3 step 1, done; `backend/src/sync/`, migration 050):
   - Every table is listed with the way it syncs: a branch's own records (up from its PC
     only), shared and changed anywhere (both ways), shared and changed online only (down to
@@ -583,6 +583,42 @@ Owner's decisions (2026-12-07), phase 3 (sync):
   - The audit log entry of such a change is the cloud's (where it was made); the PC adds its
     own for what it saves itself (its branch's pack prices, the import's stock, recall holds).
   - A PC that hasn't joined, or is still joining, saves everything itself as before.
+
+Owner's decisions (2026-12-08), phase 3 step 5 (a new branch's PC joining from the cloud):
+
+- **The code comes from the cloud's Settings > Branches**: an administrator makes it for one
+  branch; it works once and runs out after 24 hours. The new PC's first-run wizard asks for the
+  pharmacy code and that code. Chosen over Adurofie making it with a command.
+- **On a branch's PC, every write goes to the PC's branch, whoever signs in**: an administrator
+  from head office selling there sells for that branch, and can't choose another branch there.
+  Chosen over keeping staff of other branches from signing in.
+- **Only a branch without a PC can get one.** A branch the main PC writes for (every branch it
+  had when it joined) keeps it; moving a branch off the main PC is a later step. Chosen over
+  handing it over now.
+- **The new PC's licence is activated after joining**, in Settings > License, as on any PC: the
+  pharmacy's key (Enterprise has no limit on activations). Its changes wait on the PC until
+  then. Chosen over asking for the key in the wizard.
+- **A new branch's PC: the cloud's side** (phase 3 step 5, first part, done;
+  `backend/src/services/branchJoin.js`, `firstCopy.js`):
+  - The cloud's Settings > Branches lists the pharmacy's branches with each one's PC (and when
+    it was last heard from) and adds or changes branches. "Set Up a PC" makes the code for an
+    active branch that has its code for document numbers and no PC, while the plan has Cloud
+    Sync; it is shown once, with the pharmacy code and what to do on the new PC, and only its
+    fingerprint is kept. A new code replaces one not yet used.
+  - The new PC checks the two codes (the cloud says which pharmacy and branch they join), then
+    joins: from that moment the cloud's own pages can't change the branch's sales, stock and
+    cash, and the PC gets its device token, writing for that branch only. If the answer never
+    arrives, the same code gives that PC its token again, until it has used one.
+  - With its token the PC fetches its first copy: every shared record (customers, suppliers,
+    staff, products, packs, categories, branches, recalls, the pharmacy's details and
+    settings, less each PC's own settings), the branch's own records (a branch that worked on
+    the cloud brings its stock, sales and cash) and the branch's document counters, so no
+    number already given is given again, and where its fetching goes on from. A page that
+    was still saving the branch's records when the PC joined is waited for (up to a minute,
+    then the PC tries again), so nothing the cloud saved for the branch is missed. A long copy
+    holds back every pharmacy's fetching until it ends, as a join's upload does.
+  - Still to come (second part): the first-run wizard on the PC, saving the copy into its
+    empty database, and the PC's branch for every write (decision above).
 
 ## 9. Electron vs Tauri vs Kotlin
 
