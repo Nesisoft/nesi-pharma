@@ -22,6 +22,8 @@ import { packFieldsOf, stockInPacks } from '@/utils/packSizes';
 import toast from 'react-hot-toast';
 import { formatCurrency } from '@/utils/money';
 import { useStockSettings } from '@/hooks/useStockSettings';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 
 // The page's filter -> GET /inventory's status (low includes out of stock).
 // "Expiring soon": batches with stock expiring within Settings > System
@@ -36,15 +38,21 @@ function inventoryFilter(filter, expiringWithinDays) {
 
 export const Inventory = () => {
   const { branchId, organizationId, hasPermission } = useAuth();
+  // On the cloud: another branch's stock, to look at (null: the user's own).
+  // Adding, adjusting and holding stock are its own people's (the server's
+  // rules, services/branchWrites.js), so they are hidden meanwhile.
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
   // The server sends batch cost prices only to users who may see stock at cost
   const canSeeCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
   const { hasFefoRecommendations, isFeatureEnabled } = useFeatures();
   // Adjusting stock needs the plan's Stock Adjustments (the server refuses it otherwise)
-  const canAdjustStock = isFeatureEnabled('stockAdjustments');
+  const canAdjustStock = isFeatureEnabled('stockAdjustments') && !otherBranch;
   const canScanBarcodes = isFeatureEnabled('barcodeScanning');
   const navigate = useNavigate();
   // Holds (1.5.0): put a batch on hold so the till can't sell it, or release it
-  const canManageBatches = hasPermission('inventory.manage_batches');
+  const canManageBatches = hasPermission('inventory.manage_batches') && !otherBranch;
   const [holdTarget, setHoldTarget] = useState(null);
   const [holdText, setHoldText] = useState('');
   const [holding, setHolding] = useState(false);
@@ -76,8 +84,8 @@ export const Inventory = () => {
   // One page of the branch's stock batches from the server; the search
   // (product, generic name, barcode, batch) and the filters run there
   const inventoryList = useServerList('/inventory', {
-    params: inventoryFilter(filter, expiryAlertDays),
-    enabled: Boolean(branchId && organizationId),
+    params: withBranch(viewBranch, inventoryFilter(filter, expiryAlertDays)),
+    enabled: Boolean(branchId && organizationId && listBranch.ready),
   });
   const { rows: filteredInventory, searchTerm, setSearchTerm } = inventoryList;
   // The alerts and the filter's counts, over the whole branch
@@ -164,20 +172,20 @@ export const Inventory = () => {
   const [showFefoSection, setShowFefoSection] = useState(true);
 
   useEffect(() => {
-    if (branchId && organizationId) {
+    if (branchId && organizationId && listBranch.ready) {
       loadCounts();
       if (hasFefoRecommendations) {
         loadFEFORecommendations();
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- loadCounts is redefined every render
-  }, [branchId, organizationId, hasFefoRecommendations, expiryAlertDays]);
+  }, [branchId, organizationId, hasFefoRecommendations, expiryAlertDays, listBranch.ready, viewBranch]);
 
   const loadFEFORecommendations = async () => {
     if (!branchId) return;
     try {
-      // The user's own branch (the server's choice)
-      const fefo = await getFEFORecommendations(null);
+      // The branch shown (null: the user's own, the server's choice)
+      const fefo = await getFEFORecommendations(viewBranch);
       setFefoRecommendations(fefo);
     } catch (error) {
       console.error('Error loading FEFO recommendations:', error);
@@ -191,8 +199,8 @@ export const Inventory = () => {
     const days = expiryAlertDays;
     try {
       const [stock, expiring] = await Promise.all([
-        api.get('/alerts/stock/summary'),
-        api.get('/inventory', { ...inventoryFilter('expiring', days), limit: 1 }),
+        api.get('/alerts/stock/summary', withBranch(viewBranch)),
+        api.get('/inventory', withBranch(viewBranch, { ...inventoryFilter('expiring', days), limit: 1 })),
       ]);
       setCounts({
         lowStock: Number(stock.data?.total?.count) || 0,
@@ -442,10 +450,18 @@ export const Inventory = () => {
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Inventory Management</h1>
-        <p className="text-slate-600 dark:text-slate-300 mt-1">Track and manage your stock levels</p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Inventory Management</h1>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">Track and manage your stock levels</p>
+        </div>
+        <ListBranchPicker {...listBranch} />
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="stock" />
+        </div>
+      )}
 
       {/* Alerts */}
       {lowStockCount > 0 && (
@@ -682,9 +698,11 @@ export const Inventory = () => {
               filename="inventory"
               sheetName="Inventory"
             />
-            <Button variant="primary" icon={Plus} onClick={() => setShowModal(true)}>
-              Add Stock
-            </Button>
+            {!otherBranch && (
+              <Button variant="primary" icon={Plus} onClick={() => setShowModal(true)}>
+                Add Stock
+              </Button>
+            )}
           </div>
         </div>
 

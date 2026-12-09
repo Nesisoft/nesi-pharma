@@ -4,6 +4,8 @@ import { DollarSign, Clock, CheckCircle, AlertTriangle, TrendingUp, TrendingDown
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
 import { FEATURES } from '@/config/features';
+import { useListBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import {
   openCashSession,
   getCurrentSession,
@@ -65,11 +67,18 @@ export const CashReconciliation = () => {
   const { branchId, user, hasPermission } = useAuth();
   const { isEnabled: cashReconciliationEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.CASH_RECONCILIATION);
 
+  // On the cloud: another branch's tills, to look at (its history, totals and
+  // open tills). The user's own till, closing and reviewing stay in their own
+  // branch, so they are hidden meanwhile.
+  const listBranch = useListBranch();
+  const otherBranch = listBranch.otherBranch;
+  const shownBranch = listBranch.branch || branchId;
+
   // Till users (pos.access) have their own session; cash_sessions.view_all
   // sees every till of the branch; close_others closes a till left open
-  const canUseTill = hasPermission('pos.access');
+  const canUseTill = hasPermission('pos.access') && !otherBranch;
   const canViewAll = hasPermission('cash_sessions.view_all');
-  const canCloseOthers = hasPermission('cash_sessions.close_others');
+  const canCloseOthers = hasPermission('cash_sessions.close_others') && !otherBranch;
   // Pay-ins and pay-outs (owner's decision: admins and pharmacists by default)
   const canPayInOut = hasPermission('cash_sessions.pay_in_out');
 
@@ -106,7 +115,7 @@ export const CashReconciliation = () => {
   // Settings > System cash-up rules: { blindCount, varianceTolerance }
   const [cashUpRules, setCashUpRules] = useState(DEFAULT_CONTROL_SETTINGS.cashUp);
   // Tills closed further off than the tolerance, and the one being reviewed
-  const canReview = hasPermission('cash_sessions.review_variances');
+  const canReview = hasPermission('cash_sessions.review_variances') && !otherBranch;
   const [showPendingOnly, setShowPendingOnly] = useState(false);
   const [reviewTarget, setReviewTarget] = useState(null);
   const [reviewNotes, setReviewNotes] = useState('');
@@ -127,10 +136,10 @@ export const CashReconciliation = () => {
     // see) doesn't hide the others
     const [sessionResult, historyResult, statsResult, outsideResult, openTillsResult] = await Promise.allSettled([
       canUseTill ? getCurrentSession(branchId, user.id) : Promise.resolve(null),
-      getSessionHistory(branchId, showPendingOnly ? { review: 'pending', limit: 100 } : { limit: 20 }),
-      getReconciliationStats(branchId, 'month'),
-      getSalesWithoutSession(branchId),
-      canViewAll ? getSessionHistory(branchId, { status: 'open', limit: 100 }) : Promise.resolve([]),
+      getSessionHistory(shownBranch, showPendingOnly ? { review: 'pending', limit: 100 } : { limit: 20 }),
+      getReconciliationStats(shownBranch, 'month'),
+      getSalesWithoutSession(shownBranch),
+      canViewAll ? getSessionHistory(shownBranch, { status: 'open', limit: 100 }) : Promise.resolve([]),
     ]);
 
     const failed = [];
@@ -170,13 +179,13 @@ export const CashReconciliation = () => {
       toast.error(`Could not load ${failed.join(', ')}. Try again in a moment.`);
     }
     setLoading(false);
-  }, [branchId, user?.id, canUseTill, canViewAll, showPendingOnly]);
+  }, [branchId, shownBranch, user?.id, canUseTill, canViewAll, showPendingOnly]);
 
   useEffect(() => {
-    if (branchId && user?.id) {
+    if (branchId && user?.id && listBranch.ready) {
       loadData();
     }
-  }, [branchId, user?.id, loadData]);
+  }, [branchId, user?.id, listBranch.ready, loadData]);
 
   const handleRecordMovement = async (e) => {
     e.preventDefault();
@@ -703,10 +712,18 @@ export const CashReconciliation = () => {
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Cash Reconciliation</h1>
-        <p className="text-slate-600 dark:text-slate-300 mt-1">Track and reconcile cash at start and end of shifts</p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Cash Reconciliation</h1>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">Track and reconcile cash at start and end of shifts</p>
+        </div>
+        <ListBranchPicker {...listBranch} />
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="tills" />
+        </div>
+      )}
 
       {/* No Session Banner */}
       {canUseTill && !currentSession && !sessionLoadFailed && (

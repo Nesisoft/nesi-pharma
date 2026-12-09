@@ -4,6 +4,8 @@ import { AlertTriangle, Search, Calendar, Trash2, Package, Clock, AlertCircle, T
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
 import { FEATURES } from '@/config/features';
+import { useListBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import {
   getExpiryAlerts,
   getExpirySummary,
@@ -17,6 +19,11 @@ import { discountedPrice, formatCurrency } from '@/utils/money';
 
 export const ExpiryAlerts = () => {
   const { branchId, user, hasPermission } = useAuth();
+  // On the cloud: another branch's expiring stock, to look at (null: the
+  // user's own). Disposing, discounting and returning are that branch's own.
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
   // Stock at cost (the value at risk, cost prices): only with these permissions,
   // as the backend sends it
   const showCost = hasPermission('inventory.view_cost_prices', 'reports.view_financial');
@@ -61,11 +68,11 @@ export const ExpiryAlerts = () => {
   }, [openActionMenu]);
 
   useEffect(() => {
-    if (branchId) {
+    if (branchId && listBranch.ready) {
       loadData();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- loadData is redefined every render: load when these change
-  }, [branchId, selectedRange, includeZeroStock]);
+  }, [branchId, selectedRange, includeZeroStock, listBranch.ready, viewBranch]);
 
   useEffect(() => {
     // Filter by search term locally
@@ -79,12 +86,12 @@ export const ExpiryAlerts = () => {
     setLoading(true);
     try {
       const [alertsData, summaryData] = await Promise.all([
-        getExpiryAlerts(branchId, {
+        getExpiryAlerts(viewBranch, {
           range: selectedRange,
           searchTerm,
           includeZeroStock,
         }),
-        getExpirySummary(branchId),
+        getExpirySummary(viewBranch),
       ]);
       setAlerts(alertsData);
       setSummary(summaryData);
@@ -254,7 +261,7 @@ export const ExpiryAlerts = () => {
       header: 'Actions',
       accessor: 'actions',
       render: (row) => {
-        if (row.quantity_in_stock <= 0) return null;
+        if (row.quantity_in_stock <= 0 || otherBranch) return null;
 
         return (
           <div className="relative action-menu-container">
@@ -339,10 +346,18 @@ export const ExpiryAlerts = () => {
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Expiry Alerts</h1>
-        <p className="text-slate-600 dark:text-slate-300 mt-1">Monitor and manage expiring products</p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Expiry Alerts</h1>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">Monitor and manage expiring products</p>
+        </div>
+        <ListBranchPicker {...listBranch} />
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="expiring stock" />
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">

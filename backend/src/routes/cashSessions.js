@@ -20,6 +20,7 @@ import {
   saleCashForRefund,
 } from '../services/cashSessions.js';
 import { tillBranch, assertBranchWritable, SALE_OF_ANOTHER_BRANCH } from '../services/branchWrites.js';
+import { seesEveryBranch } from '../services/reportAccess.js';
 import { cashSessionRequired } from '../services/runtimeSettings.js';
 import { controlSettings, varianceNeedsReview } from '../services/controlSettings.js';
 import { readDenominations, denominationTotal } from '../constants/denominations.js';
@@ -104,7 +105,10 @@ async function findOrganizationSession(knex, req, id) {
 // Anything else is answered as not found.
 async function findVisibleSession(req, id) {
   const session = await findOrganizationSession(db, req, id);
-  if (!session || (session.user_id !== req.user.id && !canViewAll(req))) {
+  const own = session?.user_id === req.user.id;
+  // Another branch's till: for users who may see every branch (cloud phase 4)
+  const otherBranch = Boolean(session && req.branchId && session.branch_id !== req.branchId && !seesEveryBranch(req));
+  if (!session || (!own && (!canViewAll(req) || otherBranch))) {
     throw new ApiError(404, 'NOT_FOUND', 'Cash session not found');
   }
   return session;
@@ -126,11 +130,14 @@ async function sessionCash(knex, session) {
 
 const cashToApi = (cash) => moneyToApi(cash, CASH_MONEY);
 
-// A branch the request may look at: the user's own, or with view_all another
-// branch of the organization
+// A branch the request may look at: the user's own, or another branch of the
+// organization for users who may see every branch (admins and
+// reports.view_all_branches, as every list: cloud phase 4). Anyone else asking
+// for another branch gets their own. Without cash_sessions.view_all a user
+// still sees only their own tills there.
 async function requestedBranch(req) {
   const asked = req.query.branch_id;
-  if (!asked || asked === req.branchId || !canViewAll(req)) return req.branchId;
+  if (!asked || asked === req.branchId || !seesEveryBranch(req)) return req.branchId;
   const branch = await db('branches').where({ id: asked, organization_id: req.organizationId }).first('id');
   if (!branch) throw new ApiError(404, 'NOT_FOUND', 'Branch not found');
   return branch.id;

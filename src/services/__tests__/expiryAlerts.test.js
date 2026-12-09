@@ -56,7 +56,8 @@ describe('Expiry Alerts Service', () => {
       ];
       api.get.mockResolvedValue({ data: alerts });
 
-      const result = await getExpiryAlerts('branch-1');
+      // null: the user's own branch, which the server picks
+      const result = await getExpiryAlerts(null);
 
       expect(api.get).toHaveBeenCalledWith('/alerts/expiry', {
         range: 'all',
@@ -69,7 +70,8 @@ describe('Expiry Alerts Service', () => {
     it('applies range and search filters', async () => {
       api.get.mockResolvedValue({ data: [] });
 
-      await getExpiryAlerts('branch-1', {
+      // Another branch to look at (on the cloud)
+      await getExpiryAlerts('branch-2', {
         range: 'critical',
         searchTerm: 'aspirin',
         includeZeroStock: true,
@@ -79,6 +81,7 @@ describe('Expiry Alerts Service', () => {
         range: 'critical',
         search: 'aspirin',
         include_zero_stock: true,
+        branch_id: 'branch-2',
       });
     });
 
@@ -101,9 +104,9 @@ describe('Expiry Alerts Service', () => {
       };
       api.get.mockResolvedValue({ data: summary });
 
-      const result = await getExpirySummary('branch-1');
+      const result = await getExpirySummary();
 
-      expect(api.get).toHaveBeenCalledWith('/alerts/expiry/summary');
+      expect(api.get).toHaveBeenCalledWith('/alerts/expiry/summary', {});
       expect(result.expired.count).toBe(5);
       expect(result.total.count).toBe(65);
     });

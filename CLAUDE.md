@@ -1067,6 +1067,16 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
     A new figure there must equal the branch's own report (`backend/test/branchesReport.test.js`
     compares them). The app's tab is `BranchesReport` on Reports, first, when
     `useReportBranch().canPick` and the plan has Cloud Sync; a branch's name picks it.
+  - Lists on the cloud (phase 4 step 3): `useListBranch` (`src/hooks/useListBranch.js`; both
+    pickers are `useBranchChoice`, the rules above, no All branches, the user's own by default,
+    localStorage `list_branch`) with `ListBranchPicker` and `OtherBranchNotice`
+    (`components/reports/ReportBranchPicker.jsx`): `branch` is null for the user's own (send
+    nothing: `withBranch(branch, params)`), `otherBranch` the row while another is shown. A
+    page showing another branch only shows: hide its writes while `otherBranch` is set (the
+    server's write rules stay as they are). Done: Sales History, Inventory, Stock History, Cash
+    Reconciliation, Expiry and Low Stock Alerts. Another branch's sale (`visibleSale`) and tills
+    (`requestedBranch`, `findVisibleSession` in routes/cashSessions.js) open with
+    `seesEveryBranch(req)`, the lists' rule.
   - Low stock is per product on sellable stock (active, unexpired batches of active
     products that have had stock): out = 0, critical = at most 25% of the reorder level,
     low = at most the reorder level; a reorder level of 0 means "warn only when it runs out".

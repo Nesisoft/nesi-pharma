@@ -5,6 +5,8 @@ import { Pager } from '@/components/common/Pager';
 import { Search, History, ShieldCheck, X, CheckCircle, AlertTriangle } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useServerList } from '@/hooks/useServerList';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { MOVEMENT_KIND_LABELS, formatChange, checkStockHistory } from '@/services/stockTakes';
 import toast from 'react-hot-toast';
 
@@ -29,12 +31,15 @@ const formatDateTime = (value) =>
  * Stock History (1.5.0): every change to the branch's stock, newest first
  * (GET /inventory/movements). Inventory's History button opens it for one
  * batch (?product_id=&batch_number=&product=). "Check History" asks the
- * server whether each batch's history ends at its current quantity.
+ * server whether each batch's history ends at its current quantity. On the
+ * cloud, the branch picked for the lists (hooks/useListBranch.js).
  */
 export const StockHistory = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { organizationId, hasPermission } = useAuth();
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
   const productId = searchParams.get('product_id') || '';
   const batchNumber = searchParams.get('batch_number') || '';
   const productName = searchParams.get('product') || '';
@@ -43,13 +48,13 @@ export const StockHistory = () => {
   const [kind, setKind] = useState('');
   const [period, setPeriod] = useState(forBatch ? 'all' : 'week');
   const list = useServerList('/inventory/movements', {
-    params: {
+    params: withBranch(viewBranch, {
       kind: kind || undefined,
       period,
       product_id: productId || undefined,
       batch_number: batchNumber || undefined,
-    },
-    enabled: Boolean(organizationId),
+    }),
+    enabled: Boolean(organizationId && listBranch.ready),
   });
 
   const canCheck = hasPermission('inventory.adjust_stock', 'inventory.stock_take', 'inventory.approve_stock_take');
@@ -63,7 +68,7 @@ export const StockHistory = () => {
   const runCheck = async () => {
     setChecking(true);
     try {
-      setCheck(await checkStockHistory());
+      setCheck(await checkStockHistory(withBranch(viewBranch)));
     } catch (error) {
       toast.error(error.message || 'Could not check the stock history');
     } finally {
@@ -113,12 +118,26 @@ export const StockHistory = () => {
             Every sale, refund, delivery, adjustment, disposal, return and stock take that changed your stock
           </p>
         </div>
-        {canCheck && (
-          <Button variant="outline" icon={ShieldCheck} onClick={runCheck} disabled={checking}>
-            {checking ? 'Checking...' : 'Check History'}
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-3">
+          <ListBranchPicker
+            {...listBranch}
+            setBranch={(value) => {
+              listBranch.setBranch(value);
+              setCheck(null);
+            }}
+          />
+          {canCheck && (
+            <Button variant="outline" icon={ShieldCheck} onClick={runCheck} disabled={checking}>
+              {checking ? 'Checking...' : 'Check History'}
+            </Button>
+          )}
+        </div>
       </div>
+      {listBranch.otherBranch && (
+        <div className="mb-4">
+          <OtherBranchNotice branch={listBranch.otherBranch} what="stock history" />
+        </div>
+      )}
 
       {forBatch && (
         <div className="mb-4 flex items-center gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-100">
