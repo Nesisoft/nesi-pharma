@@ -7,6 +7,8 @@ import { Landmark, Undo2, Plus, Search, Trash2, Eye, CircleDollarSign } from 'lu
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useServerList } from '@/hooks/useServerList';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { formatCurrency, toPesewas, fromPesewas, multiply, sum } from '@/utils/money';
 import { PackUnitPicker } from '@/components/features/PackUnitPicker';
 import { packFieldsOf, stockInPacks } from '@/utils/packSizes';
@@ -34,16 +36,28 @@ export const AccountsPayable = () => {
   const hasFeature = isFeatureEnabled('supplierInvoicing');
   const canSeeAging = hasPermission('supplier_invoices.view');
   const [tab, setTab] = useState(canSeeAging ? 'aging' : 'returns');
+  // The branch shown: the user's own, or on the cloud another to look at (only)
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
 
   if (!hasFeature) {
     return <FeatureUpgradePage feature="supplierInvoicing" featureName="Supplier Invoicing" icon={Landmark} />;
   }
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Accounts Payable</h1>
-        <p className="text-slate-600 dark:text-slate-300 mt-1">What you owe suppliers, and stock returned to them for credit</p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Accounts Payable</h1>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">What you owe suppliers, and stock returned to them for credit</p>
+        </div>
+        <ListBranchPicker {...listBranch} />
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="payables and returns to suppliers" />
+        </div>
+      )}
       <div className="flex gap-2 mb-6">
         {canSeeAging && (
           <Button variant={tab === 'aging' ? 'primary' : 'outline'} icon={CircleDollarSign} onClick={() => setTab('aging')}>
@@ -54,12 +68,16 @@ export const AccountsPayable = () => {
           Returns to Suppliers
         </Button>
       </div>
-      {tab === 'aging' && canSeeAging ? <AgingTab /> : <ReturnsTab />}
+      {!listBranch.ready ? null : tab === 'aging' && canSeeAging ? (
+        <AgingTab branch={viewBranch} />
+      ) : (
+        <ReturnsTab branch={viewBranch} otherBranch={otherBranch} />
+      )}
     </div>
   );
 };
 
-function AgingTab() {
+function AgingTab({ branch }) {
   const [asOf, setAsOf] = useState('');
   const [aging, setAging] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -67,7 +85,7 @@ function AgingTab() {
   // Another day keeps the last answer on screen until the new one arrives
   useEffect(() => {
     let active = true;
-    getPayablesAging(asOf)
+    getPayablesAging(asOf, branch)
       .then((data) => {
         if (!active) return;
         setAging(data);
@@ -81,7 +99,7 @@ function AgingTab() {
     return () => {
       active = false;
     };
-  }, [asOf]);
+  }, [asOf, branch]);
   const loading = !aging && !failed;
 
   const money = (value) => (Number(value) ? formatCurrency(value) : '-');
@@ -149,11 +167,12 @@ function AgingTab() {
   );
 }
 
-function ReturnsTab() {
+function ReturnsTab({ branch, otherBranch }) {
   const { hasPermission } = useAuth();
-  const canManage = hasPermission('supplier_returns.manage');
-  const canApply = canManage || hasPermission('supplier_payments.create');
-  const list = useServerList('/supplier-returns');
+  // Another branch's returns are only looked at
+  const canManage = hasPermission('supplier_returns.manage') && !otherBranch;
+  const canApply = (canManage || hasPermission('supplier_payments.create')) && !otherBranch;
+  const list = useServerList('/supplier-returns', { params: withBranch(branch) });
   const [showNew, setShowNew] = useState(false);
   const [openId, setOpenId] = useState(null);
 

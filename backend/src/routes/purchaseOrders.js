@@ -116,7 +116,9 @@ router.get('/', requirePermission('purchasing.view'), async (req, res, next) => 
 // GET /api/v1/purchase-orders/statistics - Get PO statistics
 router.get('/statistics', requirePermission('purchasing.view', 'reports.view_basic'), async (req, res, next) => {
   try {
-    const { period = 'month', branch_id } = req.query;
+    const { period = 'month' } = req.query;
+    // The lists' branch: the user's own, another for users who see every branch
+    const scope = await reportScope(db, req, 'purchase orders');
 
     // Calculate date range
     let startDate = new Date();
@@ -136,13 +138,10 @@ router.get('/statistics', requirePermission('purchasing.view', 'reports.view_bas
         break;
     }
 
-    let query = db('purchase_orders')
-      .where('organization_id', req.organizationId)
+    const query = db('purchase_orders')
+      .where('organization_id', scope.organizationId)
       .where('created_at', '>=', startDate.toISOString());
-
-    if (branch_id) {
-      query = query.where('branch_id', branch_id);
-    }
+    whereInScope(query, scope, 'branch_id');
 
     const stats = await query.clone()
       .select(

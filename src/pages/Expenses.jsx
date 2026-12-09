@@ -5,6 +5,8 @@ import { Receipt, Plus, Search, Ban } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useServerList } from '@/hooks/useServerList';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { formatCurrency } from '@/utils/money';
 import { EXPENSE_CATEGORIES, EXPENSE_PAYMENT_METHODS, getExpenseSummary, createExpense, voidExpense } from '@/services/accountsPayable';
 import toast from 'react-hot-toast';
@@ -32,23 +34,30 @@ export const Expenses = () => {
   const { hasPermission } = useAuth();
   const { isFeatureEnabled } = useFeatures();
   const hasFeature = isFeatureEnabled('expenses');
-  const canManage = hasPermission('expenses.manage');
+  // The branch shown: the user's own, or on the cloud another to look at (only)
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
+  const otherBranch = listBranch.otherBranch;
+  const canManage = hasPermission('expenses.manage') && !otherBranch;
   const [period, setPeriod] = useState('month');
   const [category, setCategory] = useState('');
   const [summary, setSummary] = useState(null);
   const [showNew, setShowNew] = useState(false);
   const [voiding, setVoiding] = useState(null);
-  const list = useServerList('/expenses', { params: { period, category: category || undefined }, enabled: hasFeature });
+  const list = useServerList('/expenses', {
+    params: withBranch(viewBranch, { period, category: category || undefined }),
+    enabled: hasFeature && listBranch.ready,
+  });
 
   const loadSummary = () =>
-    getExpenseSummary(period)
+    getExpenseSummary(period, viewBranch)
       .then(setSummary)
       .catch(() => setSummary(null));
   useEffect(() => {
-    if (hasFeature) loadSummary();
-    // loadSummary reads period only
+    if (hasFeature && listBranch.ready) loadSummary();
+    // loadSummary reads the period and the branch shown only
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period, hasFeature]);
+  }, [period, hasFeature, listBranch.ready, viewBranch]);
   useEffect(() => {
     if (list.error) toast.error(list.error.message || 'Could not load the expenses');
   }, [list.error]);
@@ -98,12 +107,20 @@ export const Expenses = () => {
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Expenses</h1>
           <p className="text-slate-600 dark:text-slate-300 mt-1">Rent, utilities, salaries and other money spent besides stock</p>
         </div>
-        {canManage && (
-          <Button variant="primary" icon={Plus} onClick={() => setShowNew(true)}>
-            Record Expense
-          </Button>
-        )}
+        <div className="flex flex-wrap items-start gap-3">
+          <ListBranchPicker {...listBranch} />
+          {canManage && (
+            <Button variant="primary" icon={Plus} onClick={() => setShowNew(true)}>
+              Record Expense
+            </Button>
+          )}
+        </div>
       </div>
+      {otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={otherBranch} what="expenses" />
+        </div>
+      )}
 
       {summary && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6" data-testid="expense-summary">

@@ -10,6 +10,7 @@
  */
 
 import { api } from "../api/client";
+import { withBranch } from "../utils/branchScope";
 import { createLogger } from "../utils/logger";
 import {
 	STOCK_STATUS,
@@ -32,9 +33,6 @@ export {
 const log = createLogger("lowStockAlerts");
 
 const EMPTY_TALLY = { count: 0, restock_cost: null };
-
-// ?branch_id= only for another branch (null: the user's own, the server's choice)
-const withBranch = (branch, params = {}) => (branch ? { ...params, branch_id: branch } : params);
 
 /**
  * Get all low stock alerts (status: all, out_of_stock, critical or low).

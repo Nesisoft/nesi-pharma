@@ -75,7 +75,9 @@ router.get('/', requirePermission('supplier_invoices.view'), async (req, res, ne
 // GET /api/v1/supplier-invoices/statistics - Get invoicing statistics
 router.get('/statistics', requirePermission('supplier_invoices.view'), async (req, res, next) => {
   try {
-    const { period = 'month', branch_id } = req.query;
+    const { period = 'month' } = req.query;
+    // The lists' branch: the user's own, another for users who see every branch
+    const scope = await reportScope(db, req, 'supplier invoices');
 
     // Calculate date range
     let startDate = new Date();
@@ -95,13 +97,10 @@ router.get('/statistics', requirePermission('supplier_invoices.view'), async (re
         break;
     }
 
-    let query = db('supplier_invoices')
-      .where('organization_id', req.organizationId)
+    const query = db('supplier_invoices')
+      .where('organization_id', scope.organizationId)
       .where('created_at', '>=', startDate.toISOString());
-
-    if (branch_id) {
-      query = query.where('branch_id', branch_id);
-    }
+    whereInScope(query, scope, 'branch_id');
 
     const stats = await query.clone()
       .select(
@@ -117,9 +116,9 @@ router.get('/statistics', requirePermission('supplier_invoices.view'), async (re
       )
       .first();
 
-    // Get overdue invoices (the list's rule)
-    const overdueStats = await db('supplier_invoices as si')
-      .where('si.organization_id', req.organizationId)
+    // Get overdue invoices (the list's rule), in the same branch
+    const overdueStats = await whereInScope(db('supplier_invoices as si'), scope, 'si.branch_id')
+      .where('si.organization_id', scope.organizationId)
       .whereRaw(OVERDUE('si'), [today()])
       .select(
         db.raw('COUNT(*) as overdue_count'),

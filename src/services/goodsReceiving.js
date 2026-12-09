@@ -6,6 +6,7 @@
  */
 
 import { api } from "../api/client";
+import { withBranch } from "../utils/branchScope";
 import { createLogger } from "../utils/logger";
 
 const log = createLogger("goodsReceiving");
@@ -223,16 +224,9 @@ export const getGoodsReceiptsForPO = async (poId) => {
 /**
  * Get GRN statistics
  */
-export const getGRNStatistics = async (
-	organizationId,
-	branchId,
-	period = "month"
-) => {
+export const getGRNStatistics = async (branch = null, period = "month") => {
 	try {
-		const response = await api.get("/goods-receipts/statistics", {
-			branch_id: branchId,
-			period,
-		});
+		const response = await api.get("/goods-receipts/statistics", withBranch(branch, { period }));
 		return (
 			response.data || {
 				totalReceipts: 0,

@@ -39,7 +39,7 @@ import {
   nextDocumentNumber,
 } from '../utils/helpers.js';
 import { parseListQuery, parseStatusList, queryText, whereSearch } from '../utils/listQuery.js';
-import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
+import { reportScope, whereInScope, canSeeStockCost, seesEveryBranch } from '../services/reportAccess.js';
 import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { roundQuantity } from '../services/stockMovements.js';
 import { fromDb, toApi } from '../utils/moneyDb.js';
@@ -100,12 +100,15 @@ function countedQuantity(value) {
 const expectedHidden = (take) => Number(take.blind) === 1 && take.status === 'counting';
 
 /**
- * The stock take `id` of the organization, in the user's branch (any branch
- * of the organization for an admin); 404 otherwise.
+ * The stock take `id` of the organization, in the user's branch; 404
+ * otherwise. Any branch of the organization: to look at (`read`), for users
+ * who see every branch (the lists' rule, cloud phase 4); to change, for an
+ * admin.
  */
-async function findTake(conn, req, id) {
+async function findTake(conn, req, id, { read = false } = {}) {
   const query = conn('stock_takes').where({ id: String(id), organization_id: req.organizationId });
-  if (req.user.role !== 'admin') query.where('branch_id', req.branchId || '');
+  const anyBranch = read ? seesEveryBranch(req) : req.user.role === 'admin';
+  if (!anyBranch) query.where('branch_id', req.branchId || '');
   const take = await query.first();
   if (!take) throw new ApiError(404, 'NOT_FOUND', 'Stock take not found');
   return take;
@@ -325,7 +328,7 @@ router.post('/', requirePermission(COUNT), async (req, res, next) => {
 // GET /api/v1/stock-takes/:id - one stock take with its line summary
 router.get('/:id', requirePermission(COUNT, APPROVE), async (req, res, next) => {
   try {
-    const take = await findTake(db, req, req.params.id);
+    const take = await findTake(db, req, req.params.id, { read: true });
     res.json(successResponse(await takeForApi(db, req, take.id)));
   } catch (error) {
     handleRouteError(error, res, next);
@@ -339,7 +342,7 @@ router.get('/:id', requirePermission(COUNT, APPROVE), async (req, res, next) => 
 // units and sends the total in the smallest unit.
 router.get('/:id/lines', requirePermission(COUNT, APPROVE), async (req, res, next) => {
   try {
-    const take = await findTake(db, req, req.params.id);
+    const take = await findTake(db, req, req.params.id, { read: true });
     const list = parseListQuery(req.query);
     const hidden = expectedHidden(take);
     const showCost = canSeeStockCost(req) && !hidden;
