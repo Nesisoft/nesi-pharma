@@ -1,5 +1,6 @@
 import express from 'express';
-import db from '../config/database.js';
+import db, { isCloudServer } from '../config/database.js';
+import { currentPharmacy } from '../db/requestDatabase.js';
 import { authenticate } from '../middleware/auth.js';
 import { tenantIsolation } from '../middleware/tenant.js';
 // Each report needs the plan feature of the tab (or Dashboard part) that shows
@@ -42,6 +43,8 @@ import {
 } from '../services/salesMetrics.js';
 import { productStockLevels, byUrgency, SELLABLE_BATCH, EXPIRED_BATCH } from '../services/stockLevels.js';
 import { stockSettings } from '../services/stockSettings.js';
+import { branchesReport } from '../services/branchesReport.js';
+import { branchPcList } from '../services/branchJoin.js';
 
 const router = express.Router();
 
@@ -867,6 +870,28 @@ router.get(
         thresholdDays: days,
       },
     };
+  })
+);
+
+// GET /api/v1/reports/branches?period=month - every active branch side by
+// side (cloud phase 4 step 2, services/branchesReport.js): for users who may
+// see every branch, with the cloud's plan feature. On the cloud each branch
+// lists its PCs and when each was last heard from.
+router.get(
+  '/branches',
+  requireFeature('cloudSync'),
+  requirePermission('reports.view_all_branches'),
+  requirePermission('reports.view_basic'),
+  handle(async (req) => {
+    const window = periodWindow(req.query.period, 'month');
+    const report = await branchesReport(db, {
+      organizationId: req.organizationId,
+      window,
+      financial: canSeeFinancial(req),
+      stockCost: canSeeStockCost(req),
+      pcsOf: isCloudServer ? () => branchPcList(db, { pharmacy: currentPharmacy().pharmacy, organizationId: req.organizationId }) : null,
+    });
+    return { ...windowDates(window), ...report };
   })
 );
 
