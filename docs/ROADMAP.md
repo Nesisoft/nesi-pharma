@@ -683,6 +683,19 @@ Owner's decisions (2026-12-09), phase 4 (the owner's online view and reports acr
     Adurofie closed there, or its licence not activated).
   - Choosing a branch's name shows that branch's own reports (the picker moves to it).
   - It needs the plan's Cloud Sync (as everything on the cloud).
+- **The branch picker on the lists** (phase 4 step 3, first part done; `src/hooks/useListBranch.js`):
+  - On the cloud, the same users get a Branch picker on Sales History, Inventory, Stock History,
+    Cash Reconciliation, Expiry Alerts and Low Stock Alerts: one branch at a time, their own by
+    default (marked "yours"), the choice shared by the lists and kept for the next visit (the
+    Dashboard and Reports keep theirs).
+  - While another branch is shown the page only shows: refunds, adding, adjusting and holding
+    stock, the user's own till, closing and reviewing tills, and disposing, discounting or
+    returning expiring stock are hidden, with a line saying changes are made at that branch.
+  - A receipt of another branch's sale and another branch's tills now open to those users (as
+    their lists did); before, another branch's tills opened to anyone allowed to see every till
+    of their own branch.
+  - Still to do (second part): the purchasing lists (orders, goods receiving, supplier
+    invoices and returns, the payables aging), prescriptions, expenses and stock takes.
 
 ## 9. Electron vs Tauri vs Kotlin
 

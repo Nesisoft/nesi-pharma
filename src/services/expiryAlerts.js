@@ -34,18 +34,22 @@ export const EXPIRY_RANGE_DAYS = {
 	[EXPIRY_RANGES.UPCOMING]: 90,
 };
 
+// ?branch_id= only for another branch (null: the user's own, the server's choice)
+const withBranch = (branch, params = {}) => (branch ? { ...params, branch_id: branch } : params);
+
 /**
- * Get all expiring/expired inventory items
+ * Get all expiring/expired inventory items. `branch`: another branch to look
+ * at (cloud phase 4), or null for the user's own.
  */
-export const getExpiryAlerts = async (branchId, options = {}) => {
+export const getExpiryAlerts = async (branch, options = {}) => {
 	try {
 		const { range = "all", searchTerm, includeZeroStock = false } = options;
 
-		const response = await api.get("/alerts/expiry", {
+		const response = await api.get("/alerts/expiry", withBranch(branch, {
 			range,
 			search: searchTerm,
 			include_zero_stock: includeZeroStock,
-		});
+		}));
 
 		return response.data || [];
 	} catch (error) {
@@ -55,11 +59,11 @@ export const getExpiryAlerts = async (branchId, options = {}) => {
 };
 
 /**
- * Get expiry summary stats
+ * Get expiry summary stats (`branch` as for getExpiryAlerts)
  */
-export const getExpirySummary = async () => {
+export const getExpirySummary = async (branch = null) => {
 	try {
-		const response = await api.get("/alerts/expiry/summary");
+		const response = await api.get("/alerts/expiry/summary", withBranch(branch));
 		return (
 			response.data || {
 				expired: { count: 0, value: 0, units: 0 },

@@ -175,7 +175,8 @@ describe('Low Stock Alerts page', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Critical (1)' }));
     await waitFor(() =>
-      expect(getLowStockAlerts).toHaveBeenLastCalledWith('b1', { status: 'critical', searchTerm: '' })
+      // null: the user's own branch (the server picks it)
+      expect(getLowStockAlerts).toHaveBeenLastCalledWith(null, { status: 'critical', searchTerm: '' })
     );
   });
 

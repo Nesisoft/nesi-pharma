@@ -273,3 +273,47 @@ describe('Every branch together', () => {
     await check(403);
   });
 });
+
+describe('One branch at a time: what the lists open', () => {
+  it("opens another branch's receipts and tills to users who may see every branch", async () => {
+    const stamp = new Date().toISOString();
+    const till = {
+      id: helpers.generateId(),
+      session_number: 'CS-OTHER-READ',
+      branch_id: other.id,
+      user_id: t.users.cashier.id,
+      opening_balance: 0,
+      status: 'open',
+      opened_at: stamp,
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    await t.db('cash_sessions').insert(till);
+    const sale = docs.other.sale.id;
+    const tillIds = async () =>
+      (await t.request('GET', withBranch('/cash-sessions', other.id), { as: 'pharmacist' })).body.data.map((row) => row.id);
+    const status = async (url) => (await t.request('GET', url, { as: 'pharmacist' })).status;
+
+    // Every till of their own branch is not every branch's
+    await t.setPermission('pharmacist', 'cash_sessions.view_all', 1);
+    try {
+      assert.equal(await status(`/sales/${sale}/receipt`), 404);
+      assert.equal(await status(`/sales/${sale}`), 404);
+      assert.ok(!(await tillIds()).includes(till.id), 'another branch asked for: their own branch');
+      assert.equal(await status(`/cash-sessions/${till.id}`), 404);
+
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 1);
+      assert.equal(await status(`/sales/${sale}/receipt`), 200);
+      assert.equal(await status(`/sales/${sale}`), 200);
+      assert.deepEqual(await tillIds(), [till.id]);
+      assert.equal(await status(`/cash-sessions/${till.id}`), 200);
+      assert.equal(await status(withBranch('/cash-sessions/stats', other.id)), 200);
+      // Looking is not changing: another branch's till stays closed to them
+      const close = await t.request('POST', `/cash-sessions/${till.id}/close`, { as: 'pharmacist', body: { closing_balance: 0 } });
+      assert.equal(close.status, 403, JSON.stringify(close.body));
+    } finally {
+      await t.setPermission('pharmacist', 'reports.view_all_branches', 0);
+      await t.setPermission('pharmacist', 'cash_sessions.view_all', 0);
+    }
+  });
+});

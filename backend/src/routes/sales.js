@@ -42,7 +42,7 @@ import {
 } from "../utils/listQuery.js";
 import { findTillSession } from "../services/cashSessions.js";
 import { whereCounted, TAKINGS_MONEY, paymentsToApi } from "../services/salesMetrics.js";
-import { reportScope, canSeeStockCost } from "../services/reportAccess.js";
+import { reportScope, canSeeStockCost, seesEveryBranch } from "../services/reportAccess.js";
 import { windowDates, PERIOD_LABELS } from "../services/reportPeriods.js";
 import {
 	SALE_STATUSES,
@@ -432,8 +432,8 @@ router.get("/pos-products", requirePermission("pos.access", "prescriptions.view"
 });
 
 // Who may open one sale (details, receipt): the sales of the organization,
-// in the user's own branch unless they are an admin (or have no branch, as
-// in reports), and only their own sales without sales.view_all or
+// in the user's own branch unless they may see every branch (admins and
+// reports.view_all_branches) or have no branch, as in reports, and only their own sales without sales.view_all or
 // sales.process_refund (refunds open any sale of the branch). Anything else
 // answers 404, so sale ids can't be probed.
 const SALE_READ_PERMISSIONS = ["sales.view", "sales.view_all", "sales.process_refund", "pos.access"];
@@ -443,7 +443,9 @@ function visibleSale(req) {
 		.join("branches as b", "s.branch_id", "b.id")
 		.where("s.id", req.params.id)
 		.where("b.organization_id", req.organizationId);
-	if (req.branchId && req.user.role !== "admin") {
+	// Another branch's sale: for users who may see every branch (its list
+	// is open to them too, reportScope)
+	if (req.branchId && !seesEveryBranch(req)) {
 		query.where("s.branch_id", req.branchId);
 	}
 	if (!hasPermission(req, "sales.view_all") && !hasPermission(req, "sales.process_refund")) {

@@ -4,6 +4,8 @@ import { Search, Package, AlertCircle, AlertTriangle, TrendingDown, ShoppingCart
 import { useAuth } from '@/hooks/useAuth';
 import { useFeature } from '@/hooks/useFeature';
 import { FEATURES } from '@/config/features';
+import { useListBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import {
   getLowStockAlerts,
   getLowStockSummary,
@@ -66,6 +68,9 @@ const getStockBar = (current, reorderLevel) => {
 
 export const LowStockAlerts = () => {
   const { branchId, hasPermission } = useAuth();
+  // On the cloud: another branch's shortages, to look at (null: the user's own)
+  const listBranch = useListBranch();
+  const viewBranch = listBranch.branch;
   const { isEnabled: lowStockAlertsEnabled, loading: featureLoading } = useFeature(FEATURES.MODULES.LOW_STOCK_ALERTS);
   // Restock costs come from cost prices
   const canSeeCost = hasPermission('reports.view_financial', 'inventory.view_cost_prices');
@@ -75,19 +80,20 @@ export const LowStockAlerts = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [reorderList, setReorderList] = useState([]);
-  const loadKey = `${branchId}|${selectedStatus}|${searchTerm}`;
+  const loadKey = `${branchId}|${viewBranch}|${selectedStatus}|${searchTerm}`;
   const [loadedKey, setLoadedKey] = useState(null);
   const loading = loadedKey !== loadKey;
 
   // The server picks the branch (a user without one gets every branch of the
   // pharmacy), so the alerts load without a branch too
   useEffect(() => {
+    if (!listBranch.ready) return undefined;
     let cancelled = false;
-    const key = `${branchId}|${selectedStatus}|${searchTerm}`;
+    const key = `${branchId}|${viewBranch}|${selectedStatus}|${searchTerm}`;
     Promise.allSettled([
-      getLowStockAlerts(branchId, { status: selectedStatus, searchTerm }),
-      getLowStockSummary(branchId),
-      generateReorderList(branchId),
+      getLowStockAlerts(viewBranch, { status: selectedStatus, searchTerm }),
+      getLowStockSummary(viewBranch),
+      generateReorderList(viewBranch),
     ]).then(([alertsResult, summaryResult, reorderResult]) => {
       if (cancelled) return;
       setAlerts(alertsResult.status === 'fulfilled' ? alertsResult.value : []);
@@ -103,7 +109,7 @@ export const LowStockAlerts = () => {
     return () => {
       cancelled = true;
     };
-  }, [branchId, selectedStatus, searchTerm]);
+  }, [branchId, viewBranch, listBranch.ready, selectedStatus, searchTerm]);
 
   const columns = [
     {
@@ -194,12 +200,20 @@ export const LowStockAlerts = () => {
 
   return (
     <div>
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Low Stock Alerts</h1>
-        <p className="text-slate-600 dark:text-slate-300 mt-1">
-          Products at or below their reorder level, counting only stock that can be sold (not expired)
-        </p>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Low Stock Alerts</h1>
+          <p className="text-slate-600 dark:text-slate-300 mt-1">
+            Products at or below their reorder level, counting only stock that can be sold (not expired)
+          </p>
+        </div>
+        <ListBranchPicker {...listBranch} />
       </div>
+      {listBranch.otherBranch && (
+        <div className="mb-6">
+          <OtherBranchNotice branch={listBranch.otherBranch} what="stock" />
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className={`grid grid-cols-1 ${canSeeCost ? 'md:grid-cols-4' : 'md:grid-cols-3'} gap-4 mb-6`}>

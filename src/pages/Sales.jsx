@@ -8,6 +8,8 @@ import api from '@/api/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
+import { useListBranch, withBranch } from '@/hooks/useListBranch';
+import { ListBranchPicker, OtherBranchNotice } from '@/components/reports/ReportBranchPicker';
 import { generateReceiptData, printReceipt, formatCurrency, formatReceiptDate } from '@/services/receipt';
 import { getSaleForRefund, processRefund, previewRefund, refundCashPaidOut, REFUND_REASONS, REFUND_REASON_LABELS } from '@/services/returns';
 import { SupervisorApproval } from '@/components/common/SupervisorApproval';
@@ -102,6 +104,10 @@ const storeCreditPaid = (sale) =>
 
 export const Sales = () => {
     const { userId, branchId, organizationId } = useAuth();
+    // On the cloud: another branch's sales, to look at (null: the user's own)
+    const listBranch = useListBranch();
+    const viewBranch = listBranch.branch;
+    const otherBranch = listBranch.otherBranch;
     const { hasSalesRefund, hasCustomers } = useFeatures();
     // Refunds locked: which plan includes them, or that they are switched off
     const refundHint = useUpgradeHint('salesRefund', { active: !hasSalesRefund });
@@ -200,13 +206,13 @@ export const Sales = () => {
         const request = ++listRequest.current;
         setLoading(true);
         try {
-            const response = await api.get('/sales', {
+            const response = await api.get('/sales', withBranch(viewBranch, {
                 page,
                 limit: PAGE_SIZE,
                 period,
                 status: statusFilter === 'all' ? undefined : statusFilter,
                 search: search || undefined,
-            });
+            }));
             if (request !== listRequest.current) return;
             setSales((response.data || []).map((sale) => ({
                 ...sale,
@@ -220,7 +226,7 @@ export const Sales = () => {
         } finally {
             if (request === listRequest.current) setLoading(false);
         }
-    }, [page, period, statusFilter, search]);
+    }, [page, period, statusFilter, search, viewBranch]);
 
     // The cards: the period's totals by the Reports rules (GET /sales/summary,
     // at most 92 days, so none for "All Time")
@@ -231,22 +237,27 @@ export const Sales = () => {
             return;
         }
         try {
-            const response = await api.get('/sales/summary', { period });
+            const response = await api.get('/sales/summary', withBranch(viewBranch, { period }));
             if (request === summaryRequest.current) setSummary(response.data || null);
         } catch (error) {
             if (request !== summaryRequest.current) return;
             console.error('Error loading the sales totals:', error);
             setSummary(null);
         }
-    }, [period]);
+    }, [period, viewBranch]);
 
     useEffect(() => {
-        if (branchId) loadList();
-    }, [branchId, loadList]);
+        if (branchId && listBranch.ready) loadList();
+    }, [branchId, listBranch.ready, loadList]);
 
     useEffect(() => {
-        if (branchId) loadSummary();
-    }, [branchId, loadSummary]);
+        if (branchId && listBranch.ready) loadSummary();
+    }, [branchId, listBranch.ready, loadSummary]);
+
+    const chooseBranch = (value) => {
+        listBranch.setBranch(value);
+        setPage(1);
+    };
 
     // After a refund: the sale's status and the totals changed
     const loadSales = () => Promise.all([loadList(), loadSummary()]);
@@ -556,7 +567,8 @@ export const Sales = () => {
                         }}
                         title="Print Receipt"
                     />
-                    {row.status === 'completed' && hasSalesRefund && (
+                    {/* Another branch's sales are only looked at: refunds are made there */}
+                    {row.status === 'completed' && hasSalesRefund && !otherBranch && (
                         <Button
                             size="sm"
                             variant="ghost"
@@ -566,7 +578,7 @@ export const Sales = () => {
                             className="text-orange-600 hover:text-orange-700 hover:bg-orange-50"
                         />
                     )}
-                    {row.status === 'completed' && !hasSalesRefund && (
+                    {row.status === 'completed' && !hasSalesRefund && !otherBranch && (
                         <Button
                             size="sm"
                             variant="ghost"
@@ -583,16 +595,24 @@ export const Sales = () => {
 
     return (
         <div>
-            <div className="mb-6">
-                <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Sales History</h1>
-                <p className="text-slate-600 dark:text-slate-300 mt-1">View and manage your sales transactions</p>
+            <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+                <div>
+                    <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Sales History</h1>
+                    <p className="text-slate-600 dark:text-slate-300 mt-1">View and manage your sales transactions</p>
+                </div>
+                <ListBranchPicker {...listBranch} setBranch={chooseBranch} />
             </div>
+            {otherBranch && (
+                <div className="mb-6">
+                    <OtherBranchNotice branch={otherBranch} what="sales" />
+                </div>
+            )}
 
             {/* Summary Cards: the period's totals from the server, by the Reports rules */}
             {summary ? (
                 <>
                     <p className="text-sm text-slate-500 dark:text-slate-400 mb-2">
-                        {periodLabel}: {summary.own ? 'your sales, and the refunds you gave' : 'all sales in this branch'}
+                        {periodLabel}: {summary.own ? 'your sales, and the refunds you gave' : `all sales in ${otherBranch ? otherBranch.name : 'this branch'}`}
                     </p>
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
                         <Card className="bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800">
@@ -692,11 +712,11 @@ export const Sales = () => {
                     </div>
                     <ExportButton
                         fetchRows={() =>
-                            fetchAllRows('/sales', {
+                            fetchAllRows('/sales', withBranch(viewBranch, {
                                 period,
                                 status: statusFilter === 'all' ? undefined : statusFilter,
                                 search: search || undefined,
-                            }, { mapRow: (sale) => ({ ...sale, itemCount: sale.item_count || 0 }) })
+                            }), { mapRow: (sale) => ({ ...sale, itemCount: sale.item_count || 0 }) })
                         }
                         columns={[
                             { key: 'sale_number', header: 'Receipt No.' },
