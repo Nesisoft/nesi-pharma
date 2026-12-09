@@ -35,7 +35,7 @@ const DEVICE_ID = /^[0-9a-zA-Z-]{8,64}$/;
 // Not a refusal: the PC keeps its join going (services/cloudLink.js)
 export const JOIN_UNDER_WAY = 'JOIN_UNDER_WAY';
 
-function checkDeviceId(deviceId) {
+export function checkDeviceId(deviceId) {
   if (!DEVICE_ID.test(String(deviceId ?? ''))) throw new ApiError(400, 'VALIDATION_ERROR', "The PC's device id is missing or can't be one");
   return String(deviceId);
 }

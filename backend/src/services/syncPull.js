@@ -29,7 +29,9 @@
  *
  * The cursor is "tx:seq", the last outbox row the PC has been handed (rows
  * it doesn't get count as handed); it starts empty, from the beginning: the
- * PC's data is the copy the cloud started from.
+ * main PC's data is the copy the cloud started from. A PC that joined from
+ * the cloud (a new branch's) starts from its first copy's cursor
+ * (services/firstCopy.js).
  *
  * Pruning keeps what this reads: each row's latest entry in (tx, seq) order of
  * each origin (services/outboxPruning.js).
