@@ -489,6 +489,23 @@ describe("A new branch's PC joining from the cloud", { skip: postgresOnly('the c
     }
   });
 
+  it("shows each branch's PCs on the Branches report, and when the cloud last heard from them", async () => {
+    const { status, body } = await call('GET', '/reports/branches?period=today', { token: adminToken });
+    assert.equal(status, 200, JSON.stringify(body));
+    const row = (name) => body.data.branches.find((branch) => branch.name === name);
+    // Old is switched off: not listed
+    assert.equal(row('Old'), undefined);
+    // Kumasi's PC said hello with its token
+    assert.deepEqual(row('Kumasi').pcs.map((pc) => pc.name), ['KUMASI-PC']);
+    assert.ok(!Number.isNaN(Date.parse(row('Kumasi').pcs[0].lastSeenAt)), JSON.stringify(row('Kumasi').pcs));
+    // The main PC writes for Main and hasn't been heard from here; Tamale works on the cloud
+    assert.deepEqual(row('Main').pcs, [{ name: 'MAIN-DESK', lastSeenAt: null }]);
+    assert.deepEqual(row('Tamale').pcs, []);
+    // Kumasi's stock came with the first copy: the report reads the cloud's copy of it
+    assert.ok(row('Kumasi').stock.retailValue > 0, JSON.stringify(row('Kumasi').stock));
+    assert.equal((await call('GET', '/reports/branches', { token: cashierToken })).status, 403);
+  });
+
   it("keeps the branches' PCs and codes to signed-in administrators", async () => {
     assert.equal((await call('GET', '/branches/pcs')).status, 401);
     assert.equal((await call('POST', `/branches/${ids.Tema}/pc-code`, { body: {} })).status, 401);

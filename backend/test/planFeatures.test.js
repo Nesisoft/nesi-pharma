@@ -63,6 +63,8 @@ describe('Plan features on the server', () => {
       ['GET', '/reports/period-comparison'],
       ['GET', '/reports/daily-trend'],
       ['GET', '/reports/fefo-recommendations'],
+      // Every branch side by side: the cloud edition's (Cloud Sync)
+      ['GET', '/reports/branches'],
     ]) {
       await refused(method, path, method === 'GET' ? undefined : {});
     }

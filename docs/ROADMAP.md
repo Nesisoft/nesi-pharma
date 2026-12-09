@@ -670,6 +670,19 @@ Owner's decisions (2026-12-09), phase 4 (the owner's online view and reports acr
     is refused on a list. Changing another branch's records stays the administrators' (and on a
     branch's PC, nobody's).
   - Desktop PCs show no picker: a branch's PC holds only its own branch's records.
+- **The Branches report** (phase 4 step 2, done; `backend/src/services/branchesReport.js`,
+  `GET /reports/branches`, `src/components/reports/BranchesReport.jsx`):
+  - On the cloud, the same users see a Branches tab first on Reports: every active branch side
+    by side for the period, with a row adding them up. Each branch's sales, gross, refunds and
+    net, its profit and margin (with "View Financial Reports"), its sellable stock at selling
+    price (and at cost, for those who may see costs), how many products are low or out of stock
+    at that branch, and its open tills. Each figure equals what that branch's own reports show.
+  - Each branch says who keeps its figures: its PC, and how long ago the cloud last heard from
+    it, or "Works on the cloud" for a branch without a PC. A PC not heard from for over an hour
+    is marked and named above the table (its latest sales may not be there yet: no internet,
+    Adurofie closed there, or its licence not activated).
+  - Choosing a branch's name shows that branch's own reports (the picker moves to it).
+  - It needs the plan's Cloud Sync (as everything on the cloud).
 
 ## 9. Electron vs Tauri vs Kotlin
 

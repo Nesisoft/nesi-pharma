@@ -339,7 +339,24 @@ export const getProductPerformanceMetrics = async (
 	}
 };
 
+/**
+ * The Branches report (cloud phase 4 step 2): every active branch side by
+ * side for the period, with the totals and, on the cloud, each branch's PCs:
+ * { from, to, branches: [{ id, name, code, sales, stock, openTills, pcs }],
+ * totals, quietAfterMinutes }. For admins and reports.view_all_branches.
+ */
+export const getBranchesReport = async (period = "month") => {
+	try {
+		const response = await api.get("/reports/branches", { period });
+		return response.data || null;
+	} catch (error) {
+		log.error("Error getting the branches report:", error);
+		throw error;
+	}
+};
+
 export default {
+	getBranchesReport,
 	getSalesSummary,
 	getTopSellingProducts,
 	getLowStockReport,

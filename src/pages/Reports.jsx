@@ -16,6 +16,7 @@ import {
   Archive,
   Tag,
   RotateCcw,
+  Store,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useFeatures } from '@/hooks/useFeatures';
@@ -33,7 +34,9 @@ import {
   getBatchWiseStockReport,
   getPeriodComparisonReport,
   getDeadStockReport,
+  getBranchesReport,
 } from '@/services/reports';
+import BranchesReport from '@/components/reports/BranchesReport';
 import { formatCurrency } from '@/services/receipt';
 import { useNavigate } from 'react-router-dom';
 import { useUpgradeHint } from '@/hooks/useUpgradeHint';
@@ -180,6 +183,7 @@ export const Reports = () => {
     hasInventoryReports,
     hasPeriodComparison,
     hasSalesAnalytics,
+    isFeatureEnabled,
   } = useFeatures();
   // The Product Performance tab needs Advanced Reporting: which plan has it
   const advancedHint = useUpgradeHint('advancedReporting', {
@@ -219,6 +223,9 @@ export const Reports = () => {
   const [comparePeriod, setComparePeriod] = useState('week');
   const [compareTo, setCompareTo] = useState('previous');
   const [deadStockThreshold, setDeadStockThreshold] = useState(90);
+  // Every branch side by side (the cloud, for users who may see every branch)
+  const showBranches = reportBranch.canPick && canBasic && isFeatureEnabled('cloudSync');
+  const [branchesReport, setBranchesReport] = useState(null);
 
   // Each report loads on its own: one the user may not see is not asked
   // for, and one that fails leaves the others on the page. The server picks
@@ -325,7 +332,33 @@ export const Reports = () => {
     };
   }, [scope, reportBranch.ready, canDeadStock, hasInventoryReports, deadStockThreshold, refreshCount]);
 
+  useEffect(() => {
+    if (!showBranches) return undefined;
+    let cancelled = false;
+    getBranchesReport(period)
+      .then((data) => {
+        if (!cancelled) setBranchesReport(data);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error('Error loading the branches report:', error);
+        setBranchesReport(null);
+        toast.error('Could not load the branches report');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showBranches, period, refreshCount]);
+
+  // A branch chosen in the Branches report: its own reports
+  const showBranch = (id) => {
+    reportBranch.setBranch(id);
+    setActiveTab('sales');
+  };
+
   const tabs = [
+    // The owner's overview first, on the cloud
+    ...(showBranches ? [{ id: 'branches', label: 'Branches', icon: Store }] : []),
     ...(canBasic || canAdvanced || canFinancial ? [{ id: 'sales', label: 'Sales Analytics', icon: BarChart3 }] : []),
     ...(canStock || canStockValue || canDeadStock ? [{ id: 'inventory', label: 'Inventory Reports', icon: Package }] : []),
     ...(canAdvanced ? [{ id: 'comparison', label: 'Period Comparison', icon: ArrowLeftRight }] : []),
@@ -413,6 +446,19 @@ export const Reports = () => {
             )}
           </div>
         </Card>
+      )}
+
+      {/* Branches Tab */}
+      {currentTab === 'branches' && (
+        <div className="space-y-6">
+          {branchesReport ? (
+            <BranchesReport report={branchesReport} onShow={showBranch} />
+          ) : (
+            <Card>
+              <p className="text-sm text-slate-500 dark:text-slate-400">The branches report isn&apos;t here yet. Choose Refresh to try again.</p>
+            </Card>
+          )}
+        </div>
       )}
 
       {/* Sales Analytics Tab */}

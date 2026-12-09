@@ -1056,6 +1056,17 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
     `isCloud()` with that permission and more than one active branch; All branches first, the
     choice kept in localStorage `report_branch`; pages wait for its `ready`). Desktop PCs show no
     picker: a branch's PC holds only its own branch's records.
+  - The Branches report (cloud phase 4 step 2, `GET /reports/branches?period=`,
+    `services/branchesReport.js`; plan feature cloudSync, `reports.view_all_branches` and
+    `reports.view_basic`): each active branch's `salesTotals`, sellable stock value (the
+    inventory-value rules), low and out-of-stock counts from that branch's
+    `productStockLevels`, and open tills, with totals (the stock alerts counted at each branch).
+    Profit needs `canSeeFinancial`, stock at cost `canSeeStockCost`. On the cloud each branch
+    lists its PCs from the directory (`branchPcList`: `lastSeenAt`, written at most once a
+    minute); `asOf` is the server's time, so "ago" uses one clock. Off the cloud `pcs` is null.
+    A new figure there must equal the branch's own report (`backend/test/branchesReport.test.js`
+    compares them). The app's tab is `BranchesReport` on Reports, first, when
+    `useReportBranch().canPick` and the plan has Cloud Sync; a branch's name picks it.
   - Low stock is per product on sellable stock (active, unexpired batches of active
     products that have had stock): out = 0, critical = at most 25% of the reorder level,
     low = at most the reorder level; a reorder level of 0 means "warn only when it runs out".

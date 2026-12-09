@@ -29,6 +29,8 @@ const ALL_REPORTS = {
   hasInventoryReports: true,
   hasPeriodComparison: true,
   hasSalesAnalytics: true,
+  // The cloud's (Cloud Sync): the Branches report
+  isFeatureEnabled: (feature) => feature === 'cloudSync',
 };
 vi.mock('@/hooks/useFeatures', () => ({
   useFeatures: () => features.current,
@@ -53,6 +55,7 @@ vi.mock('@/services/reports', () => ({
   getBatchWiseStockReport: vi.fn(),
   getPeriodComparisonReport: vi.fn(),
   getDeadStockReport: vi.fn(),
+  getBranchesReport: vi.fn(),
 }));
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 // On the cloud, users who may see every branch pick the branch (cloud phase 4)
@@ -82,7 +85,33 @@ const periodStats = (label, netRevenue, extra = {}) => ({
   ...extra,
 });
 
+// The Branches report at 10:00 on the cloud's clock: Kumasi's PC last heard
+// from 5 minutes before, Tamale's 3 hours before; Main works on the cloud
+const branchesAnswer = (financial = true) => {
+  const sales = (transactions, gross, refunds) => ({
+    transactions,
+    grossSales: gross,
+    refunds,
+    netSales: gross - refunds,
+    ...(financial ? { profit: (gross - refunds) / 2, profitMargin: '50.0' } : {}),
+  });
+  const stock = (retailValue, lowStock, outOfStock) => ({ retailValue, ...(financial ? { costValue: retailValue / 2 } : {}), lowStock, outOfStock });
+  return {
+    from: '2026-11-10',
+    to: '2026-12-09',
+    asOf: '2026-12-09T10:00:00.000Z',
+    quietAfterMinutes: 60,
+    branches: [
+      { id: 'b2', name: 'Kumasi', code: 'KSI', sales: sales(4, 100, 10), stock: stock(500, 2, 1), openTills: 1, pcs: [{ name: 'KUMASI-PC', lastSeenAt: '2026-12-09T09:55:00.000Z' }] },
+      { id: 'b1', name: 'Main', code: 'MAI', sales: sales(6, 300, 0), stock: stock(900, 0, 0), openTills: 0, pcs: [] },
+      { id: 'b3', name: 'Tamale', code: null, sales: sales(1, 20, 0), stock: stock(80, 1, 0), openTills: 0, pcs: [{ name: 'TAMALE-PC', lastSeenAt: '2026-12-09T07:00:00.000Z' }] },
+    ],
+    totals: { sales: sales(11, 420, 10), stock: stock(1480, 3, 1), openTills: 1 },
+  };
+};
+
 function mockReports() {
+  reports.getBranchesReport.mockResolvedValue(branchesAnswer());
   reports.getSalesSummary.mockResolvedValue({
     totalRevenue: 40,
     totalRefunds: 15,
@@ -357,6 +386,7 @@ describe('Reports page', () => {
         hasInventoryReports: false,
         hasPeriodComparison: false,
         hasSalesAnalytics: false,
+        isFeatureEnabled: () => false,
       };
       getCurrentLicense.mockResolvedValue({
         licensed: true,
@@ -436,6 +466,46 @@ describe('Reports page', () => {
       await waitFor(() => expect(reports.getPeriodComparisonReport).toHaveBeenLastCalledWith('b2', 'week', 'previous'));
     });
 
+    it("opens on every branch side by side, and shows a branch's own reports when chosen", async () => {
+      cloud.on = true;
+      auth.isAdmin = true;
+      renderReports();
+      const table = await screen.findByRole('table');
+      expect(reports.getBranchesReport).toHaveBeenCalledWith('month');
+      const rows = within(table).getAllByRole('row');
+      // Head, three branches, the totals
+      expect(rows).toHaveLength(5);
+      expect(within(rows[1]).getByRole('button', { name: 'Kumasi' })).toBeInTheDocument();
+      expect(within(rows[1]).getByText('KUMASI-PC')).toBeInTheDocument();
+      expect(within(rows[1]).getByText('heard from 5 min ago')).toBeInTheDocument();
+      expect(within(rows[2]).getByText('Works on the cloud')).toBeInTheDocument();
+      expect(within(rows[3]).getByText('heard from 3 h ago')).toBeInTheDocument();
+      expect(within(rows[4]).getByText('All branches')).toBeInTheDocument();
+      expect(within(rows[4]).getByText('GHS 410.00')).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: 'Profit' })).toBeInTheDocument();
+      // A PC quiet for over an hour is named
+      expect(screen.getByText(/Not heard from for over 60 minutes: Tamale\./)).toBeInTheDocument();
+
+      fireEvent.click(within(rows[1]).getByRole('button', { name: 'Kumasi' }));
+      await waitFor(() => expect(reports.getSalesSummary).toHaveBeenLastCalledWith('b2', 'month'));
+      expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveValue('b2');
+      expect(await screen.findByText('Gross Sales')).toBeInTheDocument();
+
+      fireEvent.change(screen.getByDisplayValue('Last 30 Days'), { target: { value: 'week' } });
+      await waitFor(() => expect(reports.getBranchesReport).toHaveBeenLastCalledWith('week'));
+    });
+
+    it('leaves profit and stock at cost out when the server does', async () => {
+      cloud.on = true;
+      auth.permissions = [...ROLE_DEFAULT_PERMISSIONS.pharmacist, 'reports.view_all_branches'];
+      reports.getBranchesReport.mockResolvedValue(branchesAnswer(false));
+      renderReports();
+      await screen.findByRole('table');
+      expect(screen.queryByRole('columnheader', { name: 'Profit' })).toBeNull();
+      expect(screen.queryByRole('columnheader', { name: 'Stock at cost' })).toBeNull();
+      expect(screen.getByRole('columnheader', { name: 'Stock value' })).toBeInTheDocument();
+    });
+
     it('keeps a user who may not see every branch on their own', async () => {
       cloud.on = true;
       auth.permissions = ROLE_DEFAULT_PERMISSIONS.accountant;
@@ -444,6 +514,8 @@ describe('Reports page', () => {
       expect(reports.getSalesSummary).toHaveBeenCalledWith(null, 'month');
       expect(screen.queryByRole('combobox', { name: 'Branch' })).toBeNull();
       expect(listActiveBranches).not.toHaveBeenCalled();
+      expect(reports.getBranchesReport).not.toHaveBeenCalled();
+      expect(screen.queryByText('Branches')).toBeNull();
     });
   });
 });
