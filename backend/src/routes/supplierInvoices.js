@@ -8,8 +8,8 @@ import { generateId, now, today, successResponse, errorResponse, paginatedRespon
 import { toPesewas, sum, formatPlain } from '../constants/money.js';
 import { fromDb, fromDbOr0, fromDbSum, toDb, toApi, rowToApi, rowsToApi, moneySql, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
-import { reportScope, whereInScope } from '../services/reportAccess.js';
-import { writeBranch } from '../services/branchWrites.js';
+import { reportScope, whereInScope, whereVisibleBranch } from '../services/reportAccess.js';
+import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { assertOwnRecords, assertLinesOf } from '../services/ownRecords.js';
 import { AGING_BUCKETS, buildAging, agingRowToApi, supplierCredits } from '../services/payables.js';
 
@@ -181,7 +181,7 @@ router.get('/aging', requirePermission('supplier_invoices.view'), async (req, re
 // GET /api/v1/supplier-invoices/:id
 router.get('/:id', requirePermission('supplier_invoices.view'), async (req, res, next) => {
   try {
-    const invoice = await db('supplier_invoices as si')
+    const invoice = await whereVisibleBranch(db('supplier_invoices as si'), req, 'si.branch_id')
       .join('suppliers as s', 'si.supplier_id', 's.id')
       .where('si.id', req.params.id)
       .where('si.organization_id', req.organizationId)
@@ -262,6 +262,13 @@ router.post('/', requirePermission('supplier_invoices.manage'), async (req, res,
 
     // The user's own branch; another one only for an admin (services/branchWrites.js)
     const targetBranch = await writeBranch(db, req, branch_id);
+    // A receipt is invoiced in its own branch
+    if (grn_id) {
+      const receipt = await db('goods_receipts').where({ id: String(grn_id), organization_id: req.organizationId }).first('branch_id');
+      if (receipt && receipt.branch_id !== targetBranch) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'This goods receipt is for another branch: invoice it there.');
+      }
+    }
 
     const invoice = await db.transaction(async trx => {
       const supplier = await trx('suppliers')
@@ -350,6 +357,7 @@ router.post('/:id/post', requirePermission('supplier_invoices.manage'), async (r
       if (!invoice) {
         throw new ApiError(404, 'NOT_FOUND', 'Invoice not found');
       }
+      await assertBranchWritable(trx, req, invoice.branch_id, 'This invoice belongs to another branch: change it there.');
 
       // Flip draft -> posted first so the account is only charged once
       const flipped = await trx('supplier_invoices').where('id', id).where('status', 'draft').update({
@@ -413,6 +421,7 @@ router.post('/:id/cancel', requirePermission('supplier_invoices.void'), async (r
       if (!invoice) {
         throw new ApiError(404, 'NOT_FOUND', 'Invoice not found');
       }
+      await assertBranchWritable(trx, req, invoice.branch_id, 'This invoice belongs to another branch: change it there.');
 
       if (!['draft', 'posted', 'partial'].includes(invoice.status)) {
         throw new ApiError(400, 'INVALID_STATUS', `Cannot cancel ${invoice.status} invoices`);
@@ -482,6 +491,7 @@ router.put('/:id/void', requirePermission('supplier_invoices.void'), async (req,
       if (!invoice) {
         throw new ApiError(404, 'NOT_FOUND', 'Invoice not found');
       }
+      await assertBranchWritable(trx, req, invoice.branch_id, 'This invoice belongs to another branch: change it there.');
 
       if (invoice.status === 'draft') {
         throw new ApiError(400, 'INVALID_STATUS', 'Cannot void draft invoices. Use cancel instead.');

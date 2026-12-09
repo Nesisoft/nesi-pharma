@@ -8,8 +8,8 @@ import { generateId, now, successResponse, errorResponse, paginatedResponse, nex
 import { toPesewas, multiply, sum, formatPlain } from '../constants/money.js';
 import { fromDbSum, toDb, toApi, rowToApi, rowsToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { parseListQuery, applySort, parseStatusList, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
-import { reportScope, whereInScope } from '../services/reportAccess.js';
-import { writeBranch } from '../services/branchWrites.js';
+import { reportScope, whereInScope, whereVisibleBranch } from '../services/reportAccess.js';
+import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { linePack, packColumns, assertWholePacks } from '../services/productPacks.js';
 import { assertOwnRecords } from '../services/ownRecords.js';
 
@@ -171,7 +171,9 @@ router.get('/statistics', requirePermission('purchasing.view', 'reports.view_bas
 // GET /api/v1/purchase-orders/pending-receiving - Get POs pending goods receipt
 router.get('/pending-receiving', requirePermission('purchasing.view', 'goods_receipts.manage'), async (req, res, next) => {
   try {
-    const { branch_id } = req.query;
+    // The lists' branch: the user's own (where goods are received), another
+    // for users who see every branch
+    const scope = await reportScope(db, req, 'purchase orders');
 
     // Build subquery for item counts
     const itemCountsSubquery = db('purchase_order_items')
@@ -184,12 +186,9 @@ router.get('/pending-receiving', requirePermission('purchasing.view', 'goods_rec
     let query = db('purchase_orders as po')
       .join('suppliers as s', 'po.supplier_id', 's.id')
       .leftJoin(itemCountsSubquery, 'po.id', 'poi_agg.po_id')
-      .where('po.organization_id', req.organizationId)
+      .where('po.organization_id', scope.organizationId)
       .whereIn('po.status', ['approved', 'sent', 'partial']);
-
-    if (branch_id) {
-      query = query.where('po.branch_id', branch_id);
-    }
+    whereInScope(query, scope, 'po.branch_id');
 
     const orders = await query
       .select(
@@ -215,7 +214,7 @@ router.get('/pending-receiving', requirePermission('purchasing.view', 'goods_rec
 // GET /api/v1/purchase-orders/:id/items-for-receiving - Get PO items pending receiving
 router.get('/:id/items-for-receiving', requirePermission('purchasing.view', 'goods_receipts.manage'), async (req, res, next) => {
   try {
-    const order = await db('purchase_orders')
+    const order = await whereVisibleBranch(db('purchase_orders'), req, 'branch_id')
       .where('id', req.params.id)
       .where('organization_id', req.organizationId)
       .first();
@@ -247,7 +246,7 @@ router.get('/:id/items-for-receiving', requirePermission('purchasing.view', 'goo
 // GET /api/v1/purchase-orders/:id
 router.get('/:id', requirePermission('purchasing.view'), async (req, res, next) => {
   try {
-    const order = await db('purchase_orders as po')
+    const order = await whereVisibleBranch(db('purchase_orders as po'), req, 'po.branch_id')
       .join('suppliers as s', 'po.supplier_id', 's.id')
       .where('po.id', req.params.id)
       .where('po.organization_id', req.organizationId)
@@ -353,6 +352,7 @@ router.put('/:id', requirePermission('purchasing.manage'), async (req, res, next
     if (!existing) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
     }
+    await assertBranchWritable(db, req, existing.branch_id, 'This purchase order belongs to another branch: change it there.');
 
     if (existing.status !== 'draft') {
       return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only edit draft orders'));
@@ -395,6 +395,7 @@ router.put('/:id/approve', requirePermission('purchasing.approve'), async (req, 
     if (!order) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
     }
+    await assertBranchWritable(db, req, order.branch_id, 'This purchase order belongs to another branch: change it there.');
 
     if (order.status !== 'draft') {
       return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only approve draft orders'));
@@ -442,6 +443,7 @@ router.put('/:id/send', requirePermission('purchasing.manage'), async (req, res,
     if (!order) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
     }
+    await assertBranchWritable(db, req, order.branch_id, 'This purchase order belongs to another branch: change it there.');
 
     if (order.status !== 'approved') {
       return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only send approved orders'));
@@ -474,6 +476,7 @@ router.put('/:id/cancel', requirePermission('purchasing.manage'), async (req, re
     if (!order) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
     }
+    await assertBranchWritable(db, req, order.branch_id, 'This purchase order belongs to another branch: change it there.');
 
     if (['received', 'closed', 'cancelled'].includes(order.status)) {
       return res.status(400).json(errorResponse('INVALID_STATUS', 'Cannot cancel this order'));
@@ -522,6 +525,7 @@ router.put('/:id/close', requirePermission('purchasing.manage'), async (req, res
     if (!order) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Purchase order not found'));
     }
+    await assertBranchWritable(db, req, order.branch_id, 'This purchase order belongs to another branch: change it there.');
 
     if (!['received', 'partial'].includes(order.status)) {
       return res.status(400).json(errorResponse('INVALID_STATUS', 'Can only close received/partial orders'));

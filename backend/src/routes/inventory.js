@@ -10,7 +10,7 @@ import { nocase, parseListQuery, applySort, parseStatusList, queryText, whereSea
 import { MOVEMENT_KINDS, movementToApi, roundQuantity } from '../services/stockMovements.js';
 import { holdBatch, releaseBatch, requestActor } from '../services/batchHolds.js';
 import { DEFAULT_REORDER_LEVEL, stockStatus, needsReorder } from '../constants/stockLevels.js';
-import { reportScope, whereInScope, canSeeStockCost } from '../services/reportAccess.js';
+import { reportScope, whereInScope, canSeeStockCost, whereVisibleBranch } from '../services/reportAccess.js';
 import { addDays, intParam, localDateKey } from '../services/reportPeriods.js';
 import { stockSettings, MAX_EXPIRY_ALERT_DAYS } from '../services/stockSettings.js';
 import { productStockLevels, byUrgency } from '../services/stockLevels.js';
@@ -403,7 +403,7 @@ router.post('/:id/release', requirePermission('inventory.manage_batches'), async
 });
 
 // GET /api/v1/inventory/:id - one batch of the user's branch (any branch of
-// the organization for admins); 404 otherwise
+// the organization for users who see every branch); 404 otherwise
 router.get('/:id', requirePermission('inventory.view', 'inventory.adjust_stock', 'inventory.add_stock'), async (req, res, next) => {
   try {
     const query = db('inventory as i')
@@ -413,7 +413,7 @@ router.get('/:id', requirePermission('inventory.view', 'inventory.adjust_stock',
       .where('p.organization_id', req.organizationId)
       .where('b.organization_id', req.organizationId)
       .select('i.*', 'p.name as product_name', 'p.generic_name');
-    if (req.branchId && req.user.role !== 'admin') query.where('i.branch_id', req.branchId);
+    whereVisibleBranch(query, req, 'i.branch_id');
     const inventory = await query.first();
 
     if (!inventory) {

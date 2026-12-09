@@ -700,10 +700,15 @@ Owner's decisions (2026-12-09), phase 4 (the owner's online view and reports acr
     `/supplier-invoices/statistics`) and the variance report follow the lists' branch rule;
     before, they took any branch of the pharmacy asked for, and the order and invoice cards
     added up every branch. Another branch's stock take opens to look at for those users.
-  - Left as they are, for later: the detail of a purchase order, goods receipt, supplier
-    invoice, return to a supplier or prescription opens for anyone in the pharmacy with the
-    permission whatever its branch, and so do the purchase orders waiting to be received
-    (`/purchase-orders/pending-receiving`); their changes don't check the branch either.
+  - One record follows the same rules (done after the picker): a purchase order, goods
+    receipt, supplier invoice, return to a supplier, prescription (and its scans), refund or
+    stock batch opens in the user's own branch, or any branch for users who see every branch
+    (404 otherwise); approving, editing, sending, cancelling, posting, invoicing, paying,
+    voiding and applying credit to them, and changing a prescription or its scans, are made in
+    its branch, another one by an admin only (403 `BRANCH_FORBIDDEN`). Goods are received
+    against an order of the same branch and invoiced in the receipt's branch. The orders
+    waiting to be received and the supplier payments list follow the lists' rule. Dispensing a
+    prescription at the till was left as it is.
 
 ## 9. Electron vs Tauri vs Kotlin
 

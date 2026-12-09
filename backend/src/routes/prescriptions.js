@@ -7,8 +7,8 @@ import { requireFeature } from '../middleware/features.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, errorResponse, paginatedResponse, nextDocumentNumber, createAuditLog, handleRouteError, ApiError } from '../utils/helpers.js';
 import { parseListQuery, applySort, parseDateWindow, whereInWindow, whereSearch, queryText } from '../utils/listQuery.js';
-import { reportScope, whereInScope } from '../services/reportAccess.js';
-import { writeBranch } from '../services/branchWrites.js';
+import { reportScope, whereInScope, whereVisibleBranch } from '../services/reportAccess.js';
+import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { assertOwnRecords } from '../services/ownRecords.js';
 
 const router = express.Router();
@@ -137,9 +137,11 @@ router.get('/stats', requirePermission('prescriptions.view'), async (req, res, n
 });
 
 // GET /api/v1/prescriptions/:id
+const PRESCRIPTION_OF_ANOTHER_BRANCH = 'This prescription belongs to another branch: change it there.';
+
 router.get('/:id', requirePermission('prescriptions.view'), async (req, res, next) => {
   try {
-    const prescription = await db('prescriptions as pr')
+    const prescription = await whereVisibleBranch(db('prescriptions as pr'), req, 'pr.branch_id')
       .leftJoin('customers as c', 'pr.customer_id', 'c.id')
       .where('pr.id', req.params.id)
       .where('pr.organization_id', req.organizationId)
@@ -277,6 +279,7 @@ router.put('/:id', requirePermission('prescriptions.edit'), async (req, res, nex
     if (!existing) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'Prescription not found'));
     }
+    await assertBranchWritable(db, req, existing.branch_id, PRESCRIPTION_OF_ANOTHER_BRANCH);
 
     // Once something is dispensed (or it is closed), its items are fixed
     if (items && existing.status !== 'pending') {
@@ -349,6 +352,7 @@ router.post('/:id/cancel', requirePermission('prescriptions.edit'), async (req, 
     const prescription = await db.transaction(async (trx) => {
       const row = await trx('prescriptions').where({ id: req.params.id, organization_id: req.organizationId }).first();
       if (!row) throw new ApiError(404, 'NOT_FOUND', 'Prescription not found');
+      await assertBranchWritable(trx, req, row.branch_id, PRESCRIPTION_OF_ANOTHER_BRANCH);
       const changed = await trx('prescriptions')
         .where({ id: row.id })
         .whereIn('status', OPEN_PRESCRIPTION)

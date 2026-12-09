@@ -25,8 +25,8 @@ import { requireFeature } from '../middleware/features.js';
 import { requirePermission, hasPermission } from '../middleware/permissions.js';
 import { generateId, now, today, successResponse, paginatedResponse, createAuditLog, nextDocumentNumber, ApiError, handleRouteError } from '../utils/helpers.js';
 import { parseListQuery, queryText, whereSearch } from '../utils/listQuery.js';
-import { reportScope, whereInScope } from '../services/reportAccess.js';
-import { writeBranch } from '../services/branchWrites.js';
+import { reportScope, whereInScope, whereVisibleBranch } from '../services/reportAccess.js';
+import { writeBranch, assertBranchWritable } from '../services/branchWrites.js';
 import { parseMoney, multiply, sum, formatPlain } from '../constants/money.js';
 import { fromDb, fromDbOr0, toDb, rowToApi, MONEY_COLUMNS } from '../utils/moneyDb.js';
 import { roundQuantity } from '../services/stockMovements.js';
@@ -68,16 +68,22 @@ function quantityOf(value) {
   return number;
 }
 
-// A return of the organization (any branch: credit is the organization's)
-async function findReturn(conn, req, id) {
-  const row = await conn('supplier_returns').where({ id: String(id), organization_id: req.organizationId }).first();
+// A return of the organization: its credit is the organization's, so any
+// branch's can be applied; `visible`: only one the user may look at (its
+// branch, or every branch for users who see them all)
+async function findReturn(conn, req, id, { visible = false } = {}) {
+  const query = conn('supplier_returns').where({ id: String(id), organization_id: req.organizationId });
+  if (visible) whereVisibleBranch(query, req, 'branch_id');
+  const row = await query.first();
   if (!row) throw new ApiError(404, 'NOT_FOUND', 'Supplier return not found');
   return row;
 }
 
+// The invoice credit is applied to: paying it is a change in its branch
 async function findOpenInvoice(conn, req, id) {
   const invoice = await conn('supplier_invoices').where({ id: String(id), organization_id: req.organizationId }).first();
   if (!invoice) throw new ApiError(404, 'NOT_FOUND', 'Invoice not found');
+  await assertBranchWritable(conn, req, invoice.branch_id, 'This invoice belongs to another branch: apply credit to it there.');
   return invoice;
 }
 
@@ -114,7 +120,7 @@ router.get('/', requirePermission(...VIEW), async (req, res, next) => {
 // GET /api/v1/supplier-returns/:id - with its lines and the invoices its credit paid
 router.get('/:id', requirePermission(...VIEW), async (req, res, next) => {
   try {
-    const row = await findReturn(db, req, req.params.id);
+    const row = await findReturn(db, req, req.params.id, { visible: true });
     const [supplier, items, applied] = await Promise.all([
       db('suppliers').where('id', row.supplier_id).first('name'),
       db('supplier_return_items as i').leftJoin('products as p', 'i.product_id', 'p.id').where('i.return_id', row.id).select('i.*', 'p.name as product_name'),

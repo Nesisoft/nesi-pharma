@@ -30,6 +30,8 @@ import { getDatabaseFile } from '../config/database.js';
 import { ApiError } from '../utils/helpers.js';
 import { hasPermission } from '../middleware/permissions.js';
 import { assertPlanIncludes } from '../middleware/features.js';
+import { whereVisibleBranch } from './reportAccess.js';
+import { assertBranchWritable } from './branchWrites.js';
 
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 export const MAX_THUMBNAIL_BYTES = 256 * 1024;
@@ -206,6 +208,8 @@ export async function readStoredFile(sha256, ext) {
  * - view / change: permissions (any of them; none = every signed-in user)
  * - feature: the plan feature it needs
  * - load(trx, req, id): the record in the user's organization (404 otherwise)
+ * - branchOf(record): a branch's record: changes follow the back-office
+ *   write rule (another branch for an admin only)
  * - label(record): how audit entries name it
  * - removable(record): why its attachments can't be removed now, or null
  */
@@ -216,9 +220,12 @@ export const ENTITY_RULES = {
     view: ['prescriptions.view', 'prescriptions.create', 'prescriptions.edit', 'prescriptions.dispense'],
     change: ['prescriptions.create', 'prescriptions.edit'],
     feature: 'prescriptions',
+    // Seen like the prescription (its branch, or every branch for users who
+    // see them all); changed in its branch (services/branchWrites.js)
     async load(trx, req, id) {
-      return trx('prescriptions').where({ id, organization_id: req.organizationId }).first();
+      return whereVisibleBranch(trx('prescriptions').where({ id, organization_id: req.organizationId }), req, 'branch_id').first();
     },
+    branchOf: (record) => record.branch_id,
     label: (record) => `prescription ${record.prescription_number}`,
     // Owner's decision: once anything is dispensed, its scans are the record
     removable: (record) =>
@@ -275,6 +282,9 @@ export async function loadRecordFor(trx, req, entityType, entityId, { change = f
   if (rules.feature) await assertPlanIncludes(trx, req.organizationId, rules.feature, req);
   const record = typeof entityId === 'string' && entityId ? await rules.load(trx, req, entityId) : null;
   if (!record) throw new ApiError(404, 'NOT_FOUND', 'That record wasn\'t found.');
+  if (change && rules.branchOf) {
+    await assertBranchWritable(trx, req, rules.branchOf(record), 'This belongs to another branch: change its pictures there.');
+  }
   return { rules, record };
 }
 

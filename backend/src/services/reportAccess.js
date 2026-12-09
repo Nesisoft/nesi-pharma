@@ -53,6 +53,19 @@ export async function reportScope(db, req, what = 'reports', { allBranches = fal
 }
 
 /**
+ * Limit a lookup of ONE record to the branches the user may look at, the
+ * lists' rule: their own, or any branch of the organization for users who
+ * see every branch (and users without a branch, as reportScope). A record of
+ * another branch is then answered as one that doesn't exist (404). Changes
+ * keep their own rule (services/branchWrites.js assertBranchWritable).
+ * `column` is the record's branch_id column.
+ */
+export function whereVisibleBranch(query, req, column) {
+  if (req.branchId && !seesEveryBranch(req)) query.where(column, req.branchId);
+  return query;
+}
+
+/**
  * Limit a query to the scope's branch (or, without a branch, to the
  * branches of the organization). `column` is the branch_id column.
  */
