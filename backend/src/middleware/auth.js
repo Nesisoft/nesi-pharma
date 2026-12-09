@@ -3,6 +3,7 @@ import db from '../config/database.js';
 import { createLogger } from '../utils/logger.js';
 import { getSessionSecret } from '../services/sessionSecret.js';
 import { logRefusal } from '../utils/refusals.js';
+import { branchOfThisPc } from '../services/cloudLink.js';
 
 const log = createLogger('auth');
 
@@ -68,11 +69,12 @@ export const authenticate = async (req, res, next) => {
         });
       }
 
-      // Attach user info to request
+      // Attach user info to request. On a branch's own PC (joined from the
+      // cloud) everyone works in its branch (middleware/tenant.js)
       req.user = {
         id: user.id,
         organization_id: user.organization_id,
-        branch_id: user.branch_id,
+        branch_id: branchOfThisPc()?.id || user.branch_id,
         username: user.username,
         role: user.role
       };

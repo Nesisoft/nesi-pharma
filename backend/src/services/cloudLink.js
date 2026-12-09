@@ -25,6 +25,10 @@
  *   { state: 'joined', cloudUrl, pharmacy: { code, name }, device, token, joinedAt,
  *     joinId, pushedSeq, sync: { lastPushAt, lastError, refusedTotal, stopped,
  *     lastFetchAt, fetchError, fetchRefusedTotal } }
+ * A new branch's PC that joined from its first-run wizard
+ * (services/branchPcSetup.js) has kind: 'branch' and branch: { id, name, code }
+ * too: every write there goes to that branch (branchOfThisPc,
+ * middleware/tenant.js).
  *
  * joinId: a random id written into sync_state with the copy the cloud got,
  * and pushedSeq: the last of this PC's changes the cloud has (also in
@@ -40,13 +44,20 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { getDatabaseFile } from '../config/database.js';
+import { getDatabaseFile, isCloudServer } from '../config/database.js';
 import { copyDatabaseForCloud, getCurrentJob } from './backups.js';
 import { getDeviceId } from './deviceId.js';
 import { assertPlanIncludes, planIncludes } from '../middleware/features.js';
 import { ensureChangeCapture, setCapture, captureState } from '../sync/changeCapture.js';
 import { normalizeInviteCode, formatInviteCode } from '../constants/inviteCodes.js';
-import { readCloudLinkIn, writeCloudLinkIn, clearCloudLinkIn } from '../sync/cloudLinkFile.js';
+import {
+  readCloudLinkIn,
+  writeCloudLinkIn,
+  clearCloudLinkIn,
+  readBranchJoinIn,
+  writeBranchJoinIn,
+  clearBranchJoinIn,
+} from '../sync/cloudLinkFile.js';
 import { FEATURE_MODULES } from '../constants/features.js';
 import { ApiError, createAuditLog, now } from '../utils/helpers.js';
 import { createLogger } from '../utils/logger.js';
@@ -57,7 +68,11 @@ const UPLOAD_MS = 60 * 60 * 1000;
 const HELLO_MS = 10 * 1000;
 
 let memoryLink = null;
+let memoryBranchJoin = null;
 let joining = false;
+// The branch of a branch's PC ({ id, name }), null on any other PC;
+// undefined until the link is first read
+let pcBranch;
 
 function dataFolder() {
   if (process.env.DATA_DIR) return process.env.DATA_DIR;
@@ -77,21 +92,62 @@ export function readLink() {
   return folder ? readCloudLinkIn(folder) : memoryLink;
 }
 
+const branchOfLink = (link) =>
+  link?.state === 'joined' && link.kind === 'branch' && link.device?.branchIds?.length
+    ? { id: String(link.device.branchIds[0]), name: link.branch?.name || null }
+    : null;
+
 export function writeLink(link) {
   const folder = dataFolder();
   if (folder) writeCloudLinkIn(folder, link);
   else memoryLink = link;
+  pcBranch = branchOfLink(link);
 }
 
 function clearLink() {
   memoryLink = null;
   clearCloudLinkIn(dataFolder());
+  pcBranch = null;
+}
+
+/**
+ * The branch this PC makes the sales, stock and cash of when it is a branch's
+ * own PC (joined from the cloud: services/branchPcSetup.js): { id, name }, or
+ * null on any other PC. Kept in memory once read: this process alone writes
+ * the link, and a branch's PC stays one.
+ */
+export function branchOfThisPc() {
+  if (isCloudServer) return null;
+  if (pcBranch === undefined) pcBranch = branchOfLink(readLink());
+  return pcBranch;
+}
+
+/**
+ * A branch's PC that has its device token but not yet its data (the
+ * first-run wizard: services/branchPcSetup.js): branch-join.json, or null
+ */
+export function readBranchJoin() {
+  const folder = dataFolder();
+  return folder ? readBranchJoinIn(folder) : memoryBranchJoin;
+}
+
+export function writeBranchJoin(join) {
+  const folder = dataFolder();
+  if (folder) writeBranchJoinIn(folder, join);
+  else memoryBranchJoin = join;
+}
+
+export function clearBranchJoin() {
+  memoryBranchJoin = null;
+  clearBranchJoinIn(dataFolder());
 }
 
 /** Forget the link kept in memory (tests without a data folder) */
 export function forgetLinkForTests() {
   memoryLink = null;
+  memoryBranchJoin = null;
   joining = false;
+  pcBranch = undefined;
 }
 
 // --- Talking to the cloud ---------------------------------------------------
@@ -131,7 +187,7 @@ export async function cloudRequest(url, apiPath, { method = 'GET', json = undefi
 }
 
 /** The cloud's answer, or the ApiError to throw */
-function answerOf(result) {
+export function answerOf(result) {
   if (result.error) throw unreachable();
   if (result.status >= 200 && result.status < 300 && result.body?.success) return result.body.data;
   throw cloudError(result.status, result.body);
@@ -140,10 +196,10 @@ function answerOf(result) {
 // A refusal means the cloud added nothing; anything else (no answer, a
 // server error, a gateway that gave up, this PC's own join still being
 // added: JOIN_UNDER_WAY) leaves it unknown
-const isRefusal = (result) =>
+export const isRefusal = (result) =>
   !result.error && result.status >= 400 && result.status < 500 && Boolean(result.body?.error) && result.body.error.code !== 'JOIN_UNDER_WAY';
 
-function requireCloudUrl() {
+export function requireCloudUrl() {
   const url = cloudUrl();
   if (!url) throw new ApiError(503, 'CLOUD_NOT_AVAILABLE', "The Adurofie cloud isn't open yet.");
   return url;

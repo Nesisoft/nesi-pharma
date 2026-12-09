@@ -7,6 +7,7 @@ import { generateId, now, successResponse, errorResponse, createAuditLog } from 
 import { organizationForViewer } from '../utils/licenceKey.js';
 import { minutesLocked, lockedMessage, recordFailedSignIn, CLEAR_LOCKOUT } from '../services/signInLockout.js';
 import { passwordProblem } from '../constants/passwordRules.js';
+import { branchOfThisPc } from '../services/cloudLink.js';
 
 const router = express.Router();
 
@@ -17,6 +18,16 @@ const router = express.Router();
 export function userForApp(user) {
   const { password_hash: _hash, failed_sign_ins: _failures, locked_until: _locked, ...rest } = user;
   return { ...rest, password_reset_required: Boolean(Number(user.password_reset_required)) };
+}
+
+/**
+ * The user as this PC works with them: on a branch's own PC (joined from the
+ * cloud) everyone works in that PC's branch, whatever their own (owner's
+ * decision 2026-12-08, middleware/tenant.js), so the app's pages ask for it
+ */
+function atThisPc(user) {
+  const pcBranch = branchOfThisPc();
+  return pcBranch ? { ...user, branch_id: pcBranch.id } : user;
 }
 
 const passwordChangeRequired = (user) => Boolean(Number(user?.password_reset_required));
@@ -31,14 +42,16 @@ router.post('/login', async (req, res, next) => {
     }
 
     // Find user by username (case-insensitive)
-    const user = await db('users')
+    const found = await db('users')
       .where('username', username.toLowerCase())
       .where('is_active', 1)
       .first();
 
-    if (!user) {
+    if (!found) {
       return res.status(401).json(errorResponse('INVALID_CREDENTIALS', 'Invalid username or password'));
     }
+    // Their branch here: the PC's on a branch's own PC (its audit entries too)
+    const user = atThisPc(found);
 
     // Too many wrong passwords: refused, even the right one, until the lock ends
     const locked = minutesLocked(user);
@@ -157,13 +170,14 @@ router.post('/logout', authenticate, async (req, res, next) => {
 // GET /api/v1/auth/me
 router.get('/me', authenticate, async (req, res, next) => {
   try {
-    const user = await db('users')
+    const found = await db('users')
       .where('id', req.user.id)
       .first();
 
-    if (!user) {
+    if (!found) {
       return res.status(404).json(errorResponse('NOT_FOUND', 'User not found'));
     }
+    const user = atThisPc(found);
 
     const organization = await db('organizations')
       .where('id', user.organization_id)

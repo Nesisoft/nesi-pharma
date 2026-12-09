@@ -3,6 +3,18 @@
  *
  * Handles first-run system initialization.
  * These endpoints are only available when system is UNINITIALIZED.
+ *
+ * A new branch's PC can instead join its pharmacy on the cloud with a code an
+ * administrator made there (services/branchPcSetup.js, cloud phase 3 step 5):
+ *   GET  /setup/cloud        { available, pending }: whether the cloud's
+ *                            address is set, and a join waiting for its data
+ *   POST /setup/cloud/check  { pharmacyCode, code }: which pharmacy and branch
+ *                            they join, from the cloud
+ *   POST /setup/cloud/join   { pharmacyCode, code }: join and save the data
+ *                            (a join waiting for its data: fetch it again)
+ *   POST /setup/cloud/stop   forget a join waiting for its data
+ * While a join waits for its data, setting up a new pharmacy and restoring a
+ * backup are refused (409 BRANCH_JOIN_PENDING).
  */
 
 import express from 'express';
@@ -12,6 +24,7 @@ import db from '../config/database.js';
 import { generateId, now, successResponse, errorResponse, ApiError, handleRouteError } from '../utils/helpers.js';
 import { isSystemInitialized, clearSetupCache } from '../middleware/setupGuard.js';
 import { inspectBackup, restoreBackup, withJobLock } from '../services/backups.js';
+import { branchJoinState, checkBranchJoin, joinAsBranchPc, stopBranchJoin, assertNoBranchJoin } from '../services/branchPcSetup.js';
 import { createLogger } from '../utils/logger.js';
 import { passwordProblem } from '../constants/passwordRules.js';
 
@@ -60,7 +73,10 @@ router.get('/status', async (req, res, next) => {
 router.post('/initialize', async (req, res, next) => {
   try {
     // One at a time, and never alongside a first-run restore
-    await withJobLock('setup', () => initializeSystem(req, res));
+    await withJobLock('setup', () => {
+      assertNoBranchJoin();
+      return initializeSystem(req, res);
+    });
   } catch (error) {
     // Check for unique constraint violations
     if (isUniqueViolation(error)) {
@@ -270,7 +286,10 @@ router.post('/restore', async (req, res, next) => {
   try {
     const { path: filePath, username, password, backup_password: backupPassword } = req.body || {};
     const result = await restoreBackup(filePath, {
-      beforeRestore: assertNotInitialized,
+      beforeRestore: async () => {
+        await assertNotInitialized();
+        assertNoBranchJoin();
+      },
       setupLogin: { username, password },
       ownRequests: 1,
       backupPassword: backupPassword || null,
@@ -278,6 +297,49 @@ router.post('/restore', async (req, res, next) => {
     clearSetupCache();
     log.info({ file: result.restored.file.path }, 'First-run restore finished');
     res.json(successResponse(result));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+// --- A new branch's PC joining from the cloud --------------------------------
+
+router.get('/cloud', async (req, res, next) => {
+  try {
+    await assertNotInitialized();
+    res.json(successResponse(branchJoinState()));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.post('/cloud/check', async (req, res, next) => {
+  try {
+    await assertNotInitialized();
+    res.json(successResponse(await checkBranchJoin(req.body || {})));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.post('/cloud/join', async (req, res, next) => {
+  try {
+    // Never alongside setting up or a first-run restore
+    const joined = await withJobLock('setup', async () => {
+      await assertNotInitialized();
+      return joinAsBranchPc(db, req.body || {});
+    });
+    clearSetupCache();
+    res.json(successResponse(joined));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.post('/cloud/stop', async (req, res, next) => {
+  try {
+    await assertNotInitialized();
+    res.json(successResponse(stopBranchJoin()));
   } catch (error) {
     handleRouteError(error, res, next);
   }

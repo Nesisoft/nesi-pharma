@@ -16,6 +16,11 @@ vi.hoisted(() => {
 vi.mock('/icon.png', () => ({ default: 'icon.png' }));
 vi.mock('@/components/backup/RestoreBackupDialog', () => ({ default: () => null }));
 vi.mock('react-hot-toast', () => ({ default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
+// No cloud here (SetupCloudJoin.test.jsx tries joining it)
+vi.mock('@/services/setup', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCloudJoin: vi.fn(async () => ({ available: false, pending: null })),
+}));
 
 import { Setup } from '../Setup';
 
