@@ -76,6 +76,26 @@ export const initializeSystem = async (setupData) => {
 };
 
 /**
+ * A new branch's PC joining its pharmacy on the cloud instead
+ * (backend/src/services/branchPcSetup.js, cloud phase 3 step 5).
+ * { available: the cloud's address is set, pending: { pharmacy, branch,
+ * joinedAt } of a join still waiting for its data, or null }
+ */
+export const getCloudJoin = async () => (await api.get('/setup/cloud')).data;
+
+/** Which pharmacy and branch the codes join: { pharmacy, branch, expiresAt, joined } */
+export const checkCloudJoin = async ({ pharmacyCode, code }) => (await api.post('/setup/cloud/check', { pharmacyCode, code })).data;
+
+/**
+ * Join, and copy the pharmacy's data to this PC: { pharmacy, branch, rows }.
+ * Without codes, a join waiting for its data fetches it again.
+ */
+export const joinCloud = async (codes = {}) => (await api.post('/setup/cloud/join', codes)).data;
+
+/** Forget a join waiting for its data: { available, pending: null } */
+export const stopCloudJoin = async () => (await api.post('/setup/cloud/stop', {})).data;
+
+/**
  * Validate setup data before submission
  * @param {object} setupData
  * @returns {{isValid: boolean, errors: object}}

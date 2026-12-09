@@ -9,12 +9,18 @@
  * recording off, and the app's start and a restore turn it back on
  * (recordsForCloud).
  *
+ * A new branch's PC that has its device token but not yet the data it starts
+ * from (the first-run wizard, services/branchPcSetup.js) keeps the token in
+ * branch-join.json instead, until the copy is saved: cloud-link.json is
+ * written only then, so nothing syncs before.
+ *
  * No import of config/database.js: that module reads this at the start.
  */
 import fs from 'fs';
 import path from 'path';
 
 export const CLOUD_LINK_FILE = 'cloud-link.json';
+export const BRANCH_JOIN_FILE = 'branch-join.json';
 
 /** The link kept in `folder`, or null (none, or not readable) */
 export function readCloudLinkIn(folder) {
@@ -27,16 +33,40 @@ export function readCloudLinkIn(folder) {
   }
 }
 
-/** Save the link (written whole, then renamed into place) */
-export function writeCloudLinkIn(folder, link) {
-  const file = path.join(folder, CLOUD_LINK_FILE);
+// Written whole, then renamed into place
+function writeJsonIn(folder, name, value) {
+  const file = path.join(folder, name);
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(link, null, 2), { mode: 0o600 });
+  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
   fs.renameSync(temporary, file);
+}
+
+/** Save the link */
+export function writeCloudLinkIn(folder, link) {
+  writeJsonIn(folder, CLOUD_LINK_FILE, link);
 }
 
 export function clearCloudLinkIn(folder) {
   if (folder) fs.rmSync(path.join(folder, CLOUD_LINK_FILE), { force: true });
+}
+
+/** A branch's PC that joined but has no data yet: its join, or null */
+export function readBranchJoinIn(folder) {
+  if (!folder) return null;
+  try {
+    const join = JSON.parse(fs.readFileSync(path.join(folder, BRANCH_JOIN_FILE), 'utf8'));
+    return join?.token && join?.cloudUrl ? join : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBranchJoinIn(folder, join) {
+  writeJsonIn(folder, BRANCH_JOIN_FILE, join);
+}
+
+export function clearBranchJoinIn(folder) {
+  if (folder) fs.rmSync(path.join(folder, BRANCH_JOIN_FILE), { force: true });
 }
 
 /** Does the PC whose data folder this is record changes for the cloud? */

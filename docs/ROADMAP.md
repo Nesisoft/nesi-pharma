@@ -454,7 +454,7 @@ Owner's decisions (2026-12-07), phase 3 (sync):
      products, packs, categories, branches, recalls and the pharmacy's settings saved on the
      cloud first (owner's decision 2026-12-08, above).
   5. A new branch's PC joining from the cloud (the cloud's Branches screen, a code for the
-     branch, the first-run wizard). The cloud's side done, below; the PC's side next.
+     branch, the first-run wizard). Done, below: the cloud's side, then the PC's.
 - **Recording every change** (phase 3 step 1, done; `backend/src/sync/`, migration 050):
   - Every table is listed with the way it syncs: a branch's own records (up from its PC
     only), shared and changed anywhere (both ways), shared and changed online only (down to
@@ -617,8 +617,29 @@ Owner's decisions (2026-12-08), phase 3 step 5 (a new branch's PC joining from t
     was still saving the branch's records when the PC joined is waited for (up to a minute,
     then the PC tries again), so nothing the cloud saved for the branch is missed. A long copy
     holds back every pharmacy's fetching until it ends, as a join's upload does.
-  - Still to come (second part): the first-run wizard on the PC, saving the copy into its
-    empty database, and the PC's branch for every write (decision above).
+- **A new branch's PC: the PC's side** (phase 3 step 5, second part, done;
+  `backend/src/services/branchPcSetup.js`, `firstCopySave.js`, the wizard's
+  `src/components/setup/CloudJoinForm.jsx`):
+  - The first-run wizard offers "Join your pharmacy's cloud" once the app has the cloud's
+    address (none in installed apps until the cloud is hosted, phase 5). It asks for the
+    pharmacy code and the PC code, says which pharmacy and branch they join before anything
+    changes, then joins and copies the pharmacy's data to the PC.
+  - The copy is fetched whole and checked against its end before anything is saved, then saved
+    in one go, with the PC's record of changes turned on in the same moment, so nothing done on
+    the PC afterwards is missed and nothing from the cloud is sent back. Columns and tables the
+    PC doesn't have (a cloud newer than the PC) are left out. Supplier balances are worked out
+    from the invoices copied.
+  - The device token is kept only once the cloud's answer has arrived; a join whose answer was
+    lost asks the cloud again (the same code gives that PC its token again). A copy that didn't
+    arrive (the connection dropped, the cloud busy) leaves the PC empty, and the wizard offers
+    to copy it again or stop joining. Stopping doesn't tell the cloud: Adurofie support frees
+    the branch before another PC joins for it. Setting up a new pharmacy or restoring a backup
+    is refused meanwhile.
+  - On the branch's PC everyone works in its branch, whatever their own (decision above):
+    sign-in tells the app the PC's branch, every write goes to it, and naming another branch is
+    refused, an administrator's too.
+  - Then users sign in with their usual accounts, and an administrator activates the pharmacy's
+    licence in Settings > License; until then the PC is on the free plan and its changes wait.
 
 ## 9. Electron vs Tauri vs Kotlin
 

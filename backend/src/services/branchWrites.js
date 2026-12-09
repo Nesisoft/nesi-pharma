@@ -13,6 +13,11 @@
  *   user's own branch. Only an admin may name another branch, and only one
  *   of their organization; anyone else gets 403 BRANCH_FORBIDDEN.
  *
+ * On a branch's own PC (joined from the cloud, cloud phase 3 step 5; owner's
+ * decision 2026-12-08), the user's branch is that PC's (middleware/tenant.js),
+ * and nobody, an admin neither, may name another branch: the cloud takes a
+ * branch's sales, stock and cash only from the PC that makes them.
+ *
  * Reads keep their own rules (reportScope, the cash-session routes).
  */
 import { ApiError } from '../utils/helpers.js';
@@ -24,6 +29,12 @@ const log = createLogger('branch-writes');
 export const SALE_OF_ANOTHER_BRANCH = 'This sale was made in another branch: refund it there.';
 
 const asId = (value) => (value === undefined || value === null || value === '' ? null : String(value));
+
+// A branch's own PC makes its branch's records only
+function otherBranchOnBranchPc(req) {
+  const name = req.pcBranch.name || 'its branch';
+  return new ApiError(403, 'BRANCH_FORBIDDEN', `This PC makes ${name}'s sales, stock and cash only. Make changes for another branch on that branch's PC.`);
+}
 
 /**
  * The user's own branch, or 400 NO_BRANCH for a user without one
@@ -57,6 +68,7 @@ export async function writeBranch(knex, req, asked) {
   const askedId = asId(asked);
   if (!askedId || askedId === req.branchId) return ownBranch(req);
 
+  if (req.pcBranch) throw otherBranchOnBranchPc(req);
   if (req.user?.role !== 'admin') {
     throw new ApiError(403, 'BRANCH_FORBIDDEN', 'You can only make changes in your own branch.');
   }
@@ -74,6 +86,7 @@ export async function writeBranch(knex, req, asked) {
  */
 export async function assertBranchWritable(knex, req, branchId, message = 'This belongs to another branch: make the change there.') {
   if (branchId && branchId === req.branchId) return branchId;
+  if (req.pcBranch) throw otherBranchOnBranchPc(req);
   if (req.user?.role !== 'admin') {
     throw new ApiError(403, 'BRANCH_FORBIDDEN', message);
   }

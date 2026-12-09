@@ -527,8 +527,8 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   change the rule with it. A PC's own outbox isn't pruned (it removes what the cloud took).
   Tests: `test/outboxPruning.test.js` (PostgreSQL) and the schedule in
   `test/cloudPharmacies.test.js`.
-- A new branch's PC joining from the cloud (cloud phase 3 step 5, first part: the cloud's side;
-  owner's decisions 2026-12-08, roadmap section 8): on the cloud, Settings > Branches
+- A new branch's PC joining from the cloud (cloud phase 3 step 5; owner's decisions
+  2026-12-08, roadmap section 8). The cloud's side: on the cloud, Settings > Branches
   (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits
   branches and makes a code for a branch's new PC (`POST /branches/:id/pc-code`,
   `GET /branches/pcs`: 404 `CLOUD_ONLY` off the cloud; `services/branchJoin.js`; directory
@@ -548,9 +548,33 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   snapshot once its xmin is past a transaction id taken at the start (a page that passed the
   guard before the join may still be saving the branch's records): up to 60 s, then 503
   `CLOUD_BUSY`. An error after the first line cuts the connection, so a copy without its
-  `end` isn't whole. The PC's side (the first-run wizard, saving the copy, the PC's branch for
-  every write) is the second part. Tests: `test/branchJoin.test.js` (PostgreSQL),
-  `components/branches/__tests__/BranchesSettings.test.jsx`.
+  `end` isn't whole. The PC's side (`services/branchPcSetup.js`, `firstCopySave.js`): the
+  first-run wizard's "Join your pharmacy's cloud" (`components/setup/CloudJoinForm.jsx`, shown
+  while `ADUROFIE_CLOUD_URL` is set) uses `GET /setup/cloud` ({ available, pending }),
+  `POST /setup/cloud/check` and `/join` ({ pharmacyCode, code }) and `/stop`. The token is kept
+  only once the cloud answered (a lost answer: joining again asks, and the cloud's check says
+  `joined`, so `/join/branch/again`), in `<data>/branch-join.json`, NOT cloud-link.json, until
+  the copy is saved, so nothing syncs before; meanwhile `/setup/initialize` and `/setup/restore`
+  are refused (409 `BRANCH_JOIN_PENDING`), `/join` without codes fetches the copy again and
+  `/stop` forgets the token (the cloud still counts the PC: support frees the branch). The copy
+  (`downloadFirstCopy`) goes whole into a temporary file, checked line by line and against the
+  end's counts (cut short: 502 `FIRST_COPY_CUT_SHORT`; a 401 becomes 409 `DEVICE_NOT_LINKED`, so
+  the page isn't signed out), then `saveFirstCopy` saves it into the EMPTY database in one
+  transaction (`applying` = 1; unknown tables and columns, `localKeys` and local columns left
+  out; the schema has no foreign keys; `supplier_accounts` worked out) that ends with
+  `sync_state` capture 1, the join id and `pull_cursor` = the copy's cursor. Then cloud-link.json
+  is written joined with `kind: 'branch'` and `branch`, and branch-join.json goes; a start that
+  finds the copy saved (`sync_state.join_id` = the pending join's) but no link finishes it
+  (`settleBranchJoin` in index.js). On such a PC `branchOfThisPc()` (cloudLink.js, kept in
+  memory, set by `writeLink`) is the branch: `authenticate` puts it in `req.user.branch_id`, sign-in
+  and `/auth/me` answer it (the app's pages ask for that branch; the sign-in's audit entry is
+  that branch's, or the cloud refuses it as another branch's), `tenantIsolation` sets
+  `req.branchId` and `req.pcBranch`, and `writeBranch` / `assertBranchWritable` refuse any other
+  branch, an admin's too (403 `BRANCH_FORBIDDEN`). Until an admin activates the licence there,
+  the PC is on the free plan and sends nothing (fetching waits too). Tests:
+  `test/branchJoin.test.js` (PostgreSQL), `test/branchPcSetup.test.js` (a stand-in cloud, both
+  databases), `test/branchPcJoin.test.js` (a spawned PC joins the real cloud, PostgreSQL),
+  `components/branches/__tests__/BranchesSettings.test.jsx`, `pages/__tests__/SetupCloudJoin.test.jsx`.
 - Tests on PostgreSQL: `TEST_DATABASE_URL=postgres://user:password@host:5432/postgres npm run
   test:postgres` (in `backend/`), on a server kept for tests: each test file makes its own
   `pms_test_` database while the harness loads, synchronously, and drops it when it closes;

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Input, Button, Alert } from '@/components/common';
 import appIcon from '/icon.png';
 import {
@@ -16,11 +16,13 @@ import {
   Shield,
   Store,
   ArchiveRestore,
-  Network
+  Network,
+  Cloud
 } from 'lucide-react';
 import MainPcPairForm from '@/components/network/MainPcPairForm';
+import CloudJoinForm from '@/components/setup/CloudJoinForm';
 import { canConnectToMainPc } from '@/services/mainPc';
-import { initializeSystem, validateSetupData } from '@/services/setup';
+import { initializeSystem, validateSetupData, getCloudJoin } from '@/services/setup';
 import { passwordProblem } from '@/utils/validation';
 import RestoreBackupDialog from '@/components/backup/RestoreBackupDialog';
 import toast from 'react-hot-toast';
@@ -34,8 +36,12 @@ const STEPS = [
 ];
 
 export const Setup = ({ onSetupComplete }) => {
-  // null: choose; 'new': the setup steps; 'restore': restore a backup instead
+  // null: choose; 'new': the setup steps; 'restore': restore a backup
+  // instead; 'connect': use the main PC's data; 'cloud': a branch's PC
+  // joining its pharmacy on the cloud
   const [mode, setMode] = useState(null);
+  // { available, pending } (services/setup.js getCloudJoin), null until known
+  const [cloudJoin, setCloudJoin] = useState(null);
   const [currentStep, setCurrentStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -155,6 +161,29 @@ export const Setup = ({ onSetupComplete }) => {
     setCurrentStep(prev => Math.max(prev - 1, 0));
   };
 
+  // Joining from the cloud is offered once the cloud's address is set; a join
+  // waiting for its data opens it at once
+  useEffect(() => {
+    let current = true;
+    getCloudJoin()
+      .then((state) => {
+        if (!current || !state) return;
+        setCloudJoin(state);
+        if (state.pending) setMode('cloud');
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  const handleJoined = () => {
+    toast.success("Joined. Sign in with your usual user name and password; an administrator then activates the pharmacy's licence in Settings > License.", {
+      duration: 10000,
+    });
+    onSetupComplete?.();
+  };
+
   const handleRestored = () => {
     toast.success('Backup restored. Sign in with your usual user name and password.', { duration: 8000 });
     onSetupComplete?.();
@@ -196,6 +225,24 @@ export const Setup = ({ onSetupComplete }) => {
           </p>
         </div>
       </button>
+      {cloudJoin?.available && (
+        <button
+          type="button"
+          onClick={() => setMode('cloud')}
+          className="w-full flex items-start gap-4 p-5 text-left border-2 border-slate-200 dark:border-slate-700 rounded-xl hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+        >
+          <div className="w-12 h-12 rounded-lg bg-sky-100 text-sky-600 flex items-center justify-center flex-shrink-0">
+            <Cloud className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="font-semibold text-slate-900 dark:text-white">Join your pharmacy&apos;s cloud</p>
+            <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">
+              A new branch&apos;s PC for a pharmacy that already uses the Adurofie cloud. Join with the pharmacy code and a PC code
+              from the cloud&apos;s Settings &gt; Branches, and start from the pharmacy&apos;s data.
+            </p>
+          </div>
+        </button>
+      )}
       {canConnectToMainPc() && (
         <button
           type="button"
@@ -224,6 +271,21 @@ export const Setup = ({ onSetupComplete }) => {
         <h2 className="text-xl font-semibold text-slate-900 dark:text-white">Connect to the main PC</h2>
       </div>
       <MainPcPairForm onCancel={() => setMode(null)} />
+    </div>
+  );
+
+  // A new branch's PC: join the pharmacy on the cloud (cloud phase 3 step 5)
+  const renderCloudJoin = () => (
+    <div className="space-y-4">
+      <div className="text-center mb-2">
+        <h2 className="text-xl font-semibold text-slate-900 dark:text-white">Join your pharmacy&apos;s cloud</h2>
+      </div>
+      <CloudJoinForm
+        pending={cloudJoin?.pending || null}
+        onCancel={() => setMode(null)}
+        onJoined={handleJoined}
+        onStateChange={setCloudJoin}
+      />
     </div>
   );
 
@@ -633,6 +695,8 @@ export const Setup = ({ onSetupComplete }) => {
 
           {mode === 'connect' ? (
             renderConnect()
+          ) : mode === 'cloud' ? (
+            renderCloudJoin()
           ) : mode !== 'new' ? (
             renderModeChoice()
           ) : (
