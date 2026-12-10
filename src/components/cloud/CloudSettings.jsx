@@ -46,6 +46,16 @@ function Row({ label, children }) {
   );
 }
 
+// Photos and scans going across (backend services/cloudFiles.js)
+function filesText(files) {
+  if (!files) return 'Up to date';
+  if (files.sending) return "Sending this PC's photos to the cloud";
+  if (files.waitingHere > 0) {
+    return `${files.waitingHere} not here yet: they come once the PC they were added on syncs`;
+  }
+  return 'Up to date';
+}
+
 // Sending this PC's changes (backend services/cloudSync.js)
 function SyncStatus({ overview, sendingNow, onSendNow }) {
   const sync = overview.sync || {};
@@ -57,6 +67,7 @@ function SyncStatus({ overview, sendingNow, onSendNow }) {
         <Row label="Last sent">{sync.lastPushAt ? formatDate(sync.lastPushAt) : 'Not yet'}</Row>
         <Row label="Changes waiting">{overview.waitingChanges ?? 0}</Row>
         <Row label="Last received">{sync.lastFetchAt ? formatDate(sync.lastFetchAt) : 'Not yet'}</Row>
+        <Row label="Photos and scans">{filesText(overview.files)}</Row>
       </div>
       {sync.stopped ? (
         <Alert type="error" title="This PC has stopped sending its changes to the cloud" message={sync.stopped.message} />
@@ -68,6 +79,13 @@ function SyncStatus({ overview, sendingNow, onSendNow }) {
             message={`${sync.lastError.message} This PC tries again by itself.`}
           />
         )
+      )}
+      {!sync.stopped && overview.files?.error && (
+        <Alert
+          type="warning"
+          title="Some photos and scans didn't go across"
+          message={`${overview.files.error.message} This PC tries again by itself.`}
+        />
       )}
       {!sync.stopped && sync.fetchError && (
         <Alert

@@ -31,6 +31,10 @@
  * answer is followed by the next at once. Fetch problems are noted apart
  * (link.sync.fetchError); a 401 stops both, as for sending.
  *
+ * Photos and scans go apart (services/cloudFiles.js): a batch's files before
+ * the batch, and after each sync a few of the photos the PC had when it
+ * joined, and the cloud's files of the records on this PC.
+ *
  * A change this PC passed to the cloud first (services/cloudFirst.js) is
  * fetched back at once: waitForCloudChanges fetches until the cloud's answers
  * reach the transaction mark the cloud gave with it.
@@ -45,6 +49,7 @@ import { SYNC_TABLES, SYNC_WRITERS, isLocalColumn } from '../sync/syncTables.js'
 import { readRowsByKey } from '../sync/rowsByKey.js';
 import { lastMigrationName } from '../sync/schemaVersion.js';
 import { applyCloudChanges } from './cloudFetch.js';
+import { sendFiles, filesOfChanges, moveFiles, noteAttachmentsFetched } from './cloudFiles.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('cloud-sync');
@@ -238,6 +243,13 @@ async function sendOnce(conn, { force = false } = {}) {
     rows = Math.max(1, Math.floor(rows / 2));
   }
 
+  // The photos and scans these rows name go first (services/cloudFiles.js)
+  const files = await sendFiles(link, filesOfChanges(batch.changes));
+  if (files.outcome === 'failed') {
+    if (files.status === 401) return stopSending('DEVICE_NOT_LINKED', files.error.message, at);
+    return failed(files.error.code, files.error.message, at);
+  }
+
   const result = await cloudRequest(link.cloudUrl, '/sync/push', {
     method: 'POST',
     json: body,
@@ -341,6 +353,7 @@ async function fetchOnce(conn) {
   });
   if (saved.outcome === 'restored') return stopSending('DATA_RESTORED', DATA_RESTORED_MESSAGE, at);
   if (saved.outcome !== 'saved') return { outcome: 'nothing' };
+  noteAttachmentsFetched(answer.changes);
   const refusedCount = saved.refused.length;
   if (refusedCount) log.warn({ refused: refusedCount, reasons: [...new Set(saved.refused.map((r) => r.reason))] }, "This PC couldn't save some of the cloud's changes");
   const before = readLink();
@@ -369,7 +382,9 @@ async function syncOnce(conn, { force, fetch }) {
   const sent = await sendOnce(conn, { force });
   if (!fetch) return sent;
   const fetched = sent.outcome === 'sent' || sent.outcome === 'nothing' ? await fetchOnce(conn) : null;
-  return { ...sent, fetch: fetched };
+  // Then a few photos and scans each way (services/cloudFiles.js)
+  const files = fetched && ['fetched', 'nothing'].includes(fetched.outcome) ? await moveFiles(conn) : null;
+  return { ...sent, fetch: fetched, files };
 }
 
 /**
@@ -452,7 +467,9 @@ async function tick() {
       failures += 1;
     } else {
       failures = 0;
-      if ((result.outcome === 'sent' && result.full) || (result.fetch?.outcome === 'fetched' && result.fetch.full)) next = settings.followUpMs;
+      if ((result.outcome === 'sent' && result.full) || (result.fetch?.outcome === 'fetched' && result.fetch.full) || result.files?.more) {
+        next = settings.followUpMs;
+      }
     }
   } catch (error) {
     log.error({ err: error }, 'Sending changes to the cloud failed');

@@ -223,6 +223,20 @@ describe('Settings > Cloud', () => {
     expect(screen.getByRole('button', { name: /Sync Now/ })).toBeEnabled();
   });
 
+  it('says how the photos and scans are going across', async () => {
+    getCloudOverview.mockResolvedValueOnce(joined({ files: { sending: true, waitingHere: 0, error: null } }));
+    const { unmount } = render(<CloudSettings />);
+    expect((await screen.findByText('Photos and scans')).nextSibling).toHaveTextContent("Sending this PC's photos to the cloud");
+    unmount();
+
+    const message = "Can't reach the cloud from this PC at the moment. Its changes wait here.";
+    getCloudOverview.mockResolvedValueOnce(joined({ files: { sending: false, waitingHere: 3, error: { code: 'CLOUD_UNREACHABLE', message } } }));
+    render(<CloudSettings />);
+    expect((await screen.findByText('Photos and scans')).nextSibling).toHaveTextContent('3 not here yet: they come once the PC they were added on syncs');
+    expect(screen.getByText("Some photos and scans didn't go across")).toBeInTheDocument();
+    expect(screen.getByText(`${message} This PC tries again by itself.`)).toBeInTheDocument();
+  });
+
   it('says the PC stopped sending, and keeps Send Now off', async () => {
     const message = "This PC's data was restored from a backup, so it no longer matches the cloud's. It has stopped sending its changes to the cloud: contact Adurofie support.";
     getCloudOverview.mockResolvedValue(

@@ -12,6 +12,10 @@
  * finds it. The backup track (copies in the extra folder, bringing files
  * back after a restore) is in services/backups.js.
  *
+ * On the cloud each pharmacy has a folder of its own
+ * (<DATA_DIR>/pharmacies/<code>/attachments), and the files travel with sync
+ * (services/cloudFiles.js on a PC, services/syncFiles.js on the cloud).
+ *
  * The app shrinks a photo before sending it (a scan to 1600 px, a product
  * photo to 800 px, the logo to 512 px) and makes the small preview; the
  * server takes only JPEG, PNG and WebP, recognised by their first bytes.
@@ -26,7 +30,8 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
-import { getDatabaseFile } from '../config/database.js';
+import { getDatabaseFile, isCloudServer } from '../config/database.js';
+import { currentPharmacy } from '../db/requestDatabase.js';
 import { ApiError } from '../utils/helpers.js';
 import { hasPermission } from '../middleware/permissions.js';
 import { assertPlanIncludes } from '../middleware/features.js';
@@ -44,8 +49,17 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // ---------------------------------------------------------------------------
 // Where the files are
 
-/** The data folder (DATA_DIR, else the database's folder), or null (a database in memory) */
+/**
+ * The data folder (DATA_DIR, else the database's folder), or null (a database
+ * in memory). On the cloud server, the current pharmacy's own folder
+ * (<DATA_DIR>/pharmacies/<code>), so one pharmacy's photos are never in
+ * another's; null outside a pharmacy.
+ */
 export function attachmentsDataDir() {
+  if (isCloudServer) {
+    const code = currentPharmacy()?.pharmacy?.code;
+    return process.env.DATA_DIR && code ? path.join(path.resolve(process.env.DATA_DIR), 'pharmacies', code) : null;
+  }
   if (process.env.DATA_DIR) return path.resolve(process.env.DATA_DIR);
   const databaseFile = getDatabaseFile();
   return databaseFile ? path.dirname(databaseFile) : null;
@@ -188,12 +202,25 @@ export function decodeBase64(value, what) {
   return Buffer.from(text, 'base64');
 }
 
-/** The bytes of a stored file; 404 ATTACHMENT_FILE_MISSING when it isn't on this PC */
-export async function readStoredFile(sha256, ext) {
+/**
+ * The bytes of a stored file; 404 when it isn't here: ATTACHMENT_FILE_MISSING,
+ * or with `syncing` (the cloud, or a PC joined to it) ATTACHMENT_NOT_HERE_YET,
+ * since it comes with the next sync of the PC or cloud it was added on
+ */
+export async function readStoredFile(sha256, ext, { syncing = false } = {}) {
   try {
     return await fsp.readFile(storedPath(sha256, ext));
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
+    if (syncing) {
+      throw new ApiError(
+        404,
+        'ATTACHMENT_NOT_HERE_YET',
+        isCloudServer
+          ? "This photo hasn't reached the cloud yet. It comes with the next sync of the PC it was added on."
+          : "This photo hasn't come from the cloud yet. It comes with this PC's next sync."
+      );
+    }
     throw new ApiError(404, 'ATTACHMENT_FILE_MISSING', 'This photo isn\'t on this PC. Bring it back from your backup folder in Settings > Backup & Restore.');
   }
 }
@@ -330,6 +357,20 @@ export async function withProductPhotos(database, rows, idKey = 'id') {
   return rows.map((row) => ({ ...row, photo: photos.get(row[idKey]) || null }));
 }
 
+/** The stored files an attachment row names, its file and its preview: [{ name, sha256, ext }] */
+export function filesOfRow(row) {
+  const files = [];
+  if (row?.sha256 && row.file_ext) files.push({ name: storedName(row.sha256, row.file_ext), sha256: row.sha256, ext: row.file_ext });
+  if (row?.thumb_sha256 && row.thumb_ext) files.push({ name: storedName(row.thumb_sha256, row.thumb_ext), sha256: row.thumb_sha256, ext: row.thumb_ext });
+  return files;
+}
+
+/** { name, sha256, ext } of a stored file's name, or null for anything else */
+export function parseStoredName(name) {
+  const match = typeof name === 'string' ? STORED_NAME.exec(name) : null;
+  return match ? { name, sha256: match[1], ext: match[2] } : null;
+}
+
 /**
  * The files the database names, each once: [{ sha256, ext }] (an
  * attachment's file and its preview, removed ones too: an older backup
@@ -339,8 +380,7 @@ export async function referencedFiles(database) {
   const rows = await database('attachments').select('sha256', 'file_ext', 'thumb_sha256', 'thumb_ext');
   const files = new Map();
   for (const row of rows) {
-    files.set(storedName(row.sha256, row.file_ext), { sha256: row.sha256, ext: row.file_ext });
-    if (row.thumb_sha256 && row.thumb_ext) files.set(storedName(row.thumb_sha256, row.thumb_ext), { sha256: row.thumb_sha256, ext: row.thumb_ext });
+    for (const file of filesOfRow(row)) files.set(file.name, { sha256: file.sha256, ext: file.ext });
   }
   return [...files.values()];
 }

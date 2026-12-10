@@ -33,6 +33,10 @@
  *   *    /api/v1/sync/act/... products, packs, categories, settings, branches
  *                             and recalls changed on the PC, saved here first
  *                             as its signed-in user (routes/pcChanges.js)
+ *   POST /api/v1/sync/files/missing  { files: [names] }: the photos and scans
+ *                             the cloud doesn't have (services/syncFiles.js)
+ *   PUT  /api/v1/sync/files/:name    one of them (application/octet-stream)
+ *   GET  /api/v1/sync/files/:name    a photo or scan this PC may have
  */
 import fs from 'fs';
 import fsp from 'fs/promises';
@@ -47,13 +51,15 @@ import { checkBranchCode, joinAsBranchPc, rejoinBranchPc } from '../services/bra
 import { writeFirstCopy } from '../services/firstCopy.js';
 import { receivePush, assertCloudSyncPlan } from '../services/syncPush.js';
 import { changesForPc } from '../services/syncPull.js';
+import { missingFiles, receiveFile, fileForDevice } from '../services/syncFiles.js';
+import { MAX_ATTACHMENT_BYTES } from '../services/attachments.js';
 import { keepDeviceBranches } from '../sync/branchPcs.js';
 import { deviceContext } from '../middleware/deviceContext.js';
 import { pcChangesRouter } from './pcChanges.js';
 import db from '../config/database.js';
 import { publicDevice } from '../db/directory/devices.js';
 import { MigrateError } from '../db/postgres/pmsMigrate.js';
-import { successResponse, handleRouteError, ApiError } from '../utils/helpers.js';
+import { successResponse, errorResponse, handleRouteError, ApiError } from '../utils/helpers.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('cloud-join');
@@ -231,8 +237,22 @@ async function sendFirstCopy(req, res, next) {
   }
 }
 
+// A photo's bytes, read before the device's pharmacy is chosen: a stream's
+// events don't carry the request's pharmacy (db/requestDatabase.js)
+const rawFile = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES + 1024 });
+function readFileBody(req, res, next) {
+  rawFile(req, res, (error) => {
+    if (!error) return next();
+    if (error.type === 'entity.too.large') {
+      return res.status(413).json(errorResponse('ATTACHMENT_TOO_LARGE', `A photo can be at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`));
+    }
+    return next(error);
+  });
+}
+
 export function syncRouter() {
   const router = express.Router();
+  router.put('/files/:name', readFileBody);
   router.use(deviceContext());
 
   router.get('/hello', (req, res) => {
@@ -270,6 +290,38 @@ export function syncRouter() {
       await keepDeviceBranches(db, { deviceId: req.device.device_id, branchIds: req.device.branch_ids });
       const after = typeof req.query.after === 'string' ? req.query.after : '';
       res.json(successResponse(await changesForPc(db, { device: req.device, after, limit: req.query.limit })));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  // Photos and scans (services/syncFiles.js)
+  router.post('/files/missing', async (req, res, next) => {
+    try {
+      await assertCloudSyncPlan(db, req.pharmacy.organizationId);
+      res.json(successResponse({ missing: await missingFiles(req.body?.files) }));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  router.put('/files/:name', async (req, res, next) => {
+    try {
+      await assertCloudSyncPlan(db, req.pharmacy.organizationId);
+      const answer = await receiveFile(req.params.name, req.body);
+      res.status(answer.stored ? 201 : 200).json(successResponse(answer));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
+  router.get('/files/:name', async (req, res, next) => {
+    try {
+      await assertCloudSyncPlan(db, req.pharmacy.organizationId);
+      const file = await fileForDevice(db, { device: req.device, name: req.params.name });
+      res.set('Content-Type', 'application/octet-stream');
+      res.set('Cache-Control', 'no-store');
+      res.send(await fsp.readFile(file));
     } catch (error) {
       handleRouteError(error, res, next);
     }

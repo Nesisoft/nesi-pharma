@@ -117,7 +117,13 @@ describe('The cloud handing a PC the changes made elsewhere', { skip: postgresOn
     await t.db('users').where('id', t.users.admin.id).update({ full_name: 'Owner Renamed', failed_sign_ins: 2 });
     const last = await marker();
 
-    const { changes, cursor } = await pullUntil(start, has(last));
+    // Fetches on the way may each hand a row out (its changes can end either side of
+    // another transaction on the server). Once the last change is handed out, everything
+    // before it is too, so one answer from the start holds it all, each row once.
+    const { cursor } = await pullUntil(start, has(last));
+    const whole = await pull(start);
+    assert.equal(whole.full, false);
+    const { changes } = whole;
     const customer = of(changes, 'customers', customerId);
     assert.equal(customer.length, 1, 'the customer once');
     assert.equal(customer[0].op, 'upsert');

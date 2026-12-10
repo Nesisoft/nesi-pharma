@@ -5,8 +5,14 @@ import { attachmentUrl } from '@/services/attachments';
 /**
  * A saved photo or scan (or its preview), loaded with the user's sign-in.
  * A picture that isn't on this PC (restored data, photos not brought back
- * yet) says so instead of breaking.
+ * yet) says so instead of breaking, and so does one still on its way from
+ * the cloud, or to the cloud from the PC it was added on.
  */
+const PROBLEMS = {
+  ATTACHMENT_FILE_MISSING: { text: 'Not on this PC', hint: 'Bring it back in Settings > Backup & Restore' },
+  ATTACHMENT_NOT_HERE_YET: { text: 'Not here yet', hint: 'It comes with the next sync' },
+};
+
 export function AttachmentImage({ attachment, thumbnail = false, alt, className = '', style }) {
   const useThumbnail = Boolean(thumbnail && attachment?.has_thumbnail);
   const key = attachment?.id ? `${attachment.id}:${useThumbnail}` : null;
@@ -21,7 +27,7 @@ export function AttachmentImage({ attachment, thumbnail = false, alt, className 
         if (current) setLoaded({ key, url, problem: null });
       })
       .catch((error) => {
-        if (current) setLoaded({ key, url: null, problem: error.code === 'ATTACHMENT_FILE_MISSING' ? 'Not on this PC' : 'Could not load' });
+        if (current) setLoaded({ key, url: null, problem: PROBLEMS[error.code] || { text: 'Could not load', hint: undefined } });
       });
     return () => {
       current = false;
@@ -33,9 +39,9 @@ export function AttachmentImage({ attachment, thumbnail = false, alt, className 
 
   if (problem) {
     return (
-      <div className={`flex flex-col items-center justify-center gap-1 bg-slate-100 dark:bg-slate-700 text-xs text-slate-500 ${className}`} style={style} title={problem === 'Not on this PC' ? 'Bring it back in Settings > Backup & Restore' : undefined}>
+      <div className={`flex flex-col items-center justify-center gap-1 bg-slate-100 dark:bg-slate-700 text-xs text-slate-500 ${className}`} style={style} title={problem.hint}>
         <ImageOff className="w-5 h-5" />
-        {problem}
+        {problem.text}
       </div>
     );
   }
