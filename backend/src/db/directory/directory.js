@@ -85,6 +85,9 @@ export async function addPharmacy({ code, name, organizationId, databaseName, st
     organization_id: String(organizationId),
     database_name: databaseName,
     status,
+    // The admin platform's pharmacy and licence: set by a join with its invite
+    admin_pharmacy_id: null,
+    licence_id: null,
     created_at: now(),
     updated_at: now(),
   };

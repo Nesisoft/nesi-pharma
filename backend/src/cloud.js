@@ -24,7 +24,9 @@
  * and backups stay on the main PC (middleware/network.js mainPcOnly).
  *
  * A pharmacy's main PC joins with an invite code from Adurofie and then syncs
- * with its device token (phase 3; routes/cloudJoin.js). Each pharmacy's
+ * with its device token (phase 3; routes/cloudJoin.js). The admin platform's
+ * server sends signed commands to /api/v1/admin (phase 5 step 2;
+ * routes/cloudAdmin.js, services/adminCommands.js: ADMIN_COMMAND_PUBLIC_KEYS). Each pharmacy's
  * record of changes is pruned 10 minutes after the start, then every hour
  * (services/outboxPruning.js). Still to come (roadmap section 8): what
  * hosting needs (HTTPS, limits: phase 5).
@@ -39,6 +41,8 @@ import { prepareEveryPharmacy } from './services/cloudPharmacies.js';
 import { startOutboxPruning } from './services/outboxPruning.js';
 import { pharmacyContext } from './middleware/pharmacyContext.js';
 import { joinRouter, syncRouter } from './routes/cloudJoin.js';
+import { adminRouter } from './routes/cloudAdmin.js';
+import { adminCommandKeys, MAX_COMMAND_BYTES } from './services/adminCommands.js';
 import { mountApiRoutes, addApiErrorHandlers } from './apiRoutes.js';
 import { successResponse, errorResponse } from './utils/helpers.js';
 import { requestLogger, createLogger, flushLogs } from './utils/logger.js';
@@ -57,14 +61,18 @@ export function webAppFolder(env = process.env) {
 /**
  * The cloud server's Express app (not listening yet). webDir: the web build
  * to serve at / (default webAppFolder(); not served when it has no
- * index.html).
+ * index.html). adminKeys: the admin platform's public keys (default
+ * ADMIN_COMMAND_PUBLIC_KEYS; a key that can't be read stops it here).
  */
-export function createCloudApp({ webDir = webAppFolder() } = {}) {
+export function createCloudApp({ webDir = webAppFolder(), adminKeys = adminCommandKeys() } = {}) {
   if (!isCloudServer) {
     throw new Error('Not the cloud server: set DB_CLIENT=postgres and PHARMACY_DIRECTORY_URL');
   }
   const app = express();
   app.disable('x-powered-by');
+  // A command's signature covers its bytes: read as they are, before the
+  // JSON parser (which then leaves them)
+  app.use('/api/v1/admin', express.raw({ type: () => true, limit: MAX_COMMAND_BYTES }));
   app.use(express.json({ limit: '10mb' }));
   app.use(requestLogger);
 
@@ -101,6 +109,8 @@ export function createCloudApp({ webDir = webAppFolder() } = {}) {
   // PC's device token (routes/cloudJoin.js), never the pharmacy code
   app.use('/api/v1/join', joinRouter());
   app.use('/api/v1/sync', syncRouter());
+  // The admin platform's server: signed commands, never a pharmacy's
+  app.use('/api/v1/admin', adminRouter({ keys: adminKeys }));
 
   // Every other request runs in its pharmacy's database
   app.use('/api/v1', pharmacyContext());

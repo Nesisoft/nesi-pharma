@@ -25,3 +25,24 @@ export function pharmacyCodeProblem(code) {
   }
   return null;
 }
+
+/**
+ * A code made from a pharmacy's name ("Agnes Pharmacy & Sons Ltd." ->
+ * "agnes-pharmacy-sons-ltd"), or null when the name has too few letters or
+ * digits. Never longer than 30, cut at a hyphen when it can be.
+ */
+export function suggestPharmacyCode(name) {
+  let code = String(name ?? '')
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^[^a-z]+/, '')
+    .replace(/-+$/, '');
+  if (code.length > 30) {
+    const cut = code.slice(0, 31);
+    const lastHyphen = cut.lastIndexOf('-');
+    code = (lastHyphen >= 3 ? cut.slice(0, lastHyphen) : code.slice(0, 30)).replace(/-+$/, '');
+  }
+  return pharmacyCodeProblem(code) ? null : code;
+}

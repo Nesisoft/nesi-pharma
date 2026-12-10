@@ -59,8 +59,8 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
   let baseUrl;
   let fileNumber = 0;
 
-  /** A main PC's database: one pharmacy, its branch coded, a licence whose plan is `features` */
-  async function mainPcData(name, { branchCode = 'ACC', features = FULL_PLAN } = {}) {
+  /** A main PC's database: one pharmacy, its branch coded, a licence (id lid) whose plan is `features` */
+  async function mainPcData(name, { branchCode = 'ACC', features = FULL_PLAN, lid = undefined } = {}) {
     fileNumber += 1;
     const file = path.join(DIR, `main-pc-${fileNumber}.db`);
     const owner = await buildPharmacyDatabase(file, { name });
@@ -71,7 +71,7 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
       c.prepare(
         `INSERT INTO licenses (id, organization_id, license_key, tier, plan_code, status, activated_at, features, limits, licence_token, created_at, updated_at)
          VALUES (?, ?, ?, 'enterprise', 'enterprise', 'active', ?, '{}', '{}', ?, ?, ?)`
-      ).run(`licence-${fileNumber}`, owner.organizationId, key, stamp, licenceToken({ licenseKey: key, deviceId: `main-pc-${fileNumber}`, plan: 'enterprise', features }), stamp, stamp);
+      ).run(`licence-${fileNumber}`, owner.organizationId, key, stamp, licenceToken({ licenseKey: key, deviceId: `main-pc-${fileNumber}`, plan: 'enterprise', features, lid }), stamp, stamp);
     });
     return { file, owner };
   }
@@ -216,6 +216,57 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
     const third = await post('/join/again', { invite: made.code, deviceId: 'pc-tema-0001', name: 'Front desk PC' });
     assert.equal(third.status, 409);
     assert.equal((await hello(second.body.data.token)).status, 200);
+  });
+
+  it("joins with an admin platform's invite only with its licence, and once per pharmacy", async () => {
+    const made = await invites.createInvite({ pharmacyCode: 'saltpond', name: 'Saltpond', adminPharmacyId: 'admin-cape', licenceId: 'licence-cape' });
+    // Another licence's PC: told at the check, and refused if it sends its data anyway
+    const other = await mainPcData('Wrong Pharmacy', { lid: 'licence-other' });
+    const checked = await post('/join/invite', { invite: made.code, deviceId: 'pc-cape-wrong-01', licenceId: 'licence-other' });
+    assert.equal(checked.status, 409);
+    assert.equal(checked.body.error.code, 'INVITE_OTHER_LICENCE');
+    const refused = await upload(other.file, { invite: made.code, deviceId: 'pc-cape-wrong-01' });
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.code, 'INVITE_OTHER_LICENCE');
+    assert.equal(await rowOf('saltpond'), undefined);
+    assert.equal(await databaseExists(cloudSettings.databaseNameFor('saltpond')), false, 'nothing left behind');
+
+    // Its own licence joins, and the pharmacy keeps whose it is
+    const own = await mainPcData('Saltpond Pharmacy', { lid: 'licence-cape' });
+    assert.equal((await post('/join/invite', { invite: made.code, deviceId: 'pc-cape-0001', licenceId: 'licence-cape' })).body.data.joined, false);
+    const joined = await upload(own.file, { invite: made.code, deviceId: 'pc-cape-0001' });
+    assert.equal(joined.status, 201, JSON.stringify(joined.body));
+    const row = await rowOf('saltpond');
+    assert.equal(row.admin_pharmacy_id, 'admin-cape');
+    assert.equal(row.licence_id, 'licence-cape');
+
+    // One pharmacy on the cloud per admin platform pharmacy
+    await assert.rejects(invites.createInvite({ pharmacyCode: 'saltpond-2', adminPharmacyId: 'admin-cape', licenceId: 'licence-cape' }), { code: 'ALREADY_ON_CLOUD' });
+    await assert.rejects(invites.createInvite({ pharmacyCode: 'half-named', adminPharmacyId: 'admin-half' }), { status: 400 });
+    // An invite made before the pharmacy joined under another code can't add it twice
+    const early = await invites.createInvite({ pharmacyCode: 'elmina', adminPharmacyId: 'admin-elmina', licenceId: 'licence-elmina' });
+    await directory.openDirectory()('pharmacies').where('id', row.id).update({ admin_pharmacy_id: 'admin-elmina' });
+    const twice = await upload((await mainPcData('Elmina', { lid: 'licence-elmina' })).file, { invite: early.code, deviceId: 'pc-elmina-0001' });
+    assert.equal(twice.status, 409, JSON.stringify(twice.body));
+    assert.equal(twice.body.error.code, 'ALREADY_ON_CLOUD');
+    assert.equal(await rowOf('elmina'), undefined);
+    assert.equal(await databaseExists(cloudSettings.databaseNameFor('elmina')), false);
+
+    // Invites from the command line name no licence and aren't checked
+    const plain = await invites.createInvite({ pharmacyCode: 'plain-one' });
+    assert.equal((await post('/join/invite', { invite: plain.code, deviceId: 'pc-plain-0001', licenceId: 'licence-anything' })).body.data.joined, false);
+  });
+
+  it("an admin platform's invite keeps its code from another pharmacy's; the command line's replaces it", async () => {
+    const first = await invites.createInvite({ pharmacyCode: 'shared-code', adminPharmacyId: 'admin-one', licenceId: 'licence-one' });
+    await assert.rejects(invites.createInvite({ pharmacyCode: 'shared-code', adminPharmacyId: 'admin-two', licenceId: 'licence-two' }), { code: 'CODE_INVITED' });
+    // The same pharmacy: replaced, under the same code or another
+    const second = await invites.createInvite({ pharmacyCode: 'other-code', adminPharmacyId: 'admin-one', licenceId: 'licence-one' });
+    assert.equal((await post('/join/invite', { invite: first.code, deviceId: 'pc-shared-0001' })).body.error.code, 'INVITE_EXPIRED');
+    assert.equal((await post('/join/invite', { invite: second.code, deviceId: 'pc-shared-0001' })).status, 200);
+    const plain = await invites.createInvite({ pharmacyCode: 'other-code' });
+    assert.equal((await post('/join/invite', { invite: second.code, deviceId: 'pc-shared-0001' })).body.error.code, 'INVITE_EXPIRED');
+    assert.equal((await post('/join/invite', { invite: plain.code, deviceId: 'pc-shared-0001' })).status, 200);
   });
 
   it("refuses a main PC whose licence lacks Cloud Sync, leaving nothing behind", async () => {

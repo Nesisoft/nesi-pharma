@@ -1,6 +1,8 @@
 /**
  * The cloud's pharmacies from the command line (roadmap section 8, phase 2
- * step 3), until the admin platform does it (phase 5):
+ * step 3). The admin platform does list, invite, invites, devices, suspend
+ * and activate too (phase 5 step 2, routes/cloudAdmin.js); add and update are
+ * here only:
  *
  *   cd backend
  *   npm run cloud:pharmacy -- add --code agnes-pharmacy --from <backup.db> [--name "Agnes Pharmacy"] [--manifest <file.json>]
@@ -11,6 +13,7 @@
  *   npm run cloud:pharmacy -- invite --code agnes-pharmacy [--name "Agnes Pharmacy"] [--days 7]
  *   npm run cloud:pharmacy -- invites
  *   npm run cloud:pharmacy -- devices --code agnes-pharmacy
+ *   npm run cloud:pharmacy -- commands [--days 7]
  *
  * add       a pharmacy joins from its desktop backup (.db, or an encrypted
  *           .db.enc from the extra folder): a new database, the backup copied
@@ -28,6 +31,8 @@
  *           a new invite for the same pharmacy code replaces the last one
  * invites   the invites that can still be used (their codes aren't kept)
  * devices   a pharmacy's PCs that sync with the cloud
+ * commands  the admin platform's commands received (default the last 7
+ *           days): when, who, what, and the answer's status
  *
  * Addresses and secrets come from settings, never the command line (it is
  * kept in the shell's history): PHARMACY_DIRECTORY_URL (DB_CLIENT is postgres
@@ -50,6 +55,7 @@ const USAGE = [
   '  npm run cloud:pharmacy -- invite --code <code> [--name <name>] [--days <1-30>]',
   '  npm run cloud:pharmacy -- invites',
   '  npm run cloud:pharmacy -- devices --code <code>',
+  '  npm run cloud:pharmacy -- commands [--days <days>]',
 ].join('\n');
 
 function option(name) {
@@ -74,6 +80,7 @@ const { closePharmacyDatabases } = await import('../src/db/pharmacyDatabases.js'
 const { addPharmacyFromBackup, prepareEveryPharmacy } = await import('../src/services/cloudPharmacies.js');
 const { createInvite, openInvites, INVITE_DAYS } = await import('../src/db/directory/invites.js');
 const { listDevices } = await import('../src/db/directory/devices.js');
+const { recentCommands } = await import('../src/services/adminCommands.js');
 
 // npm runs scripts in backend/: paths are read from where the command was typed
 const here = process.env.INIT_CWD || process.cwd();
@@ -178,7 +185,21 @@ async function devices() {
   }
 }
 
-const commands = { add, list, suspend: () => setStatus('suspended'), activate: () => setStatus('active'), update, invite, invites, devices };
+async function adminCommands() {
+  const days = Number(option('days') ?? 7);
+  if (!Number.isInteger(days) || days < 1) stop(`${USAGE}\n--days is a whole number of days.`);
+  await directory.migrateDirectory();
+  const rows = await recentCommands({ since: new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString() });
+  if (!rows.length) {
+    console.log('No commands from the admin platform.');
+    return;
+  }
+  for (const row of rows) {
+    console.log([row.received_at, row.admin_email || row.admin_user_id, `${row.method} ${row.path}`, row.status ?? 'no answer'].join('\t'));
+  }
+}
+
+const commands = { add, list, suspend: () => setStatus('suspended'), activate: () => setStatus('active'), update, invite, invites, devices, commands: adminCommands };
 if (!commands[command]) stop(USAGE);
 
 try {

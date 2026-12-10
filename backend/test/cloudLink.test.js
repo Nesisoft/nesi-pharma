@@ -169,11 +169,12 @@ describe('Joining the cloud from the main PC', { skip: sqliteOnly("the main PC's
     assert.equal(await capture(), 0);
   });
 
-  it('asks the cloud what an invite joins, sending this PC\'s device id', async () => {
+  it('asks the cloud what an invite joins, sending this PC\'s device id and the id of its signed licence', async () => {
     const answer = await t.request('POST', '/cloud/invite', { body: { invite: 'abcd efgh jkmn pqrs' } });
     assert.equal(answer.status, 200);
     assert.equal(answer.body.data.pharmacyCode, 'agnes-pharmacy');
-    assert.deepEqual(cloud.calls, [{ route: 'invite', body: { invite: INVITE, deviceId: t.deviceId } }]);
+    // licence-test: the test licence's id (test/licenceSigning.js)
+    assert.deepEqual(cloud.calls, [{ route: 'invite', body: { invite: INVITE, deviceId: t.deviceId, licenceId: 'licence-test' } }]);
 
     const garbled = await t.request('POST', '/cloud/invite', { body: { invite: 'ABCD-EFGH' } });
     assert.equal(garbled.status, 400);

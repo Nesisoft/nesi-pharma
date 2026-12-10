@@ -549,6 +549,28 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   cloud and on a joined PC (`AttachmentImage`: "Not here yet"), `ATTACHMENT_FILE_MISSING`
   elsewhere. Settings > Cloud shows `overview.files` ({ sending, waitingHere, error }). Tests:
   `test/cloudFiles.test.js` (a stand-in cloud), `test/syncFiles.test.js` (PostgreSQL).
+- The admin platform's commands on the cloud (cloud phase 5 step 2; owner's decisions
+  2026-12-10, roadmap section 8; `routes/cloudAdmin.js`, `services/adminCommands.js`, directory
+  migration 004): `/api/v1/admin`, for the admin platform's SERVER only, never a browser or a
+  pharmacy. Each request carries `X-Admin-Command`: `v1.<payload>.<signature>`, payload
+  base64url JSON `{ typ: 'cloud_command', kid, method, path (with its query), body (SHA-256 hex
+  of the bytes), at, nonce, admin: { id, email } }`, Ed25519 over `v1.<payload>` with the admin
+  platform's own command key (never the licence key). The cloud trusts the keys in
+  `ADMIN_COMMAND_PUBLIC_KEYS` (base64 SPKI DER, commas or spaces; kid = first 16 hex of the
+  SPKI's SHA-256, as the licence keys; a key it can't read stops `createCloudApp`); none: 503
+  `ADMIN_LINK_OFF`. Refused (401): not signed by a key there, another method, path or body, or
+  signed more than 5 minutes from the cloud's time (`COMMAND_TOO_OLD`); 409 `COMMAND_REPEATED`
+  for a nonce in `admin_commands`, where every command is written before it runs (who, what,
+  when, then the answer's status; `npm run cloud:pharmacy -- commands`). The body is read as
+  bytes (`express.raw`, mounted in cloud.js before `express.json`, 64 KB) and parsed once
+  checked. Answers never carry a database's name or a token's hash. Invites from it name the
+  admin platform's pharmacy and licence (`admin_pharmacy_id`, `licence_id`): a PC sends its
+  signed licence's id (`lid`) with `POST /join/invite` and the join checks the copy's licence
+  (409 `INVITE_OTHER_LICENCE`); one cloud pharmacy per admin platform pharmacy (a unique
+  index, 409 `ALREADY_ON_CLOUD`); another pharmacy's waiting invite keeps its code (409
+  `CODE_INVITED`; the command line's invites still replace any). `preparationOutcome`
+  (pharmacyDatabases.js) gives each database's last update. Tests: `test/cloudAdmin.test.js`
+  (PostgreSQL; signs with its own key pair) and `test/cloudJoin.test.js`.
 - A new branch's PC joining from the cloud (cloud phase 3 step 5; owner's decisions
   2026-12-08, roadmap section 8). The cloud's side: on the cloud, Settings > Branches
   (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits

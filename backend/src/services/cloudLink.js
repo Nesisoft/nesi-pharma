@@ -59,6 +59,7 @@ import {
   clearBranchJoinIn,
 } from '../sync/cloudLinkFile.js';
 import { FEATURE_MODULES } from '../constants/features.js';
+import { activeLicence, licenceTrust } from './entitlement.js';
 import { ApiError, createAuditLog, now } from '../utils/helpers.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -316,16 +317,29 @@ async function assertCanJoin(conn, organizationId) {
   }
 }
 
+// The id of the licence the admin platform signed for this PC, or null: an
+// invite made for another licence is refused before the data is sent
+async function signedLicenceId(conn, organizationId) {
+  const licence = await activeLicence(conn, organizationId);
+  if (!licence) return null;
+  const trust = licenceTrust(licence);
+  return trust.state === 'signed' ? trust.claims?.lid || null : null;
+}
+
 /**
  * What an invite code joins, from the cloud: { pharmacyCode, name,
  * expiresAt, joined }. The cloud's refusals come back as they are (404
- * INVITE_NOT_FOUND, 409 INVITE_USED, 410 INVITE_EXPIRED).
+ * INVITE_NOT_FOUND, 409 INVITE_USED, 410 INVITE_EXPIRED, 409
+ * INVITE_OTHER_LICENCE).
  */
 export async function checkInviteCode(conn, organizationId, invite) {
   const url = requireCloudUrl();
   const code = inviteOrThrow(invite);
   await assertPlanIncludes(conn, organizationId, FEATURE_MODULES.CLOUD_SYNC);
-  return answerOf(await cloudRequest(url, '/join/invite', { method: 'POST', json: { invite: code, deviceId: getDeviceId(), bytes: databaseBytes() } }));
+  const licenceId = await signedLicenceId(conn, organizationId);
+  return answerOf(
+    await cloudRequest(url, '/join/invite', { method: 'POST', json: { invite: code, deviceId: getDeviceId(), bytes: databaseBytes(), licenceId } })
+  );
 }
 
 // Recording stops and its records go: the cloud has nothing of this PC's
@@ -390,7 +404,8 @@ export async function joinCloud(conn, { organizationId, invite = null, userId = 
 
     const deviceId = getDeviceId();
     const deviceName = os.hostname().slice(0, 100);
-    const checked = await cloudRequest(url, '/join/invite', { method: 'POST', json: { invite: code, deviceId, bytes: databaseBytes() } });
+    const licenceId = await signedLicenceId(conn, organizationId);
+    const checked = await cloudRequest(url, '/join/invite', { method: 'POST', json: { invite: code, deviceId, bytes: databaseBytes(), licenceId } });
     if (isRefusal(checked)) {
       // An earlier try that got no answer didn't join for this PC either
       if (link?.state === 'joining') {

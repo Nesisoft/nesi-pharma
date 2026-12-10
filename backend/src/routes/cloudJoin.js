@@ -121,8 +121,8 @@ export function joinRouter({ maxBytes = maxUploadBytes() } = {}) {
   // refused before it is sent
   router.post('/invite', async (req, res, next) => {
     try {
-      const { invite, deviceId, bytes } = req.body || {};
-      const answer = await checkInvite({ invite, deviceId });
+      const { invite, deviceId, bytes, licenceId } = req.body || {};
+      const answer = await checkInvite({ invite, deviceId, licenceId });
       if (!answer.joined && Number(bytes) > maxBytes) throw tooBig(maxBytes);
       res.json(successResponse(answer));
     } catch (error) {

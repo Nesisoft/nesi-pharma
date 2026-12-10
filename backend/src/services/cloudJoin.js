@@ -24,9 +24,11 @@
  */
 import { openDirectory } from '../db/directory/directory.js';
 import { keepDeviceBranches } from '../sync/branchPcs.js';
-import { claimInvite, releaseInvite, markInviteJoined, findInvite, inviteRefusal } from '../db/directory/invites.js';
+import { claimInvite, releaseInvite, markInviteJoined, findInvite, inviteRefusal, alreadyOnCloud } from '../db/directory/invites.js';
 import { addDevice, devicesOfPc, revokeDevicesOfPc } from '../db/directory/devices.js';
 import { addPharmacyFromBackup } from './cloudPharmacies.js';
+import { activeLicence, licenceTrust } from './entitlement.js';
+import { isUniqueViolation } from '../db/dialect.js';
 import { featureName } from '../middleware/features.js';
 import { FEATURE_MODULES } from '../constants/features.js';
 import { ApiError } from '../utils/helpers.js';
@@ -48,13 +50,25 @@ export function cloudFeatureName() {
   return name === FEATURE_MODULES.CLOUD_SYNC ? 'Cloud Sync' : name;
 }
 
+// An invite the admin platform made for one licence, and a PC with another
+export function otherLicence() {
+  return new ApiError(
+    409,
+    'INVITE_OTHER_LICENCE',
+    "This invite code was made for another licence than this PC's. Check Settings > License, or ask Adurofie for an invite for this licence."
+  );
+}
+
 /**
  * What an invite joins: { pharmacyCode, name, expiresAt, joined } (joined:
  * this PC joined with it already, so it may ask for its token again). Throws
  * 404 INVITE_NOT_FOUND, 409 INVITE_USED, 410 INVITE_EXPIRED, and 409
- * JOIN_UNDER_WAY while this PC's own join is still being added.
+ * JOIN_UNDER_WAY while this PC's own join is still being added. licenceId
+ * (optional, the id of the licence signed for the PC): 409
+ * INVITE_OTHER_LICENCE at once when the invite was made for another (the join
+ * checks the licence in the data it sends anyway).
  */
-export async function checkInvite({ invite, deviceId, at = Date.now() }) {
+export async function checkInvite({ invite, deviceId, licenceId = null, at = Date.now() }) {
   const pc = checkDeviceId(deviceId);
   const row = await findInvite(invite);
   const answer = row && { pharmacyCode: row.pharmacy_code, name: row.name || null, expiresAt: row.expires_at };
@@ -66,7 +80,16 @@ export async function checkInvite({ invite, deviceId, at = Date.now() }) {
   }
   const refusal = inviteRefusal(row, { at });
   if (refusal) throw refusal;
+  if (row.licence_id && licenceId && String(licenceId) !== row.licence_id) throw otherLicence();
   return { ...answer, joined: false };
+}
+
+// The id of the licence the admin platform signed in a pharmacy's data, or null
+async function signedLicenceId(conn, organizationId) {
+  const licence = await activeLicence(conn, organizationId);
+  if (!licence) return null;
+  const trust = licenceTrust(licence, { anyDevice: true });
+  return trust.state === 'signed' ? trust.claims?.lid || null : null;
 }
 
 /**
@@ -75,7 +98,10 @@ export async function checkInvite({ invite, deviceId, at = Date.now() }) {
  * Besides checkInvite's refusals and addPharmacyFromBackup's (400 for a copy
  * of several pharmacies or a branch without a code, 409 for a code or
  * database taken): 403 CLOUD_NOT_IN_PLAN when the main PC's licence doesn't
- * include Cloud Sync. The invite can be used again after any failure.
+ * include Cloud Sync, 409 INVITE_OTHER_LICENCE when the admin platform made
+ * the invite for another licence, 409 ALREADY_ON_CLOUD when its pharmacy is
+ * on the cloud already. The pharmacy keeps the invite's admin platform
+ * pharmacy and licence. The invite can be used again after any failure.
  */
 export async function joinWithInvite({ invite, deviceId, deviceName = null, source, log = () => {} }) {
   const pc = checkDeviceId(deviceId);
@@ -96,6 +122,7 @@ export async function joinWithInvite({ invite, deviceId, deviceName = null, sour
             `${cloudFeatureName()} isn't included in this pharmacy's plan (its main PC's licence). Settings > License shows the plans that include it.`
           );
         }
+        if (claimed.licence_id && (await signedLicenceId(conn, organization.id)) !== claimed.licence_id) throw otherLicence();
         // The main PC writes the sales, stock and cash of every branch it has
         const branchIds = await conn('branches').where('organization_id', organization.id).orderBy('created_at').pluck('id');
         // Kept in the pharmacy's database too, so from the start the cloud
@@ -104,6 +131,19 @@ export async function joinWithInvite({ invite, deviceId, deviceName = null, sour
         return { branchIds };
       },
       alsoInDirectory: async (trx, pharmacy, { branchIds }) => {
+        if (claimed.admin_pharmacy_id) {
+          const listed = await trx('pharmacies').where('admin_pharmacy_id', claimed.admin_pharmacy_id).first('code');
+          if (listed) throw alreadyOnCloud(listed.code);
+          try {
+            await trx('pharmacies')
+              .where('id', pharmacy.id)
+              .update({ admin_pharmacy_id: claimed.admin_pharmacy_id, licence_id: claimed.licence_id });
+          } catch (error) {
+            // Another join listed it meanwhile
+            if (isUniqueViolation(error, { name: 'pharmacies_admin_pharmacy_unique' })) throw alreadyOnCloud('another code');
+            throw error;
+          }
+        }
         ({ device, token } = await addDevice(trx, { pharmacyId: pharmacy.id, deviceId: pc, name: deviceName, branchIds }));
         await markInviteJoined(trx, claimed.id, pharmacy.id);
       },
