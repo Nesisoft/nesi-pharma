@@ -19,7 +19,11 @@
  *   (sync_state.join_id isn't the link's, or its pushed_seq is behind the
  *   link's). Restores are refused on a joined PC (services/backups.js), but
  *   the restore when the app can't start (electron/startupRestore.js) remains;
- * - the cloud no longer knows this PC's token (DEVICE_NOT_LINKED).
+ * - the cloud no longer knows this PC's token (DEVICE_NOT_LINKED): support
+ *   freed it (phase 5 step 3), or it joined again elsewhere.
+ * Stopped for its data, it still tells the cloud why when it stops and every
+ * hour after (POST /sync/stopped; owner's decisions 2026-12-10), so the
+ * admin platform shows it; a 401 there turns the stop into DEVICE_NOT_LINKED.
  *
  * Nothing is sent during a restore, nor while this PC's own plan doesn't
  * include Cloud Sync. Changes the cloud refused are counted in Settings >
@@ -70,6 +74,10 @@ const DEFAULTS = Object.freeze({
   // every catchUpPollMs while the cloud's answers don't reach it yet
   catchUpMs: 10 * 1000,
   catchUpPollMs: 250,
+  // A PC stopped for its data tells the cloud why this often (after a failed
+  // try: stoppedRetryMs)
+  stoppedReportMs: 60 * MINUTE,
+  stoppedRetryMs: 5 * MINUTE,
   clock: () => new Date(),
 });
 
@@ -378,8 +386,41 @@ async function fetchOnce(conn) {
   };
 }
 
+/**
+ * A PC stopped for its data (DATA_RESTORED) tells the cloud why, at most every
+ * stoppedReportMs (stoppedRetryMs after a failed try): the cloud's admin
+ * platform shows it. Resolves to stopSending's result when the cloud no
+ * longer knows the token, else null.
+ */
+async function reportStopped() {
+  const link = readLink();
+  const stopped = link?.state === 'joined' ? link.sync?.stopped : null;
+  if (stopped?.code !== 'DATA_RESTORED') return null;
+  const now = settings.clock();
+  const last = link.sync.stoppedReport;
+  const wait = last?.ok ? settings.stoppedReportMs : settings.stoppedRetryMs;
+  if (last && now.getTime() - Date.parse(last.at) < wait) return null;
+  const at = now.toISOString();
+  const result = await cloudRequest(link.cloudUrl, '/sync/stopped', {
+    method: 'POST',
+    json: { code: stopped.code, at: stopped.at },
+    headers: { Authorization: `Bearer ${link.token}` },
+    timeoutMs: settings.requestMs,
+  });
+  if (result.status === 401) return stopSending('DEVICE_NOT_LINKED', cloudError(result.status, result.body).message, at);
+  noteSync({ sync: { stoppedReport: { at, ok: !result.error && result.status >= 200 && result.status < 300 } } });
+  return null;
+}
+
 async function syncOnce(conn, { force, fetch }) {
-  const sent = await sendOnce(conn, { force });
+  let sent = await sendOnce(conn, { force });
+  if (sent.outcome === 'stopped') {
+    const unlinked = await reportStopped().catch((error) => {
+      log.warn({ err: error }, "Couldn't tell the cloud why this PC stopped syncing");
+      return null;
+    });
+    if (unlinked) sent = unlinked;
+  }
   if (!fetch) return sent;
   const fetched = sent.outcome === 'sent' || sent.outcome === 'nothing' ? await fetchOnce(conn) : null;
   // Then a few photos and scans each way (services/cloudFiles.js)

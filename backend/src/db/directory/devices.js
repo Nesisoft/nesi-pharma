@@ -8,10 +8,18 @@
  * Each PC writes the sales, stock and cash of its own branches only (owner's
  * decision 2026-12-07): branch_ids lists them. The main PC writes for every
  * branch its data had when it joined.
+ *
+ * Support (phase 5 step 3, owner's decisions 2026-12-10): a PC that stopped
+ * syncing says why (stopped_code, stopped_at), and support can free a PC:
+ * its tokens stop working (revoked_by: who) and its branches have no PC
+ * (services/freePc.js).
  */
 import crypto from 'crypto';
 import { openDirectory } from './directory.js';
 import { generateId, now } from '../../utils/helpers.js';
+
+// A token the directory doesn't know, or that stopped working (support freed the PC)
+export const NOT_LINKED_MESSAGE = "This PC's link to the cloud doesn't work any more. Contact Adurofie support.";
 
 // last_seen_at is written at most this often per PC
 export const SEEN_EVERY_MS = 60 * 1000;
@@ -37,6 +45,9 @@ export function publicDevice(row) {
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at || null,
     revokedAt: row.revoked_at || null,
+    revokedBy: row.revoked_by || null,
+    // Why it stopped syncing, as it last said (DATA_RESTORED), or null
+    stopped: row.stopped_code ? { code: row.stopped_code, at: row.stopped_at || null } : null,
   };
 }
 
@@ -85,9 +96,27 @@ export function devicesOfPc(conn, pharmacyId, deviceId) {
   return conn('devices').where({ pharmacy_id: String(pharmacyId), device_id: String(deviceId) }).orderBy('created_at', 'desc');
 }
 
-/** Stop a PC's tokens for a pharmacy working */
-export function revokeDevicesOfPc(conn, pharmacyId, deviceId) {
-  return conn('devices').where({ pharmacy_id: String(pharmacyId), device_id: String(deviceId) }).whereNull('revoked_at').update({ revoked_at: now() });
+/** Stop a PC's tokens for a pharmacy working (by: who, when support frees it) */
+export function revokeDevicesOfPc(conn, pharmacyId, deviceId, { by = null } = {}) {
+  return conn('devices')
+    .where({ pharmacy_id: String(pharmacyId), device_id: String(deviceId) })
+    .whereNull('revoked_at')
+    .update({ revoked_at: now(), revoked_by: by ? String(by).slice(0, 200) : null });
+}
+
+/** Is this token (its devices row's id) still working? */
+export async function deviceStillLinked(id) {
+  const row = await openDirectory()('devices').where('id', String(id)).whereNull('revoked_at').first('id');
+  return Boolean(row);
+}
+
+// Why a PC may say it stopped syncing (services/cloudSync.js on the PC)
+export const STOPPED_CODES = Object.freeze(['DATA_RESTORED']);
+
+/** Note why the PC stopped syncing ({ code, at }), or that it syncs again (null) */
+export async function noteDeviceStopped(device, stopped) {
+  const values = stopped ? { stopped_code: stopped.code, stopped_at: stopped.at } : { stopped_code: null, stopped_at: null };
+  await openDirectory()('devices').where('id', device.id).update(values);
 }
 
 /** A pharmacy's PCs, newest first (the command line's list) */

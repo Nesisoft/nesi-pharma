@@ -35,7 +35,7 @@ describe('Sending the changes to the cloud', { skip: sqliteOnly('a PC is the des
   let cloudUrl;
   let sync;
   // What the stand-in cloud does and saw
-  const cloud = { answer: 'ok', pushes: [], ackExtra: 0, pullAnswer: 'ok', pulls: [], pullQueue: [] };
+  const cloud = { answer: 'ok', pushes: [], ackExtra: 0, pullAnswer: 'ok', pulls: [], pullQueue: [], stoppedAnswer: 'ok', stops: [] };
 
   function startCloud() {
     const app = express();
@@ -66,6 +66,15 @@ describe('Sending the changes to the cloud', { skip: sqliteOnly('a PC is the des
       if (cloud.answer === 'error') return res.status(503).json({ success: false, error: { code: 'PHARMACY_UNAVAILABLE', message: "This pharmacy's data can't be opened at the moment." } });
       // The connection drops before any answer
       return req.socket.destroy();
+    });
+    // A PC stopped for its data says why (phase 5 step 3)
+    app.post('/api/v1/sync/stopped', (req, res) => {
+      cloud.stops.push({ auth: req.get('Authorization'), body: req.body });
+      if (cloud.stoppedAnswer === 'ok') return res.json({ success: true, data: { stopped: req.body } });
+      if (cloud.stoppedAnswer === 'unlinked') {
+        return res.status(401).json({ success: false, error: { code: 'DEVICE_NOT_LINKED', message: "This PC's link to the cloud doesn't work any more." } });
+      }
+      return res.status(503).json({ success: false, error: { code: 'PHARMACY_UNAVAILABLE', message: "This pharmacy's data can't be opened at the moment." } });
     });
     // Each pull hands out the next list of changes in the queue
     app.get('/api/v1/sync/pull', (req, res) => {
@@ -125,8 +134,9 @@ describe('Sending the changes to the cloud', { skip: sqliteOnly('a PC is the des
     await t.db('sync_outbox').del();
     await t.db('sync_state').where('id', 1).update({ capture: 1, applying: 0, join_id: JOIN_ID, pushed_seq: 0, pull_cursor: null });
     writeLinkFile(joinedLink());
-    Object.assign(cloud, { answer: 'ok', ackExtra: 0, refused: 0, pullAnswer: 'ok' });
+    Object.assign(cloud, { answer: 'ok', ackExtra: 0, refused: 0, pullAnswer: 'ok', stoppedAnswer: 'ok' });
     cloud.pushes.length = 0;
+    cloud.stops.length = 0;
     cloud.pulls.length = 0;
     cloud.pullQueue.length = 0;
   });
@@ -287,6 +297,48 @@ describe('Sending the changes to the cloud', { skip: sqliteOnly('a PC is the des
     writeLinkFile(joinedLink({ pushedSeq: 1000 }));
     const behind = await sync.sendChanges();
     assert.equal(behind.stopped.code, 'DATA_RESTORED');
+    assert.equal(cloud.pushes.length, 0);
+  });
+
+  it('tells the cloud why it stopped, then every hour; a 401 there means the cloud no longer knows it', async () => {
+    await t.db('sync_state').where('id', 1).update({ join_id: null });
+    const stopped = await sync.syncWithCloud();
+    assert.equal(stopped.stopped.code, 'DATA_RESTORED');
+    assert.equal(cloud.stops.length, 1);
+    assert.equal(cloud.stops[0].auth, `Bearer ${TOKEN}`);
+    assert.deepEqual(cloud.stops[0].body, { code: 'DATA_RESTORED', at: stopped.stopped.at });
+
+    const later = (minutes) => sync.configureCloudSync({ clock: () => new Date(Date.now() + minutes * MINUTE) });
+    await sync.syncWithCloud();
+    later(30);
+    await sync.syncWithCloud();
+    assert.equal(cloud.stops.length, 1, 'once an hour');
+    later(61);
+    await sync.syncWithCloud();
+    assert.equal(cloud.stops.length, 2);
+
+    // No answer: tried again after 5 minutes
+    cloud.stoppedAnswer = 'error';
+    later(125);
+    await sync.syncWithCloud();
+    later(127);
+    await sync.syncWithCloud();
+    assert.equal(cloud.stops.length, 3);
+    later(131);
+    await sync.syncWithCloud();
+    assert.equal(cloud.stops.length, 4);
+    assert.equal(readLinkFile().sync.stoppedReport.ok, false);
+
+    // The cloud no longer knows it (support freed it): stopped for that now
+    cloud.stoppedAnswer = 'unlinked';
+    later(140);
+    const unlinked = await sync.syncWithCloud();
+    assert.equal(unlinked.outcome, 'stopped');
+    assert.equal(unlinked.stopped.code, 'DEVICE_NOT_LINKED');
+    assert.equal(readLinkFile().sync.stopped.code, 'DEVICE_NOT_LINKED');
+    later(300);
+    await sync.syncWithCloud();
+    assert.equal(cloud.stops.length, 5, 'nothing more to tell');
     assert.equal(cloud.pushes.length, 0);
   });
 

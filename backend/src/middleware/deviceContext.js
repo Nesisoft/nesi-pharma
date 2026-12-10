@@ -11,7 +11,7 @@
  * 503 PHARMACY_UNAVAILABLE while the pharmacy's database can't be updated or
  * checked.
  */
-import { findDeviceByToken, noteDeviceSeen } from '../db/directory/devices.js';
+import { findDeviceByToken, noteDeviceSeen, NOT_LINKED_MESSAGE } from '../db/directory/devices.js';
 import { borrowDatabase, preparePharmacyDatabase } from '../db/pharmacyDatabases.js';
 import { runWithPharmacy } from '../db/requestDatabase.js';
 import { errorResponse } from '../utils/helpers.js';
@@ -37,9 +37,7 @@ export function deviceContext() {
       return next(error);
     }
     if (!found) {
-      return res
-        .status(401)
-        .json(errorResponse('DEVICE_NOT_LINKED', "This PC's link to the cloud doesn't work any more. Contact Adurofie support."));
+      return res.status(401).json(errorResponse('DEVICE_NOT_LINKED', NOT_LINKED_MESSAGE));
     }
     const { device, pharmacy } = found;
     if (pharmacy.status !== 'active') {

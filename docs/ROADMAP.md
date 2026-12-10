@@ -520,8 +520,8 @@ Owner's decisions (2026-12-07), phase 3 (sync):
     from every branch's invoices and payments.
   - A PC stops sending (Settings > Cloud says why) when its data was restored from a backup
     (each copy the cloud got carries a join id, and the data keeps how far the cloud has its
-    changes, as does the link), or when the cloud no longer knows its token. Starting again
-    after that is Adurofie support's for now.
+    changes, as does the link), or when the cloud no longer knows its token. Since phase 5 a
+    stopped PC tells the cloud why, and starting again is taking the cloud's copy (step 3).
   - The cloud's record of changes is pruned every hour (done, `backend/src/services/outboxPruning.js`):
     of the records that come down, each row keeps, for each PC and for the cloud's own pages,
     its latest change (fetching needs it) and its newest by when it was made (the later change
@@ -632,7 +632,7 @@ Owner's decisions (2026-12-08), phase 3 step 5 (a new branch's PC joining from t
     lost asks the cloud again (the same code gives that PC its token again). A copy that didn't
     arrive (the connection dropped, the cloud busy) leaves the PC empty, and the wizard offers
     to copy it again or stop joining. Stopping doesn't tell the cloud: Adurofie support frees
-    the branch before another PC joins for it. Setting up a new pharmacy or restoring a backup
+    the PC on the admin platform (phase 5 step 3) before another PC joins for the branch. Setting up a new pharmacy or restoring a backup
     is refused meanwhile.
   - On the branch's PC everyone works in its branch, whatever their own (decision above):
     sign-in tells the app the PC's branch, every write goes to it, and naming another branch is
@@ -760,7 +760,47 @@ recommendation accepted):
     its earlier ones; another pharmacy's waiting invite keeps its code (409 `CODE_INVITED`).
   - Every command is recorded in the directory (`admin_commands`: who, what, when, the
     answer); `npm run cloud:pharmacy -- commands` lists them.
-  - Part 2 is the admin platform's side (nesi-pharma-admin).
+  - Part 2, the admin platform's side (nesi-pharma-admin): done, its Cloud page and each
+    pharmacy's Cloud section.
+
+Owner's decisions (2026-12-10), phase 5 step 3 (support's actions; every recommendation
+accepted):
+
+- **Freeing a PC**: "Free this PC" in the admin platform, for its Admin role, after a
+  confirmation naming the PC's branches and when it was last seen. Any PC, the main PC too (a
+  dead main PC is the likeliest case). The cloud stops its token at once and its branches have
+  no PC: the cloud's own pages write their sales, stock and cash again, and the cloud's
+  Settings > Branches can set up a new PC for each. What the PC never sent stays on it.
+- **A PC restored from a backup starts again by taking the cloud's copy**: its shared records
+  and its branches' records are replaced by the cloud's (the newest), keeping what is its own
+  (its licence, its shop network PCs, its backups and its own settings), after a safety copy of
+  the whole database. Changes made on it after the restore that never reached the cloud are
+  not sent (they are in that safety copy). Chosen over sending its data up as it is (numbers
+  given twice, older data over newer).
+- **The pharmacy's admin starts it on that PC** (Settings > Cloud, "Take the Cloud's Copy",
+  after a confirmation saying what is lost), without a step by support, who sees on the admin
+  platform that the PC stopped and why.
+- **A PC the cloud no longer knows can join again** from Settings > Cloud with a new PC code
+  from the cloud's Settings > Branches, then takes the cloud's copy the same way, without a
+  new installation. A freed main PC comes back as one branch's PC.
+- **A stopped PC still says why**, when it stops and every hour after, so the admin platform
+  shows it ("Stopped: restored from a backup").
+- Three PRs: freeing a PC and the stopped reports (here), the admin platform's PC states and
+  Free button, then taking the cloud's copy and joining again (here).
+
+- **Freeing a PC, and PCs saying they stopped** (phase 5 step 3, part 1, done;
+  `backend/src/services/freePc.js`, `sync/branchPcs.js`, directory migration 005):
+  - `POST /api/v1/admin/pharmacies/:code/pcs/:id/free` stops every token of the PC (`revoked_by`:
+    the admin) and then removes its `sync_devices` row in the pharmacy's database, so its
+    branches have no PC. A sync request already under way can't claim them again: what a sync
+    request writes there and the freeing take the same lock on the PC, and the request checks
+    its token once it has it (401 `DEVICE_NOT_LINKED`). Freeing again answers the same, and
+    finishes a freeing whose second half failed.
+  - A PC stopped because its data was restored tells the cloud (`POST /api/v1/sync/stopped`)
+    when it stops and every hour after (every 5 minutes while that fails); the admin
+    platform's PC list shows it, and the pharmacy list counts the stopped PCs. A PC that sends
+    its changes again is no longer shown stopped. A 401 there turns the PC's stop into
+    `DEVICE_NOT_LINKED`.
 
 ## 9. Electron vs Tauri vs Kotlin
 

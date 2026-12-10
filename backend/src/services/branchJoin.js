@@ -49,7 +49,7 @@ const unavailable = () =>
   new ApiError(503, 'PHARMACY_UNAVAILABLE', "This pharmacy's data can't be opened at the moment. Try again in a minute; if it goes on, contact Adurofie support.");
 
 /** fn(conn) on a pharmacy's database (its directory row), brought up to date first */
-async function withPharmacyDatabase(pharmacy, fn) {
+export async function withPharmacyDatabase(pharmacy, fn) {
   try {
     await preparePharmacyDatabase(pharmacy);
   } catch {

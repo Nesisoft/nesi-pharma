@@ -42,7 +42,7 @@ import { SYNC_TABLES, SYNC_WRITERS, keyColumns, isLocalColumn } from '../sync/sy
 import { setChangeTime, withOrigin } from '../sync/changeCapture.js';
 import { knowsMigration } from '../sync/schemaVersion.js';
 import { readRowsByKey } from '../sync/rowsByKey.js';
-import { keepDeviceBranches } from '../sync/branchPcs.js';
+import { keepLinkedPcBranches } from '../sync/branchPcs.js';
 import { activeLicence, entitlement } from './entitlement.js';
 import { applyPlanToFeatureConfig } from './licenceCheck.js';
 import { checkLicenceToken } from './licenceToken.js';
@@ -267,7 +267,9 @@ const isLocalSetting = (rules, row) => Boolean(rules.localKeys && row && rules.l
 /**
  * Take a batch of a PC's changes into the pharmacy's database (conn).
  * device: the directory's devices row of the PC (its branch_ids say which
- * branches' records it writes). Resolves to the answer for the PC:
+ * branches' records it writes). It is refused (401 DEVICE_NOT_LINKED) once
+ * its token stopped working (support freed the PC meanwhile; stillLinked:
+ * the directory's check, or a test's). Resolves to the answer for the PC:
  * { acked, duplicate, applied, older, ignored, refused: [...], refusedCount,
  *   refusedTotal, licence: { outcome }, serverTime }.
  */
@@ -283,7 +285,7 @@ export async function assertCloudSyncPlan(conn, organizationId) {
   }
 }
 
-export async function receivePush(conn, { pharmacyCode, organizationId, device, body, at = new Date() }) {
+export async function receivePush(conn, { pharmacyCode, organizationId, device, body, at = new Date(), stillLinked }) {
   const batch = checkBatch(body);
   const licence = await renewLicence(conn, organizationId, body.licence, { at });
 
@@ -299,8 +301,9 @@ export async function receivePush(conn, { pharmacyCode, organizationId, device, 
   const stamp = at.toISOString();
 
   const result = await withOrigin(conn, origin, async (trx) => {
-    // Its row, with the branches it writes for (the cloud's guards read them)
-    await keepDeviceBranches(trx, { deviceId: origin, branchIds: device.branch_ids }, stamp);
+    // Its row, with the branches it writes for (the cloud's guards read them),
+    // while its token still works (support may have freed it meanwhile)
+    await keepLinkedPcBranches(trx, device, { at: stamp, stillLinked });
     const state = await trx('sync_devices').where('device_id', origin).forUpdate().first();
     const lastSeq = Number(state.last_seq) || 0;
     if (batch.changes.length && batch.toSeq <= lastSeq) {

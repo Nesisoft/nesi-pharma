@@ -46,7 +46,7 @@ describe("The cloud taking a PC's changes", { skip: postgresOnly('the cloud runs
   const upsert = (table, row, changedAt = new Date().toISOString()) => ({ table, key: [row.id], op: 'upsert', changedAt, row: fromPc(row) });
   const remove = (table, id, changedAt = new Date().toISOString()) => ({ table, key: [id], op: 'delete', changedAt });
   const push = (body, options = {}) =>
-    receivePush(t.db, { pharmacyCode: 'push-test', organizationId: t.organization.id, device: options.device || device, body, at: options.at });
+    receivePush(t.db, { pharmacyCode: 'push-test', organizationId: t.organization.id, device: options.device || device, body, at: options.at, stillLinked: async () => true });
 
   const customerRow = (fields = {}) => ({
     id: generateId(),
