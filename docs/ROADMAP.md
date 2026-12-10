@@ -388,7 +388,8 @@ Owner's decisions (2026-12-07), phase 2:
     it is), a backup of more than one pharmacy, and an active branch without a code (owner's
     decision 2026-12-04: a branch needs one before it joins the cloud).
   - `list`, `suspend`, `activate`, and `update` (every pharmacy's database to this version).
-    The admin platform takes these over in phase 5.
+    The admin platform does list, suspend and activate too since phase 5 (below); `add` and
+    `update` stay on the command line.
   - At each start, once it listens, the server brings every pharmacy's database up to this
     version one after another, with the money check the desktop runs; a pharmacy's request
     that comes first does its own. A pharmacy whose database can't be updated or checked is
@@ -421,8 +422,8 @@ Owner's decisions (2026-12-07), phase 2:
 
 Owner's decisions (2026-12-07), phase 3 (sync):
 
-- **Joining the cloud: with an invite code.** Adurofie makes the code (a command now, the admin
-  platform in phase 5); the owner types it in Settings > Cloud on the main PC, which sends its
+- **Joining the cloud: with an invite code.** Adurofie makes the code (on the admin platform
+  since phase 5, or a command); the owner types it in Settings > Cloud on the main PC, which sends its
   data and starts syncing at once, so nothing sold in between is missed. It also needs the
   Enterprise plan's cloud feature. Chosen over any PC with that feature joining by itself.
 - **Customers, suppliers and staff accounts are changed at any branch, offline too.** When two
@@ -471,8 +472,8 @@ Owner's decisions (2026-12-07), phase 3 (sync):
   - The triggers are made again at each start, from the tables as they are then.
 - **Joining with an invite code** (phase 3 step 2, done; `backend/src/services/cloudLink.js` on
   the main PC, `cloudJoin.js` on the cloud):
-  - Adurofie makes an invite for a pharmacy code (`npm run cloud:pharmacy -- invite --code
-    <code>`, until the admin platform does it in phase 5). It is used once, runs out after 7
+  - Adurofie makes an invite for a pharmacy code (on the admin platform since phase 5, or
+    `npm run cloud:pharmacy -- invite --code <code>`). It is used once, runs out after 7
     days, and only its fingerprint is kept, so the cloud's records alone can't be used to
     join. A new invite for the same code replaces the last.
   - On the main PC, Settings > Cloud asks for the code and shows which pharmacy code it joins
@@ -719,6 +720,47 @@ Owner's decisions (2026-12-09), phase 4 (the owner's online view and reports acr
     another branch). One the cloud is still waiting for is asked for again an hour later.
   - Each pharmacy has its own folder on the cloud. A picture still on its way says "Not here
     yet" (it comes with the next sync), and Settings > Cloud shows how they are going.
+
+Owner's decisions (2026-12-10), phase 5 step 2 (the admin platform's link to the cloud; every
+recommendation accepted):
+
+- The admin platform takes over the command line's list, invite, invites, devices, suspend and
+  activate: a Cloud section on each pharmacy's page and a Cloud page listing every cloud
+  pharmacy. Adding a pharmacy from a backup file and updating the databases stay on the
+  command line (invites replaced the first; the cloud does the second at every start).
+- The admin platform's SERVER calls the cloud; a browser never does. Each command is signed
+  with a key pair of its own (not the licence key): the private key on the admin platform's
+  server, the public key on the cloud, so reading the cloud's settings can't send commands.
+  Each carries its time and a once-only number: refused if older than 5 minutes or seen. Each
+  names the admin user; the cloud records every command, and the admin platform's audit log too.
+- The cloud's directory is the only record of the cloud's pharmacies: the admin platform keeps
+  no copy (its database doesn't change) and reads it live, saying so when it can't.
+- An invite is made from a pharmacy's page for one of its licences: the main PC joins only with
+  that licence, and one admin platform pharmacy has at most one pharmacy on the cloud.
+- Making invites and suspending need the admin platform's Admin role, looking Support.
+- The pharmacy code is suggested from the pharmacy's name and can be changed.
+- Suspending a pharmacy in the admin platform doesn't cut its cloud access at once: "Suspend on
+  the cloud" is its own action (for urgent cases); a downgraded licence already loses Cloud Sync
+  after 14 days.
+- The admin platform gets two optional settings, the cloud's address and its private key;
+  without them its Cloud pages say no cloud is set up.
+
+- **The cloud's side of the admin platform's link** (phase 5 step 2, part 1, done;
+  `backend/src/routes/cloudAdmin.js`, `services/adminCommands.js`, directory migration 004):
+  - `/api/v1/admin` on the cloud takes only commands signed with a key in
+    `ADMIN_COMMAND_PUBLIC_KEYS` (several allowed, so a new key can be added first), for that
+    request (method, path, body), signed within 5 minutes of the cloud's time, once each. A
+    cloud without the setting takes none (503 `ADMIN_LINK_OFF`).
+  - Commands: check the link (`/hello`), list the pharmacies (state, PCs and when last seen,
+    how its database last updated), one pharmacy with its PCs and their branches, suspend and
+    allow again, list and make invites, and suggest a free code from a name.
+  - Invites from the admin platform name its pharmacy and licence. The main PC sends its
+    licence's id when it checks the code, so another licence is refused before its data goes,
+    and the join checks the licence in the data again. A new invite for the pharmacy replaces
+    its earlier ones; another pharmacy's waiting invite keeps its code (409 `CODE_INVITED`).
+  - Every command is recorded in the directory (`admin_commands`: who, what, when, the
+    answer); `npm run cloud:pharmacy -- commands` lists them.
+  - Part 2 is the admin platform's side (nesi-pharma-admin).
 
 ## 9. Electron vs Tauri vs Kotlin
 

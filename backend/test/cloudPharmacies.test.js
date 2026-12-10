@@ -19,7 +19,7 @@ import os from 'os';
 import path from 'path';
 import bcrypt from 'bcryptjs';
 import { testsRunOnPostgres, postgresOnly, createPostgresTestDatabase } from './postgresTestDatabase.js';
-import { normalizePharmacyCode, pharmacyCodeProblem, PHARMACY_CODE_PATTERN } from '../src/constants/pharmacyCodes.js';
+import { normalizePharmacyCode, pharmacyCodeProblem, suggestPharmacyCode, PHARMACY_CODE_PATTERN } from '../src/constants/pharmacyCodes.js';
 import { cloudConfig, DATABASE_NAME } from '../src/config/databaseConfig.js';
 import { licenceToken, FULL_PLAN, TEST_KID, TEST_PUBLIC_KEY } from './licenceSigning.js';
 
@@ -46,6 +46,18 @@ describe('Pharmacy codes', () => {
       assert.notEqual(pharmacyCodeProblem(code), null, code);
     }
     assert.equal(pharmacyCodeProblem(''), 'Enter the pharmacy code');
+  });
+
+  it("suggests one from a pharmacy's name (the admin platform's invites)", () => {
+    assert.equal(suggestPharmacyCode('Agnes Pharmacy'), 'agnes-pharmacy');
+    assert.equal(suggestPharmacyCode('  St. Joseph\'s Chemist & Sons Ltd.  '), 'st-joseph-s-chemist-sons-ltd');
+    assert.equal(suggestPharmacyCode('Pharmacie Médicale'), 'pharmacie-medicale');
+    assert.equal(suggestPharmacyCode('24/7 Health Pharmacy'), 'health-pharmacy', 'starts with a letter');
+    const long = suggestPharmacyCode('The Greater Accra Regional Community Pharmacy');
+    assert.equal(long, 'the-greater-accra-regional');
+    assert.equal(pharmacyCodeProblem(long), null);
+    assert.equal(suggestPharmacyCode('Abcdefghijklmnopqrstuvwxyzabcdefgh'), 'abcdefghijklmnopqrstuvwxyzabcd');
+    for (const name of ['', 'AB', '123', '!!!', null, undefined]) assert.equal(suggestPharmacyCode(name), null, String(name));
   });
 
   it('reads a code as typed: any case, spaces around', () => {

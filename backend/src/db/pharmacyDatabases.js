@@ -24,6 +24,7 @@ const SWEEP_MS = 60 * 1000;
 
 const open = new Map(); // database name -> { database, inUse, lastUsed }
 const prepared = new Map(); // database name -> the preparation (in progress, or done)
+const outcomes = new Map(); // database name -> { ok, at, error } of its last preparation
 let sweeper = null;
 
 function entryFor(pharmacy) {
@@ -122,16 +123,30 @@ export function preparePharmacyDatabase(pharmacy) {
       }
     })();
     prepared.set(name, preparation);
-    preparation.catch(() => {
-      if (prepared.get(name) === preparation) prepared.delete(name);
-    });
+    preparation.then(
+      () => outcomes.set(name, { ok: true, at: new Date().toISOString(), error: null }),
+      (error) => {
+        outcomes.set(name, { ok: false, at: new Date().toISOString(), error: { code: error.code || 'ERROR', message: error.message } });
+        if (prepared.get(name) === preparation) prepared.delete(name);
+      }
+    );
   }
   return preparation;
+}
+
+/**
+ * How a pharmacy's database was last brought up to this version by this
+ * server: { ok, at, error } (the admin platform shows those that failed), or
+ * null when it hasn't been yet
+ */
+export function preparationOutcome(databaseName) {
+  return outcomes.get(databaseName) || null;
 }
 
 /** Prepare every pharmacy's database again (tests: a database changed under the server) */
 export function forgetPreparedDatabases() {
   prepared.clear();
+  outcomes.clear();
 }
 
 /** Close a pharmacy's database now if no request is using it */
