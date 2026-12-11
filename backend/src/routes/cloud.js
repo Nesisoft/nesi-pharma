@@ -16,6 +16,16 @@
  *                           (services/cloudSync.js does both every 15 s
  *                           anyway): { result, overview }
  *
+ * A PC that stopped syncing starts again (phase 5 step 3, services/cloudCopy.js):
+ *   POST /cloud/take-copy   the cloud's copy in place of this PC's data (it
+ *                           was restored from a backup, or joined again):
+ *                           { rows, safetyCopy, overview }
+ *   POST /cloud/join-again/check  { code }: which branch a new PC code from
+ *                           the cloud's Settings > Branches joins it as
+ *   POST /cloud/join-again  { code }: the cloud no longer knows this PC: join
+ *                           again as that branch's PC, then take the cloud's
+ *                           copy: { branch, rows, safetyCopy, overview }
+ *
  * And for every signed-in user, from any PC of the shop network:
  *   GET  /cloud/lock        whether products, packs, categories, branches,
  *                           recalls and the pharmacy's settings can be
@@ -31,6 +41,7 @@ import { mainPcOnly } from '../middleware/network.js';
 import { successResponse, handleRouteError } from '../utils/helpers.js';
 import { cloudOverview, cloudConnection, checkInviteCode, joinCloud, stopJoining } from '../services/cloudLink.js';
 import { syncWithCloud } from '../services/cloudSync.js';
+import { takeCloudCopy, checkJoinAgain, joinAgain } from '../services/cloudCopy.js';
 import { cloudFirstState } from '../services/cloudFirst.js';
 
 const router = express.Router();
@@ -97,6 +108,35 @@ router.post('/sync', async (req, res, next) => {
   try {
     const result = await syncWithCloud({ force: true });
     res.json(successResponse({ result, overview: await cloudOverview(db, req.organizationId) }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+const actorOf = (req) => ({ organizationId: req.organizationId, userId: req.user.id, branchId: req.branchId || null, ipAddress: ipOf(req) });
+
+router.post('/take-copy', async (req, res, next) => {
+  try {
+    const taken = await takeCloudCopy(db, actorOf(req));
+    res.json(successResponse({ ...taken, overview: await cloudOverview(db, req.organizationId) }));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.post('/join-again/check', async (req, res, next) => {
+  try {
+    res.json(successResponse(await checkJoinAgain({ code: req.body?.code })));
+  } catch (error) {
+    handleRouteError(error, res, next);
+  }
+});
+
+router.post('/join-again', async (req, res, next) => {
+  try {
+    const { branchId: _branchId, ...actor } = actorOf(req);
+    const joined = await joinAgain(db, { ...actor, code: req.body?.code });
+    res.json(successResponse({ ...joined, overview: await cloudOverview(db, req.organizationId) }));
   } catch (error) {
     handleRouteError(error, res, next);
   }

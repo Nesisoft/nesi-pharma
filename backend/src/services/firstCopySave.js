@@ -19,6 +19,10 @@
  * settings and columns each PC keeps for itself. Supplier balances
  * (supplier_accounts, each database's own) are worked out from the invoices
  * and payments copied.
+ *
+ * replaceWithCloudCopy puts the copy in place of a set-up PC's data instead:
+ * a PC that stopped syncing starting again (phase 5 step 3,
+ * services/cloudCopy.js).
  */
 import fs from 'fs';
 import { once } from 'events';
@@ -26,6 +30,7 @@ import { Readable } from 'stream';
 import { finished } from 'stream/promises';
 import { StringDecoder } from 'string_decoder';
 import { SYNC_TABLES, SYNC_WRITERS, isLocalColumn } from '../sync/syncTables.js';
+import { isSqlite } from '../db/dialect.js';
 import { tableColumns } from '../sync/changeCapture.js';
 import { recomputeSupplierAccounts } from './supplierAccounts.js';
 import { cloudError } from './cloudLink.js';
@@ -168,6 +173,76 @@ function storable(value) {
   return value;
 }
 
+// A document counter from the copy that never lowers this PC's: a number
+// given here, even of a document the copy doesn't hold, is never given again
+async function keepHigherCounter(trx, row) {
+  const key = { document_type: row.document_type, scope_id: row.scope_id, year: row.year };
+  const here = await trx('document_counters').where(key).first('last_number');
+  if (!here) await trx('document_counters').insert(row);
+  else if (Number(row.last_number) > Number(here.last_number)) await trx('document_counters').where(key).update(row);
+}
+
+/**
+ * Save the copy's pages of rows (file) into the tables, without what this PC
+ * doesn't have or keeps for itself: { rows, leftOut: { tables, columns } }.
+ * keepHigherCounters: document counters never go down (a PC that had data).
+ */
+async function saveCopyRows(trx, file, { keepHigherCounters = false } = {}) {
+  const columnsOf = new Map();
+  const leftOut = { tables: new Set(), columns: new Set() };
+  let rows = 0;
+  for await (const line of linesOf(fs.createReadStream(file))) {
+    if (!line.trim()) continue;
+    const record = JSON.parse(line);
+    if (record.type !== 'rows' || !record.rows.length) continue;
+    const { table } = record;
+    if (!savable(table)) {
+      leftOut.tables.add(table);
+      continue;
+    }
+    if (!columnsOf.has(table)) columnsOf.set(table, new Set(await tableColumns(trx, table)));
+    const columns = columnsOf.get(table);
+    if (!columns.size) {
+      leftOut.tables.add(table);
+      continue;
+    }
+    const localKeys = SYNC_TABLES[table]?.localKeys;
+    const values = [];
+    for (const row of record.rows) {
+      if (!isObject(row)) throw unreadable(`a row of ${table} is not a row`);
+      if (localKeys && localKeys.values.includes(row[localKeys.column])) continue;
+      const kept = {};
+      for (const [column, value] of Object.entries(row)) {
+        if (!columns.has(column)) leftOut.columns.add(`${table}.${column}`);
+        else if (!isLocalColumn(table, column)) kept[column] = storable(value);
+      }
+      if (Object.keys(kept).length) values.push(kept);
+    }
+    if (keepHigherCounters && table === 'document_counters') {
+      for (const row of values) await keepHigherCounter(trx, row);
+    } else {
+      const perInsert = Math.max(1, Math.min(INSERT_ROWS, Math.floor(INSERT_VALUES / columns.size)));
+      for (let i = 0; i < values.length; i += perInsert) await trx(table).insert(values.slice(i, i + perInsert));
+    }
+    rows += values.length;
+  }
+  return { rows, leftOut: { tables: [...leftOut.tables].sort(), columns: [...leftOut.columns].sort() } };
+}
+
+// One pharmacy, the one the cloud named, with this PC's branches and a user
+// to sign in with; then its supplier balances, from the invoices and
+// payments here
+async function checkSavedCopy(trx, start) {
+  const organizationId = start.organizationId;
+  const organizations = await trx('organizations').pluck('id');
+  if (organizations.length !== 1 || organizations[0] !== organizationId) throw unreadable("it doesn't hold the one pharmacy it names");
+  const branches = await trx('branches').where('organization_id', organizationId).whereIn('id', start.branchIds.map(String)).pluck('id');
+  if (branches.length !== start.branchIds.length) throw unreadable("it doesn't hold this PC's branch");
+  if (!(await trx('users').where({ organization_id: organizationId, is_active: 1 }).first('id'))) throw unreadable('it has no user to sign in with');
+  await trx('supplier_accounts').where('organization_id', organizationId).del();
+  await recomputeSupplierAccounts(trx, organizationId, await trx('suppliers').where('organization_id', organizationId).pluck('id'));
+}
+
 /**
  * Save a copy downloadFirstCopy fetched (file, its start) into this PC's
  * empty database, with joinId: the id this PC's link and data share
@@ -184,59 +259,76 @@ export async function saveFirstCopy(conn, { file, start, joinId, at = now() }) {
     }
     // What the copy saves isn't recorded: it came from the cloud
     await trx('sync_state').where('id', 1).update({ applying: 1 });
-
-    const columnsOf = new Map();
-    const leftOut = { tables: new Set(), columns: new Set() };
-    let rows = 0;
-    for await (const line of linesOf(fs.createReadStream(file))) {
-      if (!line.trim()) continue;
-      const record = JSON.parse(line);
-      if (record.type !== 'rows' || !record.rows.length) continue;
-      const { table } = record;
-      if (!savable(table)) {
-        leftOut.tables.add(table);
-        continue;
-      }
-      if (!columnsOf.has(table)) columnsOf.set(table, new Set(await tableColumns(trx, table)));
-      const columns = columnsOf.get(table);
-      if (!columns.size) {
-        leftOut.tables.add(table);
-        continue;
-      }
-      const localKeys = SYNC_TABLES[table]?.localKeys;
-      const values = [];
-      for (const row of record.rows) {
-        if (!isObject(row)) throw unreadable(`a row of ${table} is not a row`);
-        if (localKeys && localKeys.values.includes(row[localKeys.column])) continue;
-        const kept = {};
-        for (const [column, value] of Object.entries(row)) {
-          if (!columns.has(column)) leftOut.columns.add(`${table}.${column}`);
-          else if (!isLocalColumn(table, column)) kept[column] = storable(value);
-        }
-        if (Object.keys(kept).length) values.push(kept);
-      }
-      const perInsert = Math.max(1, Math.min(INSERT_ROWS, Math.floor(INSERT_VALUES / columns.size)));
-      for (let i = 0; i < values.length; i += perInsert) await trx(table).insert(values.slice(i, i + perInsert));
-      rows += values.length;
-    }
-
-    // One pharmacy, the one the cloud named, with this PC's branches and a
-    // user to sign in with
-    const organizationId = start.organizationId;
-    const organizations = await trx('organizations').pluck('id');
-    if (organizations.length !== 1 || organizations[0] !== organizationId) throw unreadable("it doesn't hold the one pharmacy it names");
-    const branches = await trx('branches').where('organization_id', organizationId).whereIn('id', start.branchIds.map(String)).pluck('id');
-    if (branches.length !== start.branchIds.length) throw unreadable("it doesn't hold this PC's branch");
-    if (!(await trx('users').where({ organization_id: organizationId, is_active: 1 }).first('id'))) throw unreadable('it has no user to sign in with');
-
-    // Supplier balances, from the invoices and payments here
-    await recomputeSupplierAccounts(trx, organizationId, await trx('suppliers').where('organization_id', organizationId).pluck('id'));
+    const saved = await saveCopyRows(trx, file);
+    await checkSavedCopy(trx, start);
 
     // From here every change is recorded and sent up, and fetching the
     // cloud's changes goes on from where the copy ends
     await trx('sync_state')
       .where('id', 1)
       .update({ capture: 1, applying: 0, join_id: joinId, pushed_seq: 0, pull_cursor: start.cursor || null, updated_at: at });
-    return { organizationId, rows, leftOut: { tables: [...leftOut.tables].sort(), columns: [...leftOut.columns].sort() } };
+    return { organizationId: start.organizationId, ...saved };
+  });
+}
+
+// This PC's next change is numbered after seq (sync_outbox.seq; the cloud
+// takes a batch numbered at or below the last it took for a batch sent twice)
+async function numberChangesAfter(trx, seq) {
+  if (isSqlite(trx)) {
+    const row = await trx('sqlite_sequence').where('name', 'sync_outbox').first('seq');
+    if (!row) await trx('sqlite_sequence').insert({ name: 'sync_outbox', seq });
+    else if (Number(row.seq) < seq) await trx('sqlite_sequence').where('name', 'sync_outbox').update({ seq });
+    return;
+  }
+  await trx.raw("SELECT setval(pg_get_serial_sequence('sync_outbox', 'seq'), GREATEST(?::bigint, nextval(pg_get_serial_sequence('sync_outbox', 'seq'))))", [seq]);
+}
+
+/**
+ * Put a copy downloadFirstCopy fetched (file, its start and end) in place of
+ * this PC's data, in ONE transaction: a PC that stopped syncing starts again
+ * (services/cloudCopy.js; phase 5 step 3, owner's decisions 2026-12-10).
+ * Every table the copy holds is emptied and filled from it, but for what each
+ * PC keeps for itself: the settings each PC keeps, the users' sign-in
+ * counters (for the users still there) and every local table (its licence,
+ * its shop network PCs, sessions, backups' records...). Document counters
+ * only go up. Tables the copy doesn't hold stay as they are. The changes
+ * not sent yet are dropped (they are in the safety copy taken before); the
+ * next ones are numbered after seq (the last the cloud took from this PC),
+ * and fetching goes on from the copy's cursor, with joinId. Returns { rows,
+ * leftOut }. Throws 409 OTHER_PHARMACY for another pharmacy's copy (before
+ * anything changes), FIRST_COPY_UNREADABLE as saveFirstCopy does.
+ */
+export async function replaceWithCloudCopy(conn, { file, start, end, joinId, seq = 0, at = now() }) {
+  return conn.transaction(async (trx) => {
+    const organizations = await trx('organizations').pluck('id');
+    if (organizations.length !== 1 || organizations[0] !== start.organizationId) {
+      throw new ApiError(409, 'OTHER_PHARMACY', "The cloud's copy is of another pharmacy, so it can't replace this PC's data.");
+    }
+    // Neither what goes nor what comes is recorded: it is the cloud's
+    await trx('sync_state').where('id', 1).update({ applying: 1 });
+
+    const userColumns = await tableColumns(trx, 'users');
+    const signIns = (SYNC_TABLES.users.localColumns || []).filter((column) => userColumns.includes(column));
+    const counters = signIns.length ? await trx('users').select('id', ...signIns) : [];
+    for (const table of Object.keys(end?.counts || {})) {
+      if (!savable(table) || table === 'document_counters' || !(await tableColumns(trx, table)).length) continue;
+      const rows = trx(table);
+      const localKeys = SYNC_TABLES[table]?.localKeys;
+      if (localKeys) rows.whereNotIn(localKeys.column, localKeys.values);
+      await rows.del();
+    }
+    const saved = await saveCopyRows(trx, file, { keepHigherCounters: true });
+    for (const user of counters) {
+      const { id, ...values } = user;
+      if (Object.values(values).some((value) => value !== null && value !== 0)) await trx('users').where('id', id).update(values);
+    }
+    await checkSavedCopy(trx, start);
+
+    await trx('sync_outbox').del();
+    await numberChangesAfter(trx, seq);
+    await trx('sync_state')
+      .where('id', 1)
+      .update({ capture: 1, applying: 0, join_id: joinId, pushed_seq: seq, pull_cursor: start.cursor || null, updated_at: at });
+    return saved;
   });
 }

@@ -55,6 +55,30 @@ export async function syncNow() {
 }
 
 /**
+ * A PC that stopped syncing (restored from a backup, or joined again) takes
+ * the cloud's copy in place of its data: { rows, safetyCopy, overview }
+ */
+export async function takeCloudCopy() {
+	const response = await api.post("/cloud/take-copy", {});
+	return response.data;
+}
+
+/** { pharmacy, branch, expiresAt, joined }: which branch a new PC code joins this PC again as */
+export async function checkJoinAgain(code) {
+	const response = await api.post("/cloud/join-again/check", { code });
+	return response.data;
+}
+
+/**
+ * The cloud no longer knows this PC: join again with a new PC code, then take
+ * the cloud's copy: { branch, rows, safetyCopy, overview }
+ */
+export async function joinAgain(code) {
+	const response = await api.post("/cloud/join-again", { code });
+	return response.data;
+}
+
+/**
  * For every signed-in user: can products, packs, categories, branches,
  * recalls and the pharmacy's settings be changed from here (saved on the
  * cloud first once this PC joined)? { throughCloud, locked, code, message }

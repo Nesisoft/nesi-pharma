@@ -359,6 +359,7 @@ describe("A new branch's PC joining from the cloud", { skip: postgresOnly('the c
     assert.deepEqual(start.pharmacy, { code: 'gamma', name: 'Gamma Pharmacy' });
     assert.equal(start.organizationId, ids.org);
     assert.match(start.cursor, /^(\d+:\d+)?$/);
+    assert.equal(start.lastSeq, 0, 'none of its changes taken yet');
     assert.equal(end.type, 'end');
     copyCursor = start.cursor;
 
@@ -509,5 +510,56 @@ describe("A new branch's PC joining from the cloud", { skip: postgresOnly('the c
   it("keeps the branches' PCs and codes to signed-in administrators", async () => {
     assert.equal((await call('GET', '/branches/pcs')).status, 401);
     assert.equal((await call('POST', `/branches/${ids.Tema}/pc-code`, { body: {} })).status, 401);
+  });
+
+  // Phase 5 step 3: a PC that stopped syncing takes the cloud's copy again
+  // (services/cloudCopy.js on the PC)
+  it("tells a PC taking the copy the last of its changes the cloud took; a PC that took it says it syncs again", async () => {
+    await conn()('sync_devices').where('device_id', KUMASI_PC).update({ last_seq: 37 });
+    const copy = await firstCopy(kumasiToken);
+    assert.equal(copy.status, 200, JSON.stringify(copy.body));
+    assert.equal(copy.records[0].lastSeq, 37);
+
+    const devices = () => directory.openDirectory()('devices').where({ device_id: KUMASI_PC }).whereNull('revoked_at');
+    await devices().update({ stopped_code: 'DATA_RESTORED', stopped_at: new Date().toISOString() });
+    const post = async (body) => {
+      const response = await fetch(`${baseUrl}/sync/stopped`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${kumasiToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    assert.equal((await post({ code: 'SOMETHING_ELSE' })).status, 400);
+    assert.equal((await devices().first()).stopped_code, 'DATA_RESTORED');
+    const cleared = await post({ code: null });
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+    assert.deepEqual({ code: (await devices().first()).stopped_code, at: (await devices().first()).stopped_at }, { code: null, at: null });
+  });
+
+  it('a PC support freed joins again with a new code, and may ask again for an answer it lost', async () => {
+    const [device] = await directory.openDirectory()('devices').where({ device_id: KUMASI_PC }).whereNull('revoked_at');
+    await (await import('../src/services/freePc.js')).freePc(pharmacy, device.id, { by: 'support@example.com' });
+    assert.equal((await sync('/hello', kumasiToken)).status, 401);
+
+    // Kumasi has no PC: a new code, used by the same PC
+    const made = await makeCode(ids.Kumasi);
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const code = made.body.data.code;
+    assert.equal((await join('/check', { pharmacyCode: 'gamma', code, deviceId: KUMASI_PC })).body.data.joined, false);
+    const lost = await join('', { pharmacyCode: 'gamma', code, deviceId: KUMASI_PC, name: 'KUMASI-PC', schema: backend.schema.lastMigrationName() });
+    assert.equal(lost.status, 201, JSON.stringify(lost.body));
+
+    // The answer never arrived: its tokens from before (used, then freed) don't count
+    assert.equal((await join('/check', { pharmacyCode: 'gamma', code, deviceId: KUMASI_PC })).body.data.joined, true);
+    const renewed = await join('/again', { pharmacyCode: 'gamma', code, deviceId: KUMASI_PC, name: 'KUMASI-PC' });
+    assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+    assert.equal((await sync('/hello', lost.body.data.token)).status, 401);
+    assert.equal((await sync('/hello', renewed.body.data.token)).status, 200);
+    assert.deepEqual(JSON.parse((await conn()('sync_devices').where('device_id', KUMASI_PC).first()).branch_ids), [ids.Kumasi]);
+
+    // Used now: no other token from that code
+    const late = await join('/again', { pharmacyCode: 'gamma', code, deviceId: KUMASI_PC });
+    assert.equal(late.body.error.code, 'BRANCH_CODE_USED');
   });
 });

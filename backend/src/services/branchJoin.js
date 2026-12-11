@@ -247,7 +247,9 @@ export async function joinAsBranchPc({ pharmacyCode, code, deviceId, deviceName 
  * A new device token for the PC that joined with this code, when it never
  * heard the answer: { pharmacy, branch, device, token }. Its earlier tokens
  * stop working. Allowed until the code would have run out, and only while no
- * token of that PC has been used. 409 BRANCH_CODE_USED otherwise.
+ * token this code gave that PC has been used or freed (a PC joining again
+ * after support freed it had tokens before: those don't count). 409
+ * BRANCH_CODE_USED otherwise.
  */
 export async function rejoinBranchPc({ pharmacyCode, code, deviceId, deviceName = null, at = Date.now() }) {
   const pc = checkDeviceId(deviceId);
@@ -260,7 +262,8 @@ export async function rejoinBranchPc({ pharmacyCode, code, deviceId, deviceName 
   }
   const { device, token } = await openDirectory().transaction(async (trx) => {
     const earlier = await devicesOfPc(trx, pharmacy.id, pc).forUpdate();
-    if (earlier.some((device) => device.last_seen_at)) {
+    const ofThisCode = earlier.filter((device) => !row.used_at || device.created_at >= row.used_at);
+    if (ofThisCode.some((device) => device.last_seen_at || device.revoked_by)) {
       throw new ApiError(409, 'BRANCH_CODE_USED', 'This PC is already linked to the cloud. If it lost its link, contact Adurofie support.');
     }
     await revokeDevicesOfPc(trx, pharmacy.id, pc);

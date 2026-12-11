@@ -38,6 +38,7 @@ import {
 import { startLicenceCheckScheduler, stopLicenceCheckScheduler } from "./services/licenceCheck.js";
 import { startCloudSync, stopCloudSync } from "./services/cloudSync.js";
 import { settleBranchJoin } from "./services/branchPcSetup.js";
+import { settleCloudCopy } from "./services/cloudCopy.js";
 
 const app = express();
 
@@ -242,6 +243,9 @@ async function start() {
 	// A branch's PC whose data from the cloud was saved just before the app
 	// stopped: its link to the cloud is written now (services/branchPcSetup.js)
 	await settleBranchJoin(db).catch((error) => log.error({ err: error }, "Could not finish joining the cloud as a branch's PC"));
+	// A PC whose data was replaced by the cloud's copy just before the app
+	// stopped: it syncs again from now (services/cloudCopy.js)
+	await settleCloudCopy(db).catch((error) => log.error({ err: error }, "Could not finish taking the cloud's copy"));
 
 	server = app.listen(PORT, HOST);
 
