@@ -143,9 +143,11 @@ router.get('/:id', requirePermission('prescriptions.view'), async (req, res, nex
   try {
     const prescription = await whereVisibleBranch(db('prescriptions as pr'), req, 'pr.branch_id')
       .leftJoin('customers as c', 'pr.customer_id', 'c.id')
+      .leftJoin('branches as b', 'pr.branch_id', 'b.id')
       .where('pr.id', req.params.id)
       .where('pr.organization_id', req.organizationId)
-      .select('pr.*', 'c.full_name as customer_name', 'c.phone as customer_phone')
+      // branch_name: the till names the branch that recorded it (dispensed only there)
+      .select('pr.*', 'c.full_name as customer_name', 'c.phone as customer_phone', 'b.name as branch_name')
       .first();
 
     if (!prescription) {

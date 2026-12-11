@@ -2,7 +2,8 @@
  * Dispensing prescriptions (1.5.0, migration 043,
  * services/prescriptionDispensing.js). Owner's decisions: a pharmacist checks
  * every dispensing, no repeats (each item up to its prescribed quantity, in
- * parts), an optional valid-until date after which the till refuses it.
+ * parts), an optional valid-until date after which the till refuses it, and
+ * dispensing only at the branch that recorded it (2026-12-11).
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -237,5 +238,77 @@ describe('Dispensing prescriptions', () => {
     );
     assert.equal(body.data.open, count('pending') + count('partial'));
     assert.ok(body.data.expired >= 1);
+  });
+
+  // Last: it adds a branch with prescriptions of its own, which the cards above don't count
+  it('dispenses a prescription only at the branch that recorded it', async () => {
+    // Owner's decision (2026-12-11): another branch's till is refused, an
+    // admin's too, and nothing changes; that branch records the paper
+    // prescription itself
+    const { generateId, now } = await import('../src/utils/helpers.js');
+    const kumasi = { id: generateId(), organization_id: t.organization.id, name: 'Kumasi', is_main: 0, created_at: now() };
+    await t.db('branches').insert(kumasi);
+    const tokens = {};
+    for (const role of ['pharmacist', 'admin']) {
+      const user = {
+        id: generateId(),
+        organization_id: t.organization.id,
+        branch_id: kumasi.id,
+        username: `${role}-kumasi`,
+        password_hash: 'not used',
+        full_name: `Kumasi ${role}`,
+        role,
+        created_at: now(),
+        updated_at: now(),
+      };
+      await t.db('users').insert(user);
+      tokens[role] = await t.tokenFor(user);
+    }
+    const atKumasi = (role, method, path, body) => t.request(method, path, { body, token: tokens[role] });
+
+    const pom = await stocked();
+    const there = await t.createBatch(pom.product, { quantity: 20, selling_price: 10 });
+    await t.db('inventory').where('id', there.id).update({ branch_id: kumasi.id });
+    const sellThere = (role, prescriptionId, quantity) =>
+      atKumasi(role, 'POST', '/sales', {
+        prescription_id: prescriptionId,
+        payment_method: 'Cash',
+        items: [{ product_id: pom.product.id, batch_number: there.batch_number, quantity }],
+      });
+
+    // Recorded at the main branch
+    const prescription = await prescribe([[pom, 4]]);
+    const home = (await t.db('branches').where('id', t.branch.id).first('name')).name;
+    for (const role of ['pharmacist', 'admin']) {
+      const refused = await sellThere(role, prescription.id, 2);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.code, 'PRESCRIPTION_OTHER_BRANCH');
+      assert.equal(
+        refused.body.error.message,
+        `Prescription ${prescription.prescription_number} was recorded at ${home}: dispense it there, or record the paper prescription at this branch.`
+      );
+    }
+    // Nothing changed: no sale, Kumasi's stock and the prescription as they were
+    assert.equal(Number((await t.db('sales').where('prescription_id', prescription.id).count('* as n').first()).n), 0);
+    assert.equal(Number((await t.db('inventory').where('id', there.id).first('quantity_in_stock')).quantity_in_stock), 20);
+    const unchanged = await detail(prescription.id);
+    assert.equal(unchanged.status, 'pending');
+    assert.equal(leftOf(unchanged, pom), 4);
+    assert.equal(unchanged.branch_name, home, 'the till names the branch that recorded it');
+
+    // Kumasi records the paper prescription itself and dispenses it there
+    const recorded = await atKumasi('pharmacist', 'POST', '/prescriptions', {
+      prescriber_name: 'Dr Owusu',
+      items: [{ product_id: pom.product.id, quantity: 4, dosage: '1 tablet' }],
+    });
+    assert.equal(recorded.status, 201, JSON.stringify(recorded.body));
+    assert.equal(recorded.body.data.branch_id, kumasi.id);
+    const dispensedThere = await sellThere('pharmacist', recorded.body.data.id, 2);
+    assert.equal(dispensedThere.status, 201, JSON.stringify(dispensedThere.body));
+
+    // The main branch still dispenses its own, all of it
+    const dispensedHome = await sell('pharmacist', [[pom, 4]], { prescription_id: prescription.id });
+    assert.equal(dispensedHome.status, 201, JSON.stringify(dispensedHome.body));
+    assert.equal((await detail(prescription.id)).status, 'dispensed');
   });
 });

@@ -55,6 +55,8 @@ vi.mock('@/components/features', async () => ({
   OpenCashSessionModal: ({ isOpen }) => (isOpen ? <div>Open your till dialog</div> : null),
 }));
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+// The prescription the Prescriptions page's Dispense opens (/pos?prescription=<id>)
+vi.mock('@/services/prescriptions', async (importOriginal) => ({ ...(await importOriginal()), getPrescription: vi.fn() }));
 
 import api from '@/api/client';
 import toast from 'react-hot-toast';
@@ -62,6 +64,7 @@ import { createSale } from '@/services/sales';
 import { getHeldCartsCount, cleanupExpiredCarts } from '@/services/heldCarts';
 import { getCurrentSession } from '@/services/cashReconciliation';
 import { getRuntimeSettings } from '@/services/runtimeSettings';
+import { getPrescription } from '@/services/prescriptions';
 import { POS } from '../POS';
 
 const batch = (id, price, stock, expiry = '2027-12-31') => ({
@@ -504,5 +507,54 @@ describe('POS: the customer and store credit', () => {
     expect(screen.getByTestId('customer-credit')).toHaveTextContent('No store credit');
     expect(screen.queryByRole('option', { name: 'Store Credit' })).not.toBeInTheDocument();
     expect(paymentMethodSelect('Cash')).toBeInTheDocument();
+  });
+});
+
+describe('POS: dispensing a prescription', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auth.permissions = ['pos.access', 'pos.process_sale', 'prescriptions.dispense'];
+    featuresOff.clear();
+    productsOnly();
+    getRuntimeSettings.mockResolvedValue({ requireCashSession: false, receipt: {} });
+  });
+
+  const prescription = (fields) => ({
+    id: 'rx1',
+    prescription_number: 'RX-2026-0001',
+    branch_id: 'b1',
+    branch_name: 'Main',
+    status: 'pending',
+    is_expired: false,
+    items: [{ product_id: 'p1', product_name: 'Paracetamol', quantity: 2, quantity_left: 2 }],
+    ...fields,
+  });
+
+  const openAtTill = () =>
+    render(
+      <MemoryRouter initialEntries={['/pos?prescription=rx1']}>
+        <POS />
+      </MemoryRouter>
+    );
+
+  it("puts what is left of its own branch's prescription into the cart", async () => {
+    getPrescription.mockResolvedValue(prescription());
+    openAtTill();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prescription RX-2026-0001 is in the cart'));
+    expect(api.get).toHaveBeenCalledWith('/sales/pos-products', { ids: 'p1' });
+  });
+
+  it('names the branch that recorded another branch\'s prescription and leaves the cart empty', async () => {
+    // Owner's decision (2026-12-11): dispensed only at the branch that recorded it
+    getPrescription.mockResolvedValue(prescription({ prescription_number: 'RX-KSI-2026-0001', branch_id: 'b2', branch_name: 'Kumasi' }));
+    openAtTill();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Prescription RX-KSI-2026-0001 was recorded at Kumasi: dispense it there, or record the paper prescription at this branch.',
+        { duration: 8000 }
+      )
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(api.get).not.toHaveBeenCalledWith('/sales/pos-products', { ids: 'p1' });
   });
 });
