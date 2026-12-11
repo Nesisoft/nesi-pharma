@@ -843,7 +843,7 @@ accepted):
     start (`settleCloudCopy`, beside `settleBranchJoin`).
   - Tests: `test/cloudCopy.test.js` (a stand-in cloud, both databases), `branchJoin.test.js`
     (the cloud's side, PostgreSQL), `components/cloud/__tests__/CloudSettings.test.jsx`.
-- **The whole cloud, end to end** (phase 5 step 4, first part, done;
+- **The whole cloud, end to end** (phase 5 step 4, done;
   `backend/test/cloudEndToEnd.test.js`, PostgreSQL, in CI's PostgreSQL job, about 40 s): the
   real cloud server and two real PCs (spawned backends, their own SQLite data) used as a
   pharmacy uses them, in nine steps that build on each other: the main PC joins with an
@@ -856,9 +856,19 @@ accepted):
   next sale number follows) and syncs again; support frees the main PC, which joins again
   with a PC code as Main's PC. The same flows were also tried by hand on 2026-12-11, through
   the app's own Settings > Cloud screens, against a local cloud.
-  - Still to do for step 4: once, by hand, the admin platform's own pages against a local
-    cloud (an invite made there, a main PC joining with it, Free), with a throwaway command
-    key; the automated test calls the same services directly.
+  - The admin platform's own pages were tried by hand on 2026-12-11 against a local cloud, on
+    a database of their own with throwaway keys (the automated test calls the same services
+    directly): a main PC activated its Enterprise licence through the platform, joined with an
+    invite made on the pharmacy's page (the cloud recorded the platform's pharmacy and
+    licence), the Cloud page listed the pharmacy and its PC, and Free stopped the PC at its
+    next sync (`DEVICE_NOT_LINKED`, the cloud-first screens locked), with "Freed by" on the
+    PC's row, an entry in the platform's audit log and every command in the cloud's log. To
+    run it again: the platform's catalogue needs Cloud Sync on Enterprise (its seed doesn't
+    add it), `CLOUD_URL` may be `http://` for a local address only, and the PC's
+    `LICENSE_API_URL` must be that platform, so its licence is the invite's.
+  - Known, small: once a pharmacy's last PC is freed, its row on the admin platform's Cloud
+    page says Last seen "Not yet" (the cloud counts only linked PCs); a dash or "No PC" would
+    read better.
   - Then step 5: hosting quotes, the cloud's address in the app (`electron/cloudServer.js`),
     release.
 
