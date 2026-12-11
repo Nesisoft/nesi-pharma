@@ -843,6 +843,24 @@ accepted):
     start (`settleCloudCopy`, beside `settleBranchJoin`).
   - Tests: `test/cloudCopy.test.js` (a stand-in cloud, both databases), `branchJoin.test.js`
     (the cloud's side, PostgreSQL), `components/cloud/__tests__/CloudSettings.test.jsx`.
+- **The whole cloud, end to end** (phase 5 step 4, first part, done;
+  `backend/test/cloudEndToEnd.test.js`, PostgreSQL, in CI's PostgreSQL job, about 40 s): the
+  real cloud server and two real PCs (spawned backends, their own SQLite data) used as a
+  pharmacy uses them, in nine steps that build on each other: the main PC joins with an
+  invite; a branch added on the cloud gets its own PC from the first-run wizard (and the
+  main PC's branch can't); each PC's sales go up in its own branch; a customer made at one
+  branch and a product made on the cloud's pages come down; a product renamed on a PC is
+  saved on the cloud first and reaches the other PC; a product photo crosses from one PC,
+  through the cloud, to the other; the Branches report shows each branch's sales and PC; a
+  PC restored from a backup stops, takes the cloud's copy (its later sale comes back, the
+  next sale number follows) and syncs again; support frees the main PC, which joins again
+  with a PC code as Main's PC. The same flows were also tried by hand on 2026-12-11, through
+  the app's own Settings > Cloud screens, against a local cloud.
+  - Still to do for step 4: once, by hand, the admin platform's own pages against a local
+    cloud (an invite made there, a main PC joining with it, Free), with a throwaway command
+    key; the automated test calls the same services directly.
+  - Then step 5: hosting quotes, the cloud's address in the app (`electron/cloudServer.js`),
+    release.
 
 ## 9. Electron vs Tauri vs Kotlin
 

@@ -599,6 +599,16 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   PC with `COPY_NEEDED`, then take the copy. The cloud's `/join/branch/again` counts only the
   tokens that code gave (a freed PC had others). Tests: `test/cloudCopy.test.js` (a stand-in
   cloud, both databases).
+- The whole cloud end to end (phase 5 step 4, `backend/test/cloudEndToEnd.test.js`, PostgreSQL
+  only, so CI's PostgreSQL job runs it): the real cloud in the test process and two spawned PCs
+  walk a pharmacy's use in steps that build on each other (once one fails, the rest are
+  skipped, so read the first failure): the main PC joins with an invite, a branch added on the
+  cloud gets its PC from the wizard, sales go up, a customer and a cloud product come down, a
+  product renamed on a PC is saved on the cloud first, a photo crosses from PC to PC, the
+  Branches report, a PC restored from a backup takes the cloud's copy, a freed PC joins again.
+  The other cloud tests try each part alone, mostly against a stand-in; a change to joining,
+  sync, files or copies must keep this one passing, and a new part of the cloud gets a step.
+  It waits by syncing (`syncUntil`, at most 40 Sync Nows), never by sleeping for a fixed time.
 - A new branch's PC joining from the cloud (cloud phase 3 step 5; owner's decisions
   2026-12-08, roadmap section 8). The cloud's side: on the cloud, Settings > Branches
   (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits
