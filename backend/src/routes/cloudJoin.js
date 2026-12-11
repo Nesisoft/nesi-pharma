@@ -24,6 +24,8 @@
  *
  * Syncing, with the PC's device token (middleware/deviceContext.js):
  *   GET  /api/v1/sync/hello   the pharmacy and this PC, as the cloud has them
+ *   POST /api/v1/sync/stopped { code, at }: why this PC stopped syncing
+ *                             (DATA_RESTORED), so support sees it (phase 5)
  *   POST /api/v1/sync/push    a batch of the PC's changes (services/syncPush.js)
  *   GET  /api/v1/sync/pull    ?after=<cursor>&limit=: the changes made
  *                             elsewhere since (services/syncPull.js)
@@ -53,11 +55,11 @@ import { receivePush, assertCloudSyncPlan } from '../services/syncPush.js';
 import { changesForPc } from '../services/syncPull.js';
 import { missingFiles, receiveFile, fileForDevice } from '../services/syncFiles.js';
 import { MAX_ATTACHMENT_BYTES } from '../services/attachments.js';
-import { keepDeviceBranches } from '../sync/branchPcs.js';
+import { keepLinkedPcBranches } from '../sync/branchPcs.js';
 import { deviceContext } from '../middleware/deviceContext.js';
 import { pcChangesRouter } from './pcChanges.js';
 import db from '../config/database.js';
-import { publicDevice } from '../db/directory/devices.js';
+import { publicDevice, noteDeviceStopped, STOPPED_CODES } from '../db/directory/devices.js';
 import { MigrateError } from '../db/postgres/pmsMigrate.js';
 import { successResponse, errorResponse, handleRouteError, ApiError } from '../utils/helpers.js';
 import { createLogger } from '../utils/logger.js';
@@ -226,7 +228,7 @@ async function sendFirstCopy(req, res, next) {
   };
   try {
     await assertCloudSyncPlan(db, req.pharmacy.organizationId);
-    await keepDeviceBranches(db, { deviceId: req.device.device_id, branchIds: req.device.branch_ids });
+    await keepLinkedPcBranches(db, req.device);
     const copied = await writeFirstCopy(db, { device: req.device, pharmacy: req.pharmacy, organizationId: req.pharmacy.organizationId, write });
     gzip.end();
     (req.log || log).info({ pharmacy: req.pharmacy.code, device: req.device.id, rows: copied.rows }, 'Sent a first copy to a PC');
@@ -265,6 +267,21 @@ export function syncRouter() {
     );
   });
 
+  // A PC that stopped syncing says why when it stops and every hour after
+  // (services/cloudSync.js on the PC), so the admin platform shows it
+  router.post('/stopped', async (req, res, next) => {
+    try {
+      const code = req.body?.code;
+      if (!STOPPED_CODES.includes(code)) throw new ApiError(400, 'VALIDATION_ERROR', 'Say why this PC stopped syncing');
+      const said = Date.parse(req.body?.at);
+      const at = new Date(Number.isFinite(said) && said <= Date.now() ? said : Date.now()).toISOString();
+      await noteDeviceStopped(req.device, { code, at });
+      res.json(successResponse({ stopped: { code, at } }));
+    } catch (error) {
+      handleRouteError(error, res, next);
+    }
+  });
+
   router.post('/push', async (req, res, next) => {
     try {
       const answer = await receivePush(db, {
@@ -273,6 +290,8 @@ export function syncRouter() {
         device: req.device,
         body: req.body,
       });
+      // It syncs again: no longer stopped
+      if (req.device.stopped_code) await noteDeviceStopped(req.device, null);
       if (answer.refusedCount) {
         (req.log || log).warn({ pharmacy: req.pharmacy.code, refused: answer.refusedCount }, "Some of a PC's changes were refused");
       }
@@ -287,7 +306,7 @@ export function syncRouter() {
   router.get('/pull', async (req, res, next) => {
     try {
       await assertCloudSyncPlan(db, req.pharmacy.organizationId);
-      await keepDeviceBranches(db, { deviceId: req.device.device_id, branchIds: req.device.branch_ids });
+      await keepLinkedPcBranches(db, req.device);
       const after = typeof req.query.after === 'string' ? req.query.after : '';
       res.json(successResponse(await changesForPc(db, { device: req.device, after, limit: req.query.limit })));
     } catch (error) {

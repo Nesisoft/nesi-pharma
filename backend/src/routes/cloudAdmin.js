@@ -12,6 +12,9 @@
  *   GET  /pharmacies/:code          { pharmacy, pcs, invites }
  *   POST /pharmacies/:code/suspend  { pharmacy }   (its requests are refused)
  *   POST /pharmacies/:code/activate { pharmacy }
+ *   POST /pharmacies/:code/pcs/:id/free  { pc, branches }: its tokens stop
+ *                                   working and its branches have no PC
+ *                                   (services/freePc.js; phase 5 step 3)
  *   GET  /invites[?adminPharmacyId=]      { invites }
  *   POST /invites { pharmacyCode, name?, days?, adminPharmacyId, licenceId }
  *                                   201 { code (shown once), pharmacyCode, ... }
@@ -22,6 +25,7 @@ import { adminCommand, adminCommandKeys } from '../services/adminCommands.js';
 import { openDirectory, listPharmacies, setPharmacyStatus } from '../db/directory/directory.js';
 import { createInvite, openInvites } from '../db/directory/invites.js';
 import { listDevices } from '../db/directory/devices.js';
+import { freePc } from '../services/freePc.js';
 import { borrowDatabase, preparationOutcome } from '../db/pharmacyDatabases.js';
 import { normalizePharmacyCode, pharmacyCodeProblem, suggestPharmacyCode } from '../constants/pharmacyCodes.js';
 import { lastMigrationName } from '../sync/schemaVersion.js';
@@ -43,6 +47,7 @@ const text = (value) => (typeof value === 'string' && value.trim() ? value.trim(
  */
 function pharmacyView(row, pcs = []) {
   const working = pcs.filter((device) => !device.revokedAt);
+  const stopped = working.filter((device) => device.stopped).length;
   const seen = working.map((device) => device.lastSeenAt).filter(Boolean).sort();
   return {
     code: row.code,
@@ -54,7 +59,7 @@ function pharmacyView(row, pcs = []) {
     updatedAt: row.updated_at,
     // How this server last brought its database up to this version
     update: preparationOutcome(row.database_name),
-    pcs: { count: working.length, lastSeenAt: seen.length ? seen[seen.length - 1] : null },
+    pcs: { count: working.length, stopped, lastSeenAt: seen.length ? seen[seen.length - 1] : null },
   };
 }
 
@@ -113,10 +118,12 @@ export function adminRouter({ keys = adminCommandKeys() } = {}) {
               'pharmacy_id',
               rows.map((row) => row.id)
             )
-            .select('pharmacy_id', 'last_seen_at', 'revoked_at')
+            .select('pharmacy_id', 'last_seen_at', 'revoked_at', 'stopped_code')
         : [];
       const pcsOf = (row) =>
-        devices.filter((device) => device.pharmacy_id === row.id).map((device) => ({ lastSeenAt: device.last_seen_at, revokedAt: device.revoked_at }));
+        devices
+          .filter((device) => device.pharmacy_id === row.id)
+          .map((device) => ({ lastSeenAt: device.last_seen_at, revokedAt: device.revoked_at, stopped: device.stopped_code ? { code: device.stopped_code } : null }));
       res.json(successResponse({ pharmacies: rows.map((row) => pharmacyView(row, pcsOf(row))) }));
     })
   );
@@ -150,6 +157,19 @@ export function adminRouter({ keys = adminCommandKeys() } = {}) {
       })
     );
   }
+
+  // Free a PC: support's answer to a dead or replaced PC (owner's decisions
+  // 2026-12-10). Any PC, the main PC too; freeing one already freed answers
+  // the same.
+  router.post(
+    '/pharmacies/:code/pcs/:id/free',
+    handle(async (req, res) => {
+      const row = await pharmacyOr404(req.params.code);
+      const { pc } = await freePc(row, req.params.id, { by: req.adminUser.email || req.adminUser.id });
+      const branches = await branchNames(row);
+      res.json(successResponse({ pc, branches: pc.branchIds.map((id) => branches?.get(id) || { id, name: null, code: null }) }));
+    })
+  );
 
   router.get(
     '/invites',

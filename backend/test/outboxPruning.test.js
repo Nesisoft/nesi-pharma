@@ -131,7 +131,7 @@ describe("Pruning the cloud's record of changes", { skip: postgresOnly('the clou
       const toSeq = fromSeq + changes.length - 1;
       seqs.set(device.device_id, toSeq);
       const body = { fromSeq, toSeq, sentAt: at.toISOString(), schema: lastMigrationName(), licence: null, changes };
-      return receivePush(t.db, { pharmacyCode: 'prune-test', organizationId: t.organization.id, device, body, at });
+      return receivePush(t.db, { pharmacyCode: 'prune-test', organizationId: t.organization.id, device, body, at, stillLinked: async () => true });
     }
 
     const customerRow = (fields = {}) => ({

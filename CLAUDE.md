@@ -571,6 +571,14 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   `CODE_INVITED`; the command line's invites still replace any). `preparationOutcome`
   (pharmacyDatabases.js) gives each database's last update. Tests: `test/cloudAdmin.test.js`
   (PostgreSQL; signs with its own key pair) and `test/cloudJoin.test.js`.
+  Support's actions (phase 5 step 3, owner's decisions 2026-12-10): `POST
+  /pharmacies/:code/pcs/:id/free` (`services/freePc.js`) stops every token of the PC
+  (`devices.revoked_by`, directory migration 005), then removes its `sync_devices` row, so its
+  branches have no PC. A sync route that writes a PC's `sync_devices` row uses
+  `keepLinkedPcBranches` (`sync/branchPcs.js`: the PC's advisory lock, then its token checked
+  again, 401 `DEVICE_NOT_LINKED`), never `keepDeviceBranches` (joins only), or a request under
+  way when the PC was freed writes the row back. A PC stopped for its data says so (`POST
+  /sync/stopped`, `devices.stopped_code`, hourly from `syncOnce` on the PC); a push clears it.
 - A new branch's PC joining from the cloud (cloud phase 3 step 5; owner's decisions
   2026-12-08, roadmap section 8). The cloud's side: on the cloud, Settings > Branches
   (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits

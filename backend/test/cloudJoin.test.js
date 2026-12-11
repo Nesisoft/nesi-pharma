@@ -413,7 +413,9 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
       const after = await pc.request('GET', '/cloud', { token });
       assert.ok(after.body.data.waitingChanges >= 2, JSON.stringify(after.body.data));
       // It sends them (Sync Now; its timer would within seconds): the cloud
-      // has the customer, recorded as this PC's change
+      // has the customer, recorded as this PC's change. Had it said it
+      // stopped, syncing again clears that (phase 5 step 3)
+      await directory.openDirectory()('devices').where('id', cloudDevice.id).update({ stopped_code: 'DATA_RESTORED', stopped_at: new Date().toISOString() });
       let sent;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         sent = await pc.request('POST', '/cloud/sync', { token });
@@ -423,6 +425,7 @@ describe('Joining the cloud with an invite', { skip: postgresOnly('the cloud ser
       assert.equal(sent.body.data.overview.waitingChanges, 0, JSON.stringify(sent.body.data));
       assert.equal(sent.body.data.overview.sync.refusedTotal, 0);
       assert.ok(sent.body.data.overview.sync.lastPushAt);
+      assert.equal((await directory.openDirectory()('devices').where('id', cloudDevice.id).first()).stopped_code, null);
       const onCloud = await conn('customers').where({ organization_id: owner.organizationId, phone: '0244000009' }).first();
       assert.equal(onCloud?.full_name, 'Yaw Asante');
       const recorded = await conn('sync_outbox').where({ table_name: 'customers', row_key: JSON.stringify([onCloud.id]) }).first();

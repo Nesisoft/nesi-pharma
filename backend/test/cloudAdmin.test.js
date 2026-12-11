@@ -3,7 +3,8 @@
  * services/adminCommands.js; cloud phase 5 step 2, owner's decisions
  * 2026-12-10): only commands signed with the admin platform's key, for this
  * request, within 5 minutes and once each; then the pharmacies, their PCs and
- * invites, suspending and allowing again.
+ * invites, suspending and allowing again. Support's view of each PC (phase 5
+ * step 3): a PC says why it stopped, and support frees a PC.
  *
  * The keys' rules run on both databases; the server parts on PostgreSQL only
  * (the cloud runs on it).
@@ -205,7 +206,7 @@ describe("The admin platform's commands on the cloud", { skip: postgresOnly('the
     assert.equal(kofi.status, 'active');
     assert.equal(kofi.adminPharmacyId, 'admin-pharmacy-kofi');
     assert.equal(kofi.licenceId, 'licence-kofi');
-    assert.deepEqual(kofi.pcs, { count: 1, lastSeenAt: ids.seen }, 'the revoked PC left out');
+    assert.deepEqual(kofi.pcs, { count: 1, stopped: 0, lastSeenAt: ids.seen }, 'the revoked PC left out');
     assert.equal(kofi.update.ok, true);
     assert.ok(!JSON.stringify(listed.body).includes(pharmacy.database_name), "never its database's name");
 
@@ -293,5 +294,92 @@ describe("The admin platform's commands on the cloud", { skip: postgresOnly('the
       (await command('GET', '/invites?adminPharmacyId=admin-pharmacy-cape')).body.data.invites.map((invite) => invite.pharmacyCode),
       ['cape-coast-two']
     );
+  });
+
+  it('shows a PC that says it stopped; frees a PC, whose branches then have no PC', async () => {
+    const { addDevice } = await import('../src/db/directory/devices.js');
+    const { keepDeviceBranches, branchesWithPc } = await import('../src/sync/branchPcs.js');
+    const db = pharmacies.databaseFor(pharmacy);
+    const { device, token } = await addDevice(directory.openDirectory(), { pharmacyId: pharmacy.id, deviceId: 'kofi-tako-pc-01', name: 'TAKO-DESK', branchIds: [ids.Takoradi] });
+    await keepDeviceBranches(db, { deviceId: 'kofi-tako-pc-01', branchIds: [ids.Takoradi] });
+    const asPc = (method, path, body) =>
+      fetch(`${root}/api/v1/sync${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+
+    // The PC says why it stopped; support sees it
+    assert.equal((await asPc('POST', '/stopped', { code: 'SOMETHING_ELSE' })).status, 400);
+    const stoppedAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const said = await asPc('POST', '/stopped', { code: 'DATA_RESTORED', at: stoppedAt });
+    assert.equal(said.status, 200);
+    assert.deepEqual((await said.json()).data.stopped, { code: 'DATA_RESTORED', at: stoppedAt });
+    const future = await (await asPc('POST', '/stopped', { code: 'DATA_RESTORED', at: '2099-01-01T00:00:00.000Z' })).json();
+    assert.ok(Date.parse(future.data.stopped.at) <= Date.now(), 'never a time in the future');
+    const kofi = (await command('GET', '/pharmacies')).body.data.pharmacies.find((row) => row.code === 'kofi');
+    assert.equal(kofi.pcs.stopped, 1);
+    const tako = () => command('GET', '/pharmacies/kofi').then((answer) => answer.body.data.pcs.find((pc) => pc.id === device.id));
+    assert.equal((await tako()).stopped.code, 'DATA_RESTORED');
+
+    // Freed: its token stops working and its branch has no PC
+    assert.ok((await branchesWithPc(db)).includes(ids.Takoradi));
+    const freed = await command('POST', `/pharmacies/kofi/pcs/${device.id}/free`);
+    assert.equal(freed.status, 200, JSON.stringify(freed.body));
+    assert.ok(freed.body.data.pc.revokedAt);
+    assert.equal(freed.body.data.pc.revokedBy, ADMIN.email);
+    assert.deepEqual(freed.body.data.branches, [{ id: ids.Takoradi, name: 'Takoradi', code: 'TAK' }]);
+    assert.ok(!(await branchesWithPc(db)).includes(ids.Takoradi));
+    const refused = await asPc('GET', '/hello');
+    assert.equal(refused.status, 401);
+    assert.equal((await refused.json()).error.code, 'DEVICE_NOT_LINKED');
+    assert.ok((await tako()).revokedAt);
+    assert.equal((await command('GET', '/pharmacies')).body.data.pharmacies.find((row) => row.code === 'kofi').pcs.stopped, 0, 'a freed PC is no longer counted');
+
+    // Again: the same answer; another id: none
+    const again = await command('POST', `/pharmacies/kofi/pcs/${device.id}/free`);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.data.pc.revokedAt, freed.body.data.pc.revokedAt);
+    assert.equal((await command('POST', '/pharmacies/kofi/pcs/no-such-pc/free')).body.error.code, 'PC_NOT_FOUND');
+    assert.equal((await command('POST', `/pharmacies/nobody-here/pcs/${device.id}/free`)).status, 404);
+  });
+
+  it("a sync request already under way can't claim a freed PC's branches again", async () => {
+    const { addDevice } = await import('../src/db/directory/devices.js');
+    const { keepDeviceBranches, keepLinkedPcBranches, branchesWithPc } = await import('../src/sync/branchPcs.js');
+    const db = pharmacies.databaseFor(pharmacy);
+    const pcOf = async (deviceId) => {
+      const { device } = await addDevice(directory.openDirectory(), { pharmacyId: pharmacy.id, deviceId, name: deviceId, branchIds: [ids.Takoradi] });
+      await keepDeviceBranches(db, { deviceId, branchIds: [ids.Takoradi] });
+      return directory.openDirectory()('devices').where('id', device.id).first();
+    };
+
+    // A request that read the token before the freeing writes nothing after it
+    const late = await pcOf('kofi-late-pc-01');
+    await command('POST', `/pharmacies/kofi/pcs/${late.id}/free`);
+    await assert.rejects(keepLinkedPcBranches(db, late), (error) => error.status === 401 && error.code === 'DEVICE_NOT_LINKED');
+    assert.equal(await db('sync_devices').where('device_id', 'kofi-late-pc-01').first(), undefined);
+
+    // A push under way holds the PC's lock: the freeing waits for it, then removes the row
+    const busy = await pcOf('kofi-busy-pc-01');
+    let release;
+    const holding = db.transaction(async (trx) => {
+      await keepLinkedPcBranches(trx, busy);
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    while (!release) await new Promise((resolve) => setTimeout(resolve, 10));
+    let done = false;
+    const freeing = command('POST', `/pharmacies/kofi/pcs/${busy.id}/free`).then((answer) => {
+      done = true;
+      return answer;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(done, false, 'waits for the push');
+    release();
+    await holding;
+    assert.equal((await freeing).status, 200);
+    assert.ok(!(await branchesWithPc(db)).includes(ids.Takoradi));
   });
 });
