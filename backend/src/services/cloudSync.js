@@ -14,7 +14,9 @@
  * batch is followed by the next at once; no answer (or the cloud's error)
  * keeps the outbox as it is and tries again after 30 s, 1, 2, then 5 minutes.
  *
- * It stops (until Adurofie support looks at it) when:
+ * It stops (until the pharmacy's admin starts it again from Settings > Cloud:
+ * services/cloudCopy.js takes the cloud's copy, after joining again with a
+ * new PC code for DEVICE_NOT_LINKED) when:
  * - the data no longer matches what the cloud has: restored from a backup
  *   (sync_state.join_id isn't the link's, or its pushed_seq is behind the
  *   link's). Restores are refused on a joined PC (services/backups.js), but
@@ -204,7 +206,7 @@ function failed(code, message, at) {
 }
 
 const DATA_RESTORED_MESSAGE =
-  "This PC's data was restored from a backup, so it no longer matches the cloud's. It has stopped sending its changes to the cloud: contact Adurofie support.";
+  "This PC's data was restored from a backup, so it no longer matches the cloud's. It has stopped sending its changes to the cloud: take the cloud's copy below to start again.";
 
 async function sendOnce(conn, { force = false } = {}) {
   const link = readLink();

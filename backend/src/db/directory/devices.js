@@ -19,7 +19,8 @@ import { openDirectory } from './directory.js';
 import { generateId, now } from '../../utils/helpers.js';
 
 // A token the directory doesn't know, or that stopped working (support freed the PC)
-export const NOT_LINKED_MESSAGE = "This PC's link to the cloud doesn't work any more. Contact Adurofie support.";
+export const NOT_LINKED_MESSAGE =
+  "This PC's link to the cloud doesn't work any more. Join again in Settings > Cloud, with a new PC code from the cloud's Settings > Branches.";
 
 // last_seen_at is written at most this often per PC
 export const SEEN_EVERY_MS = 60 * 1000;

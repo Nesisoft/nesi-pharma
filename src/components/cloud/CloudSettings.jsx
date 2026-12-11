@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Cloud, CloudOff, Lock, RefreshCw, Check, Send } from 'lucide-react';
+import { Cloud, CloudOff, Lock, RefreshCw, Check, Send, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Card, Button, Badge, Alert, Input, Modal } from '@/components/common';
 import { FeatureLockedHint } from '@/components/common/FeatureLockedHint';
@@ -11,6 +11,9 @@ import {
   joinCloud,
   stopJoining,
   syncNow,
+  takeCloudCopy,
+  checkJoinAgain,
+  joinAgain,
   inviteCodeOrNull,
 } from '@/services/cloudLink';
 
@@ -122,6 +125,168 @@ function SyncStatus({ overview, sendingNow, onSendNow }) {
 }
 
 const changes = (count) => `${count} ${count === 1 ? 'change' : 'changes'}`;
+
+// The stops a PC starts again from (backend services/cloudCopy.js)
+const TAKES_COPY = ['DATA_RESTORED', 'COPY_NEEDED'];
+
+// What taking the cloud's copy does, said before it is done
+function WhatTheCopyDoes({ waiting, branch }) {
+  return (
+    <div className="space-y-2 text-sm text-slate-600 dark:text-slate-300">
+      {branch && (
+        <p>
+          This PC becomes the PC of <strong>{branch.name}</strong>: from now on its sales, stock and cash are that branch&apos;s.
+        </p>
+      )}
+      <p>
+        This PC&apos;s data is replaced by the cloud&apos;s: the pharmacy&apos;s products, customers, suppliers, staff and settings, and
+        the sales, stock and cash of this PC&apos;s {branch ? 'branch' : 'branches'}.
+      </p>
+      <p>
+        Changes made here that never reached the cloud
+        {waiting > 0 ? ` (${changes(waiting)} waiting)` : ''} are not sent. A safety copy of this PC&apos;s data is made first:
+        Backup &amp; Restore lists it as &quot;Before a restore&quot;.
+      </p>
+      <p>This PC keeps its licence, its shop network PCs, its backups and its own settings. Selling here waits while the data is replaced.</p>
+    </div>
+  );
+}
+
+/**
+ * A PC that stopped syncing starts again: one restored from a backup (or that
+ * joined again) takes the cloud's copy; one the cloud no longer knows joins
+ * again with a new PC code from the cloud's Settings > Branches first.
+ */
+function StartAgain({ overview, onDone, onFailed }) {
+  const [confirming, setConfirming] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [codeText, setCodeText] = useState('');
+  // What the checked PC code joins: { code, pharmacy, branch }
+  const [checked, setChecked] = useState(null);
+  const stopped = overview.sync?.stopped?.code;
+  const rejoin = stopped === 'DEVICE_NOT_LINKED';
+  if (!rejoin && !TAKES_COPY.includes(stopped)) return null;
+  const code = inviteCodeOrNull(codeText);
+
+  const check = async () => {
+    if (!code) {
+      toast.error("The PC's code has 16 letters and digits, like ABCD-EFGH-JKMN-PQRS");
+      return;
+    }
+    setWorking(true);
+    try {
+      const answer = await checkJoinAgain(code);
+      setChecked({ ...answer, code });
+    } catch (error) {
+      toast.error(error.message || 'Could not check the code');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const go = async () => {
+    setConfirming(false);
+    setWorking(true);
+    try {
+      const data = rejoin ? await joinAgain(checked.code) : await takeCloudCopy();
+      toast.success("This PC has the cloud's data now and syncs again");
+      setChecked(null);
+      setCodeText('');
+      onDone(data.overview);
+    } catch (error) {
+      toast.error(error.message || "Could not take the cloud's copy");
+      onFailed();
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+      {rejoin ? (
+        <>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            To start again, an administrator makes a code for this PC on the cloud&apos;s Settings &gt; Branches, for the branch it
+            sells for. This PC then joins again as that branch&apos;s PC and takes the cloud&apos;s data.
+          </p>
+          {!checked ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-72">
+                <Input
+                  label="PC code"
+                  placeholder="ABCD-EFGH-JKMN-PQRS"
+                  value={codeText}
+                  disabled={working}
+                  onChange={(event) => setCodeText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') check();
+                  }}
+                />
+              </div>
+              <Button icon={Check} onClick={check} disabled={working || !codeText.trim()}>
+                Check Code
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-4 space-y-2">
+                <Row label="PC code">
+                  <span className="font-mono">{checked.code}</span>
+                </Row>
+                <Row label="Joins as the PC of">
+                  {checked.branch?.name}
+                  {checked.branch?.code ? ` (${checked.branch.code})` : ''}
+                </Row>
+                <Row label="Valid until">{formatDate(checked.expiresAt)}</Row>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <Button icon={Send} onClick={() => setConfirming(true)} disabled={working}>
+                  {working ? 'Joining...' : 'Join Again'}
+                </Button>
+                <Button variant="secondary" onClick={() => setChecked(null)} disabled={working}>
+                  Use Another Code
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button icon={Download} onClick={() => setConfirming(true)} disabled={working}>
+            {working ? "Taking the Cloud's Copy..." : "Take the Cloud's Copy"}
+          </Button>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            This PC&apos;s data is replaced by the cloud&apos;s, and it syncs again.
+          </span>
+        </div>
+      )}
+      {working && (
+        <Alert
+          type="info"
+          title="Fetching the pharmacy's data from the cloud"
+          message="Keep Adurofie open until this finishes. It can take a few minutes on a slow connection."
+        />
+      )}
+      <Modal
+        isOpen={confirming}
+        onClose={() => setConfirming(false)}
+        title={rejoin ? 'Join the cloud again?' : "Take the cloud's copy?"}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={go}>
+              {rejoin ? 'Join Again' : "Take the Cloud's Copy"}
+            </Button>
+          </>
+        }
+      >
+        <WhatTheCopyDoes waiting={overview.waitingChanges || 0} branch={rejoin ? checked?.branch : null} />
+      </Modal>
+    </div>
+  );
+}
 
 // What Sync Now did
 function syncedMessage(sent = 0, received = 0) {
@@ -316,6 +481,14 @@ export function CloudSettings() {
           </div>
 
           <SyncStatus overview={overview} sendingNow={sendingNow} onSendNow={sendNow} />
+          <StartAgain
+            overview={overview}
+            onDone={(data) => {
+              setOverview(data);
+              lookAtConnection();
+            }}
+            onFailed={load}
+          />
         </div>
       </Card>
     );

@@ -1537,6 +1537,21 @@ export function createBackup(kind) {
   return withJobLock(kind, () => createBackupUnlocked(kind));
 }
 
+/**
+ * A PC that stopped syncing taking the cloud's copy in place of its data
+ * (services/cloudCopy.js): fn(safetyCopy) runs under the 'cloud' job lock
+ * (no backup or restore meanwhile) once a safety copy of the whole database
+ * is made ('pre-restore': Settings lists it with the restores' copies, kept
+ * as long). Without a database file (tests in memory) there is no copy:
+ * safetyCopy null.
+ */
+export function withCloudCopySafety(fn) {
+  return withJobLock('cloud', async () => {
+    const safetyCopy = getDatabaseFile() ? (await createBackupUnlocked('pre-restore')).backup : null;
+    return fn(safetyCopy);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // The backup when the app closes
 

@@ -65,7 +65,7 @@ const log = createLogger('branch-pc-setup');
 let working = false;
 
 /** The pharmacy code and the PC's code as typed, checked: { pharmacyCode, code } */
-function typedCodes({ pharmacyCode, code } = {}) {
+export function typedCodes({ pharmacyCode, code } = {}) {
   const pharmacy = normalizePharmacyCode(pharmacyCode);
   const problem = pharmacyCodeProblem(pharmacy);
   if (problem) throw new ApiError(400, 'VALIDATION_ERROR', `${problem}: the code your pharmacy signs in to the cloud with.`);
@@ -110,7 +110,8 @@ export async function checkBranchJoin(input) {
 }
 
 // The device token for the codes: a new join, or the one whose answer was lost
-async function joinForToken(url, codes) {
+// (also a PC joining again: services/cloudCopy.js)
+export async function joinForToken(url, codes) {
   const deviceId = getDeviceId();
   const name = os.hostname().slice(0, 100);
   const checked = answerOf(await cloudRequest(url, '/join/branch/check', { method: 'POST', json: { ...codes, deviceId } }));

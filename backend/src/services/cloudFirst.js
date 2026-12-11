@@ -51,7 +51,7 @@ const SAVED_NOT_HERE_YET = 'Saved on the cloud. It will show on this PC within a
 
 export const CLOUD_FIRST_MESSAGES = Object.freeze({
   CLOUD_UNREACHABLE: `This PC can't reach the cloud at the moment. ${WHAT} are saved on the cloud first, so they can't be changed here until it can. Selling and stock work as usual.`,
-  CLOUD_SYNC_STOPPED: `This PC has stopped syncing with the cloud (Settings > Cloud says why), so ${WHAT.toLowerCase()} can't be changed here. Contact Adurofie support.`,
+  CLOUD_SYNC_STOPPED: `This PC has stopped syncing with the cloud, so ${WHAT.toLowerCase()} can't be changed here. Settings > Cloud says why and how to start again.`,
   CLOUD_NOT_IN_PLAN: `Cloud Sync isn't in this pharmacy's plan at the moment, so ${WHAT.toLowerCase()} can't be changed here: they are saved on the cloud first.`,
 });
 
@@ -98,7 +98,7 @@ export async function passToCloud(req, { body } = {}) {
   // The cloud no longer knows this PC: never a 401 to the screen, which
   // would sign the user out (the next sync stops, Settings > Cloud says why)
   if (result.status === 401) {
-    throw new ApiError(409, 'DEVICE_NOT_LINKED', "This PC's link to the cloud doesn't work any more, so this change can't be saved. Contact Adurofie support.");
+    throw new ApiError(409, 'DEVICE_NOT_LINKED', "This PC's link to the cloud doesn't work any more, so this change can't be saved. Join again in Settings > Cloud.");
   }
   if (!result.body || typeof result.body !== 'object') {
     throw new ApiError(502, 'CLOUD_ERROR', `The cloud answered ${result.status} without saying why. Nothing was saved here; try again in a minute.`);

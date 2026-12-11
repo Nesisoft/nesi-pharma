@@ -1,11 +1,14 @@
 /**
  * The first copy of a pharmacy's data for a PC that joined from the cloud: a
  * new branch's PC (roadmap section 8, phase 3 step 5; services/branchJoin.js).
- * The main PC needs none: the cloud started from its data. A joined PC asks
+ * The main PC needs none: the cloud started from its data. A PC that stopped
+ * syncing takes it too, in place of its own data (phase 5 step 3: restored
+ * from a backup, or joined again after it was freed; the PC's
+ * services/cloudCopy.js). A joined PC asks
  * GET /api/v1/sync/first-copy with its device token and gets, gzipped, one
  * JSON record per line:
  *
- *   { type: 'start', format, schema, cursor, upTo, pharmacy, organizationId, branchIds, serverTime }
+ *   { type: 'start', format, schema, cursor, upTo, pharmacy, organizationId, branchIds, lastSeq, serverTime }
  *   { type: 'rows', table, rows: [...] }        up to COPY_PAGE_ROWS each
  *   { type: 'end', counts: { table: rows }, rows }
  *
@@ -21,6 +24,9 @@
  *   branch's own and the pharmacy's series carrying the branch's code), so a
  *   number already given, even of a document since removed, is never given
  *   again. Recalls are numbered by the cloud only.
+ * lastSeq: the last of this PC's changes the cloud took (sync_devices), so a
+ * PC starting again numbers its next changes after it (a lower number would
+ * be taken for a batch sent twice).
  * cursor: where the PC's fetching starts (sync_state.pull_cursor). The copy is
  * read in one snapshot that holds every change of the transactions below its
  * xmin; the cursor is the last outbox entry of those, so fetching goes on
@@ -145,6 +151,7 @@ export async function writeFirstCopy(
         .first('tx', 'seq');
       const cursor = newest ? formatCursor({ tx: Number(newest.tx), seq: Number(newest.seq) }) : '';
       const branches = branchIds.length ? await trx('branches').whereIn('id', branchIds).select('id', 'code') : [];
+      const taken = await trx('sync_devices').where('device_id', String(device.device_id)).first('last_seq');
       await write({
         type: 'start',
         format: FIRST_COPY_FORMAT,
@@ -154,6 +161,7 @@ export async function writeFirstCopy(
         pharmacy: { code: pharmacy.code, name: pharmacy.name },
         organizationId,
         branchIds,
+        lastSeq: Number(taken?.last_seq) || 0,
         serverTime: at().toISOString(),
       });
 

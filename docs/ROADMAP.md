@@ -521,7 +521,8 @@ Owner's decisions (2026-12-07), phase 3 (sync):
   - A PC stops sending (Settings > Cloud says why) when its data was restored from a backup
     (each copy the cloud got carries a join id, and the data keeps how far the cloud has its
     changes, as does the link), or when the cloud no longer knows its token. Since phase 5 a
-    stopped PC tells the cloud why, and starting again is taking the cloud's copy (step 3).
+    stopped PC tells the cloud why, and starting again is taking the cloud's copy (step 3,
+    done).
   - The cloud's record of changes is pruned every hour (done, `backend/src/services/outboxPruning.js`):
     of the records that come down, each row keeps, for each PC and for the cloud's own pages,
     its latest change (fetching needs it) and its newest by when it was made (the later change
@@ -801,6 +802,32 @@ accepted):
     platform's PC list shows it, and the pharmacy list counts the stopped PCs. A PC that sends
     its changes again is no longer shown stopped. A 401 there turns the PC's stop into
     `DEVICE_NOT_LINKED`.
+- **The admin platform's PC states and Free button** (part 2, done in nesi-pharma-admin): its
+  Cloud page shows each PC syncing, stopped and why, freed by whom, or replaced by a new join,
+  with Free for Admins.
+- **Taking the cloud's copy, and joining again** (part 3, done; `backend/src/services/cloudCopy.js`,
+  `firstCopySave.js` `replaceWithCloudCopy`, `routes/cloud.js`, Settings > Cloud):
+  - A PC stopped because its data was restored has "Take the Cloud's Copy" in Settings > Cloud,
+    after a confirmation that says what goes (the changes waiting are counted), what stays
+    and where the safety copy is. It fetches the first copy whole with its token, makes a
+    `pre-restore` safety copy (listed as "Before a restore"; none on PostgreSQL), then in ONE
+    transaction empties every table the copy holds and fills it from the copy, keeping each
+    PC's own settings, the users' sign-in counters, and every local table (licence, shop
+    network PCs, sessions: nobody is signed out). Document counters only go up. The waiting
+    changes are dropped; the next ones are numbered after the last the cloud took from it
+    (`lastSeq`, new in the copy's start), and fetching goes on from the copy's cursor with a
+    new join id. The cloud is told it syncs again (`POST /sync/stopped` with no code).
+  - A PC the cloud no longer knows (freed, `DEVICE_NOT_LINKED`) asks for a PC code from the
+    cloud's Settings > Branches instead: checked with its own pharmacy code, it says which
+    branch the PC becomes, joins as that branch's PC (a freed main PC comes back as one
+    branch's PC) and takes the copy the same way. If the copy fails after the join, the PC
+    waits with `COPY_NEEDED` and Take the Cloud's Copy finishes it.
+  - The cloud's lost-answer retry for a branch code (`/join/branch/again`) counts only the
+    tokens that code gave, so a freed PC joining again can ask for its token again.
+  - A copy put in before the app stopped, without the link written, is finished at the next
+    start (`settleCloudCopy`, beside `settleBranchJoin`).
+  - Tests: `test/cloudCopy.test.js` (a stand-in cloud, both databases), `branchJoin.test.js`
+    (the cloud's side, PostgreSQL), `components/cloud/__tests__/CloudSettings.test.jsx`.
 
 ## 9. Electron vs Tauri vs Kotlin
 

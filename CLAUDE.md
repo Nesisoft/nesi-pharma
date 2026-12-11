@@ -578,7 +578,27 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   `keepLinkedPcBranches` (`sync/branchPcs.js`: the PC's advisory lock, then its token checked
   again, 401 `DEVICE_NOT_LINKED`), never `keepDeviceBranches` (joins only), or a request under
   way when the PC was freed writes the row back. A PC stopped for its data says so (`POST
-  /sync/stopped`, `devices.stopped_code`, hourly from `syncOnce` on the PC); a push clears it.
+  /sync/stopped`, `devices.stopped_code`, hourly from `syncOnce` on the PC); a push clears it,
+  and so does `{ code: null }` once it took the cloud's copy.
+  Starting again on the PC (part 3, `services/cloudCopy.js`, Settings > Cloud's `StartAgain`):
+  stopped with `DATA_RESTORED` or `COPY_NEEDED`, `POST /cloud/take-copy` fetches the first
+  copy with the PC's token, makes a `pre-restore` safety copy under the `cloud` job lock
+  (`withCloudCopySafety` in backups.js), then `replaceWithCloudCopy` (firstCopySave.js) in ONE
+  transaction with `applying` = 1 empties each table named in the copy's `end.counts` and
+  fills it (the copy's organization must be the PC's: 409 `OTHER_PHARMACY`), keeping
+  `LOCAL_SETTING_KEYS` rows, the users' local columns and every table the copy doesn't name;
+  `document_counters` are upserted and never lowered; supplier balances are worked out again;
+  the outbox is emptied and its sequence raised to `seq` = max(the copy's `lastSeq`, the link's
+  `pushedSeq`) (`sqlite_sequence`, or `setval` on PostgreSQL), since the cloud drops a batch
+  at or below `sync_devices.last_seq` as sent twice. The link gets the new join id, `pushedSeq`
+  and no stop (written as `takingCopy` first: `settleCloudCopy` at the start finishes a copy
+  that went in without the link). Audit entries are written AFTER the copy (it replaces the
+  audit log). Stopped with `DEVICE_NOT_LINKED`, `POST /cloud/join-again/check` and
+  `/join-again` take a PC code from the cloud's Settings > Branches with the link's pharmacy
+  code (`typedCodes` / `joinForToken` from branchPcSetup.js), write the link as that branch's
+  PC with `COPY_NEEDED`, then take the copy. The cloud's `/join/branch/again` counts only the
+  tokens that code gave (a freed PC had others). Tests: `test/cloudCopy.test.js` (a stand-in
+  cloud, both databases).
 - A new branch's PC joining from the cloud (cloud phase 3 step 5; owner's decisions
   2026-12-08, roadmap section 8). The cloud's side: on the cloud, Settings > Branches
   (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits
@@ -608,7 +628,7 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   `joined`, so `/join/branch/again`), in `<data>/branch-join.json`, NOT cloud-link.json, until
   the copy is saved, so nothing syncs before; meanwhile `/setup/initialize` and `/setup/restore`
   are refused (409 `BRANCH_JOIN_PENDING`), `/join` without codes fetches the copy again and
-  `/stop` forgets the token (the cloud still counts the PC: support frees the branch). The copy
+  `/stop` forgets the token (the cloud still counts the PC: support frees it). The copy
   (`downloadFirstCopy`) goes whole into a temporary file, checked line by line and against the
   end's counts (cut short: 502 `FIRST_COPY_CUT_SHORT`; a 401 becomes 409 `DEVICE_NOT_LINKED`, so
   the page isn't signed out), then `saveFirstCopy` saves it into the EMPTY database in one

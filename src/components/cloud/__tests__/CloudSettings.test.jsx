@@ -28,6 +28,9 @@ vi.mock('@/services/cloudLink', async (importOriginal) => ({
   joinCloud: vi.fn(),
   stopJoining: vi.fn(),
   syncNow: vi.fn(),
+  takeCloudCopy: vi.fn(),
+  checkJoinAgain: vi.fn(),
+  joinAgain: vi.fn(),
 }));
 
 import toast from 'react-hot-toast';
@@ -38,6 +41,9 @@ import {
   joinCloud,
   stopJoining,
   syncNow,
+  takeCloudCopy,
+  checkJoinAgain,
+  joinAgain,
   inviteCodeOrNull,
 } from '@/services/cloudLink';
 import { CloudSettings } from '../CloudSettings';
@@ -238,7 +244,7 @@ describe('Settings > Cloud', () => {
   });
 
   it('says the PC stopped sending, and keeps Send Now off', async () => {
-    const message = "This PC's data was restored from a backup, so it no longer matches the cloud's. It has stopped sending its changes to the cloud: contact Adurofie support.";
+    const message = "This PC's data was restored from a backup, so it no longer matches the cloud's. It has stopped sending its changes to the cloud: take the cloud's copy below to start again.";
     getCloudOverview.mockResolvedValue(
       joined({ sync: { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: { code: 'DATA_RESTORED', message, at: '2026-12-08T09:00:00.000Z' } } })
     );
@@ -246,5 +252,64 @@ describe('Settings > Cloud', () => {
     expect(await screen.findByText('This PC has stopped sending its changes to the cloud')).toBeInTheDocument();
     expect(screen.getByText(message)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Sync Now/ })).toBeDisabled();
+  });
+
+  const stoppedWith = (code, waitingChanges = 3) =>
+    joined({ waitingChanges, sync: { lastPushAt: null, lastError: null, refusedTotal: 0, stopped: { code, message: 'Stopped.', at: '2026-12-08T09:00:00.000Z' } } });
+  const syncing = joined({ waitingChanges: 0, sync: { lastPushAt: '2026-12-11T09:00:00.000Z', lastError: null, refusedTotal: 0, stopped: null } });
+
+  it("a PC restored from a backup takes the cloud's copy, once told what is lost", async () => {
+    getCloudOverview.mockResolvedValue(stoppedWith('DATA_RESTORED'));
+    takeCloudCopy.mockRejectedValueOnce(new Error('A backup is being made. Try again when it has finished.'));
+    render(<CloudSettings />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Take the Cloud's Copy/ }));
+    // Nothing happens before the confirmation, which says what goes and what stays
+    expect(takeCloudCopy).not.toHaveBeenCalled();
+    const said = await screen.findByText(/3 changes waiting/);
+    expect(screen.getByText(/keeps its licence, its shop network PCs, its backups/)).toBeInTheDocument();
+    expect(screen.getByText(/&quot;Before a restore&quot;|"Before a restore"/)).toBeInTheDocument();
+    const modal = said.closest('div[role="dialog"]') || document.body;
+    fireEvent.click(within(modal).getAllByRole('button', { name: /Take the Cloud's Copy/ }).at(-1));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('A backup is being made. Try again when it has finished.'));
+    // Still stopped: it can be tried again
+    expect(await screen.findByRole('button', { name: /Take the Cloud's Copy/ })).toBeEnabled();
+
+    takeCloudCopy.mockResolvedValueOnce({ rows: 120, safetyCopy: { name: 'x.db' }, overview: syncing });
+    fireEvent.click(screen.getByRole('button', { name: /Take the Cloud's Copy/ }));
+    const again = await screen.findByText(/3 changes waiting/);
+    fireEvent.click(within(again.closest('div[role="dialog"]') || document.body).getAllByRole('button', { name: /Take the Cloud's Copy/ }).at(-1));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("This PC has the cloud's data now and syncs again"));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Take the Cloud's Copy/ })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Sync Now/ })).toBeEnabled();
+  });
+
+  it('a PC the cloud no longer knows joins again with a new PC code, then takes the copy', async () => {
+    getCloudOverview.mockResolvedValue(stoppedWith('DEVICE_NOT_LINKED'));
+    checkJoinAgain.mockResolvedValue({ pharmacy: { code: 'agnes-pharmacy' }, branch: { id: 'b2', name: 'Kumasi', code: 'KSI' }, expiresAt: '2026-12-12T10:00:00.000Z', joined: false });
+    joinAgain.mockResolvedValue({ branch: { id: 'b2', name: 'Kumasi', code: 'KSI' }, rows: 80, safetyCopy: null, overview: syncing });
+    render(<CloudSettings />);
+
+    expect(screen.queryByRole('button', { name: /Take the Cloud's Copy/ })).not.toBeInTheDocument();
+    expect(await screen.findByText('PC code')).toBeInTheDocument();
+    const field = screen.getByPlaceholderText('ABCD-EFGH-JKMN-PQRS');
+    fireEvent.change(field, { target: { value: 'abcd' } });
+    fireEvent.click(screen.getByRole('button', { name: /Check Code/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/16 letters and digits/)));
+    expect(checkJoinAgain).not.toHaveBeenCalled();
+
+    fireEvent.change(field, { target: { value: 'wxyz 2345 6789 abcd' } });
+    fireEvent.click(screen.getByRole('button', { name: /Check Code/ }));
+    await waitFor(() => expect(checkJoinAgain).toHaveBeenCalledWith('WXYZ-2345-6789-ABCD'));
+    expect(await screen.findByText('Kumasi (KSI)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Join Again/ }));
+    const said = await screen.findByText(/becomes the PC of/);
+    expect(within(said).getByText('Kumasi')).toBeInTheDocument();
+    expect(joinAgain).not.toHaveBeenCalled();
+    fireEvent.click(within(said.closest('div[role="dialog"]') || document.body).getAllByRole('button', { name: /Join Again/ }).at(-1));
+    await waitFor(() => expect(joinAgain).toHaveBeenCalledWith('WXYZ-2345-6789-ABCD'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("This PC has the cloud's data now and syncs again"));
+    await waitFor(() => expect(screen.queryByPlaceholderText('ABCD-EFGH-JKMN-PQRS')).not.toBeInTheDocument());
   });
 });

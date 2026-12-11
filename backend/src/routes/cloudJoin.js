@@ -25,7 +25,9 @@
  * Syncing, with the PC's device token (middleware/deviceContext.js):
  *   GET  /api/v1/sync/hello   the pharmacy and this PC, as the cloud has them
  *   POST /api/v1/sync/stopped { code, at }: why this PC stopped syncing
- *                             (DATA_RESTORED), so support sees it (phase 5)
+ *                             (DATA_RESTORED), so support sees it (phase 5);
+ *                             code null: it took the cloud's copy and syncs
+ *                             again
  *   POST /api/v1/sync/push    a batch of the PC's changes (services/syncPush.js)
  *   GET  /api/v1/sync/pull    ?after=<cursor>&limit=: the changes made
  *                             elsewhere since (services/syncPull.js)
@@ -268,10 +270,15 @@ export function syncRouter() {
   });
 
   // A PC that stopped syncing says why when it stops and every hour after
-  // (services/cloudSync.js on the PC), so the admin platform shows it
+  // (services/cloudSync.js on the PC), so the admin platform shows it; null
+  // once it took the cloud's copy (services/cloudCopy.js on the PC)
   router.post('/stopped', async (req, res, next) => {
     try {
       const code = req.body?.code;
+      if (code === null) {
+        await noteDeviceStopped(req.device, null);
+        return res.json(successResponse({ stopped: null }));
+      }
       if (!STOPPED_CODES.includes(code)) throw new ApiError(400, 'VALIDATION_ERROR', 'Say why this PC stopped syncing');
       const said = Date.parse(req.body?.at);
       const at = new Date(Number.isFinite(said) && said <= Date.now() ? said : Date.now()).toISOString();
