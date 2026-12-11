@@ -19,6 +19,18 @@ export const canDispense = (prescription) =>
 	Boolean(prescription) && OPEN_PRESCRIPTION_STATUSES.includes(prescription.status) && !prescription.is_expired;
 
 /**
+ * Owner's decision (2026-12-11): a prescription is dispensed only at the
+ * branch that recorded it (the server refuses the sale: 409
+ * PRESCRIPTION_OTHER_BRANCH). Is it another branch's than the till's?
+ */
+export const recordedAtAnotherBranch = (prescription, branchId) =>
+	Boolean(prescription?.branch_id && branchId) && prescription.branch_id !== branchId;
+
+/** The till's message for it: the same words as the server's (otherBranchMessage in backend/src/services/prescriptionDispensing.js) */
+export const otherBranchMessage = (prescription) =>
+	`Prescription ${prescription.prescription_number} was recorded at ${prescription.branch_name || "another branch"}: dispense it there, or record the paper prescription at this branch.`;
+
+/**
  * A prescription with its items (quantity, quantity_dispensed, quantity_left)
  * and the sales that dispensed it (dispensings); null when there is none
  */
@@ -117,4 +129,6 @@ export default {
 	getPrescriptionStats,
 	prescriptionBody,
 	canDispense,
+	recordedAtAnotherBranch,
+	otherBranchMessage,
 };

@@ -1064,7 +1064,11 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   what is left (400 `OVER_PRESCRIBED`; lines of other products are ordinary lines, a sale with
   nothing left on it is 400 `NOT_ON_PRESCRIPTION`); no repeats. Status: pending, partial
   (`prescription_items.quantity_dispensed`), dispensed, cancelled (`POST /prescriptions/:id/cancel`
-  with a reason, `prescriptions.edit`; what was dispensed stays). Optional `valid_until` (a local
+  with a reason, `prescriptions.edit`; what was dispensed stays). Only at the branch that
+  recorded it (owner's decision 2026-12-11): the sale's branch must be the prescription's, an
+  admin's till too (409 `PRESCRIPTION_OTHER_BRANCH`, `otherBranchMessage`, which the till
+  repeats from `branch_name` on `GET /prescriptions/:id` before filling the cart); the other
+  branch records the paper prescription itself. Optional `valid_until` (a local
   day): past it the till refuses it (400 `PRESCRIPTION_EXPIRED`) and rows carry `is_expired`.
   Items can change only while pending (409 `PRESCRIPTION_DISPENSED`). A refund of a dispensing
   sale gives the quantities back. `GET /prescriptions/:id` gives `quantity_left` per item and

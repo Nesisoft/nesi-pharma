@@ -867,7 +867,7 @@ router.post("/", requirePermission("pos.process_sale"), async (req, res, next) =
 			// decisions: services/medicineRules.js, prescriptionDispensing.js).
 			// A seller who is one counts as the pharmacist.
 			let pharmacistApprovedBy = null;
-			const dispensing = prescription_id ? await planDispensing(trx, req, prescription_id, pricedLines) : null;
+			const dispensing = prescription_id ? await planDispensing(trx, req, prescription_id, pricedLines, { branchId: targetBranch }) : null;
 			const needPharmacist = linesNeedingPharmacist(pricedLines);
 			if (needPharmacist.length > 0 || dispensing) {
 				pharmacistApprovedBy = hasPermission(req, "prescriptions.dispense")

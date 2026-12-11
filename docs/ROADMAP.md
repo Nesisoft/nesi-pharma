@@ -99,7 +99,8 @@ into routed sub-pages with unsaved-changes guard; first-run wizard: "How will th
 used?" (standalone / connect to server / restore) + business identity (TIN, Pharmacy
 Council licence, GhanaPost GPS); audit-trail filters and export.
 
-Later: inter-branch transfers, a simple P&L (sales, cost of goods and expenses), price
+Later: inter-branch transfers (stock, and moving a prescription to another branch: section 8),
+a simple P&L (sales, cost of goods and expenses), price
 history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to-PO.
 
 ## 4. Roles and access (remaining)
@@ -708,7 +709,21 @@ Owner's decisions (2026-12-09), phase 4 (the owner's online view and reports acr
     its branch, another one by an admin only (403 `BRANCH_FORBIDDEN`). Goods are received
     against an order of the same branch and invoiced in the receipt's branch. The orders
     waiting to be received and the supplier payments list follow the lists' rule. Dispensing a
-    prescription at the till was left as it is.
+    prescription at the till was left as it is until the owner decided (below).
+- **A prescription is dispensed only at the branch that recorded it** (done; owner's decision
+  2026-12-11, not yet reviewed by a pharmacist). `POST /sales` found the prescription by
+  pharmacy only, so on one database (one PC, a shop network's main PC, the cloud's pages) any
+  branch's till could dispense any branch's prescription, while between branch PCs it never
+  could (a prescription is its branch's record in sync). Now another branch's till is
+  refused, an admin's too (409 `PRESCRIPTION_OTHER_BRANCH`, naming the branch that recorded
+  it), and the till says so when Dispense opens it, before filling the cart. Reasons: branches
+  sell offline, so only the prescription's own branch knows what is left, and two branches
+  dispensing it at once could hand out more than was prescribed (medicine handed over can't
+  be taken back); it is how sync already works; the dispensing record (who sold, who checked)
+  stays in one branch's books. The patient isn't stuck: the other branch records the paper
+  prescription itself, which loses the check of what is left across branches. Later, if
+  wanted: a recorded move of a prescription to another branch (what is left goes with it, so
+  only one branch can dispense it at a time).
 - **Photos and scans go with sync** (phase 5, done; `backend/src/services/cloudFiles.js` on a
   PC, `syncFiles.js` on the cloud). An attachment's row synced like any other, but its picture
   is a file beside the database, so the cloud showed "not here" for every photo and scan:

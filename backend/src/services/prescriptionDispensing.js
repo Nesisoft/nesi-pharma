@@ -14,6 +14,14 @@
  *   PRESCRIPTION_EXPIRED), nor a cancelled or fully dispensed one (409).
  * - A refund of dispensed lines gives the quantities back to the
  *   prescription (whether or not the stock goes back on the shelf).
+ * - Owner's decision (2026-12-11): a prescription is dispensed only at the
+ *   branch that recorded it, an admin's till too (409
+ *   PRESCRIPTION_OTHER_BRANCH). Branches sell offline, so only the
+ *   prescription's own branch knows what is left of it: two branches
+ *   dispensing it at once could hand out more than was prescribed. It is
+ *   also how sync already works (a prescription is its branch's record and
+ *   never reaches another branch's PC). The other branch records the paper
+ *   prescription itself; a recorded move to another branch may come later.
  */
 import { now, today, createAuditLog, ApiError } from '../utils/helpers.js';
 import { roundQuantity } from './stockMovements.js';
@@ -34,15 +42,24 @@ export function statusOfItems(items) {
 export const isExpired = (prescription, onDate = today()) =>
   Boolean(prescription.valid_until) && String(prescription.valid_until).slice(0, 10) < onDate;
 
+/** What the till says about a prescription another branch recorded (the app says the same) */
+export const otherBranchMessage = (prescription, branchName) =>
+  `Prescription ${prescription.prescription_number} was recorded at ${branchName || 'another branch'}: dispense it there, or record the paper prescription at this branch.`;
+
 /**
  * Inside the sale's transaction: what the sale's priced lines dispense of
- * prescription `prescriptionId`. Returns { prescription, allocations:
- * [{ itemId, quantity }] }. Throws for a prescription that can't be
- * dispensed, a line over what is left, or a sale with nothing on it.
+ * prescription `prescriptionId` at the sale's branch `branchId`. Returns
+ * { prescription, allocations: [{ itemId, quantity }] }. Throws for a
+ * prescription that can't be dispensed (another branch's, closed or past
+ * its date), a line over what is left, or a sale with nothing on it.
  */
-export async function planDispensing(trx, req, prescriptionId, lines) {
+export async function planDispensing(trx, req, prescriptionId, lines, { branchId }) {
   const prescription = await trx('prescriptions').where({ id: String(prescriptionId), organization_id: req.organizationId }).first();
   if (!prescription) throw new ApiError(400, 'PRESCRIPTION_NOT_FOUND', 'That prescription is not one of your pharmacy\'s');
+  if (prescription.branch_id !== branchId) {
+    const branch = await trx('branches').where({ id: prescription.branch_id, organization_id: req.organizationId }).first('name');
+    throw new ApiError(409, 'PRESCRIPTION_OTHER_BRANCH', otherBranchMessage(prescription, branch?.name));
+  }
   if (prescription.status === 'cancelled') throw new ApiError(409, 'PRESCRIPTION_CANCELLED', `Prescription ${prescription.prescription_number} was cancelled`);
   if (prescription.status === 'dispensed') throw new ApiError(409, 'PRESCRIPTION_DISPENSED', `Prescription ${prescription.prescription_number} has been fully dispensed`);
   if (isExpired(prescription)) {

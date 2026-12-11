@@ -24,7 +24,7 @@ import { AttachmentImage } from '@/components/features/AttachmentImage';
 import { listAttachments } from '@/services/attachments';
 import { addCartLine, addCartBatches, setCartLineQuantity, setCartLinePack, removeCartLine, mergeCartLines, getCartTotals, fefoBatchesFor } from '@/utils/cart';
 import { packLabel, packPriceCedis, stockInPacks } from '@/utils/packSizes';
-import { getPrescription, canDispense } from '@/services/prescriptions';
+import { getPrescription, canDispense, recordedAtAnotherBranch, otherBranchMessage } from '@/services/prescriptions';
 import { changeDue, compareMoney, roundMoney, sumMoney } from '@/utils/money';
 import toast from 'react-hot-toast';
 import { formatCurrency } from '@/utils/money';
@@ -437,6 +437,11 @@ export const POS = () => {
             const prescription = await getPrescription(prescriptionId);
             if (!prescription) {
                 toast.error('That prescription no longer exists');
+                return;
+            }
+            // Dispensed only at the branch that recorded it (owner's decision)
+            if (recordedAtAnotherBranch(prescription, branchId)) {
+                toast.error(otherBranchMessage(prescription), { duration: 8000 });
                 return;
             }
             if (!canDispense(prescription)) {
