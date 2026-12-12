@@ -124,9 +124,12 @@ history and margin guard, scheduled email/SMS/WhatsApp owner reports, reorder-to
 - Move renderer libraries to devDependencies (Vite bundles them; ~149 MB currently copied
   into app.asar), remove unused deps (react-query is installed but unused - adopt it or
   drop it, dexie, headlessui, heroicons, marked...).
-- electron-builder: its moderate alerts (minimatch, used while building) have no fix in 26.x;
-  never take npm audit's suggested downgrade to 24.x (the NSIS installer crash, see
-  CLAUDE.md). Update when a fixed 26.x or 27 is out.
+- electron-builder: the dependency alerts left (2026-12-12) are all in packages it and
+  @electron/rebuild use while building: tar 7 (fixed only in tar 8), glob 7 and minimatch 9
+  and 10. electron-builder 26.x and @electron/rebuild 4.2.x still require tar 7, so there is
+  no fix in 26.x; never take npm audit's suggested downgrade to 24.x (the NSIS installer
+  crash, see CLAUDE.md). Update when electron-builder 27 is out (an alpha on 2026-12-12).
+  What ships has none: `npm audit --omit=dev` is clean at the root and in `backend/`.
 - Disable the reload accelerators in production builds (DevTools are off since 1.3.0;
   `file:write` is gone, `shell:openPath` opens folders only and the built page has a CSP
   since 1.5.0), AppUserModelID. (The tray icon is packaged since LAN part 2: `APP_ICON`.)
