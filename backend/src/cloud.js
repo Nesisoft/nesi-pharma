@@ -28,8 +28,8 @@
  * server sends signed commands to /api/v1/admin (phase 5 step 2;
  * routes/cloudAdmin.js, services/adminCommands.js: ADMIN_COMMAND_PUBLIC_KEYS). Each pharmacy's
  * record of changes is pruned 10 minutes after the start, then every hour
- * (services/outboxPruning.js). Still to come (roadmap section 8): what
- * hosting needs (HTTPS, limits: phase 5).
+ * (services/outboxPruning.js). The proxy in front (TRUST_PROXY) and the
+ * limits on requests per address come first (middleware/requestLimits.js).
  */
 import fs from 'fs';
 import path from 'path';
@@ -44,6 +44,7 @@ import { joinRouter, syncRouter } from './routes/cloudJoin.js';
 import { adminRouter } from './routes/cloudAdmin.js';
 import { adminCommandKeys, MAX_COMMAND_BYTES } from './services/adminCommands.js';
 import { mountApiRoutes, addApiErrorHandlers } from './apiRoutes.js';
+import { addRequestLimits, trustProxySetting, requestLimitSettings } from './middleware/requestLimits.js';
 import { successResponse, errorResponse } from './utils/helpers.js';
 import { requestLogger, createLogger, flushLogs } from './utils/logger.js';
 
@@ -63,22 +64,34 @@ export function webAppFolder(env = process.env) {
  * to serve at / (default webAppFolder(); not served when it has no
  * index.html). adminKeys: the admin platform's public keys (default
  * ADMIN_COMMAND_PUBLIC_KEYS; a key that can't be read stops it here).
+ * trustProxy and limits: the proxy in front and the limits on requests
+ * (default TRUST_PROXY and the RATE_LIMIT_ settings; middleware/requestLimits.js,
+ * a setting it can't use stops it here too).
  */
-export function createCloudApp({ webDir = webAppFolder(), adminKeys = adminCommandKeys() } = {}) {
+export function createCloudApp({
+  webDir = webAppFolder(),
+  adminKeys = adminCommandKeys(),
+  trustProxy = trustProxySetting(),
+  limits = requestLimitSettings(),
+} = {}) {
   if (!isCloudServer) {
     throw new Error('Not the cloud server: set DB_CLIENT=postgres and PHARMACY_DIRECTORY_URL');
   }
   const app = express();
   app.disable('x-powered-by');
+  // Before anything reads a request: a flood is turned away before its body
+  // is parsed or each request logged
+  addRequestLimits(app, { trustProxy, limits });
   // A command's signature covers its bytes: read as they are, before the
   // JSON parser (which then leaves them)
   app.use('/api/v1/admin', express.raw({ type: () => true, limit: MAX_COMMAND_BYTES }));
   app.use(express.json({ limit: '10mb' }));
   app.use(requestLogger);
 
-  // Need no pharmacy
+  // Need no pharmacy. ip: the caller's address as the cloud sees it; not your
+  // own public address: TRUST_PROXY doesn't match the proxies in front
   app.get('/api/v1/health', (req, res) => {
-    res.json({ success: true, cloud: true, message: 'Adurofie PMS cloud is running', timestamp: new Date().toISOString() });
+    res.json({ success: true, cloud: true, message: 'Adurofie PMS cloud is running', timestamp: new Date().toISOString(), ip: req.ip });
   });
   // The app asks this first (whether to show the first-run wizard): here it
   // learns it is on the cloud, so its sign-in asks for the pharmacy code

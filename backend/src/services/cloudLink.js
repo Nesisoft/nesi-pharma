@@ -194,11 +194,21 @@ export function answerOf(result) {
   throw cloudError(result.status, result.body);
 }
 
+// The cloud's limit on requests from one address (429, middleware/requestLimits.js)
+// turned the request away before looking at it: it says nothing of an
+// earlier try whose answer was lost
+export const isLimited = (result) => !result.error && result.status === 429;
+
 // A refusal means the cloud added nothing; anything else (no answer, a
 // server error, a gateway that gave up, this PC's own join still being
-// added: JOIN_UNDER_WAY) leaves it unknown
+// added: JOIN_UNDER_WAY, too many requests: isLimited) leaves it unknown
 export const isRefusal = (result) =>
-  !result.error && result.status >= 400 && result.status < 500 && Boolean(result.body?.error) && result.body.error.code !== 'JOIN_UNDER_WAY';
+  !result.error &&
+  result.status >= 400 &&
+  result.status < 500 &&
+  !isLimited(result) &&
+  Boolean(result.body?.error) &&
+  result.body.error.code !== 'JOIN_UNDER_WAY';
 
 export function requireCloudUrl() {
   const url = cloudUrl();
@@ -461,6 +471,9 @@ export async function joinCloud(conn, { organizationId, invite = null, userId = 
         clearLink();
         throw cloudError(sent.status, sent.body);
       }
+      // Turned away before the cloud read it: still joining, and Try again
+      // sends a new copy unless the invite says it joined
+      if (isLimited(sent)) throw cloudError(sent.status, sent.body);
       if (sent.error || sent.status !== 201 || !sent.body?.success) {
         log.warn({ status: sent.status, err: sent.error }, 'Sent the data to the cloud, but no answer came');
         throw new ApiError(

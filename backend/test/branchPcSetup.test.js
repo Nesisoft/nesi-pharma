@@ -127,6 +127,7 @@ describe("A new branch's PC joining from the first-run wizard", () => {
     app.post('/api/v1/join/branch', (req, res) => {
       stand.calls.push('join');
       if (!sameCodes(req.body) || !req.body.schema) return refuse(res, 404, 'BRANCH_CODE_NOT_FOUND', 'That branch code is not known.');
+      if (stand.join === 'limited') return refuse(res, 429, 'TOO_MANY_JOIN_TRIES', "Too many codes that didn't work came from this address. Try again in 15 minutes.");
       stand.joined = true;
       if (stand.join === 'lost') {
         stand.tokens += 1;
@@ -219,6 +220,13 @@ describe("A new branch's PC joining from the first-run wizard", () => {
   });
 
   it('a join whose answer was lost keeps nothing; joining again gets its token again', async () => {
+    // The cloud's limit on requests: said as it is, and nothing kept
+    stand.join = 'limited';
+    const limited = await t.request('POST', '/setup/cloud/join', { body: { pharmacyCode: 'gamma', code: CODE } });
+    assert.equal(limited.status, 429, JSON.stringify(limited.body));
+    assert.equal(limited.body.error.code, 'TOO_MANY_JOIN_TRIES');
+    assert.equal((await t.request('GET', '/setup/cloud')).body.data.pending, null);
+
     stand.calls.length = 0;
     stand.join = 'lost';
     const lost = await t.request('POST', '/setup/cloud/join', { body: { pharmacyCode: 'gamma', code: CODE } });

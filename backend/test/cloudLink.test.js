@@ -62,6 +62,8 @@ describe('Joining the cloud from the main PC', { skip: sqliteOnly("the main PC's
           res.status(403).json(refusalBody('CLOUD_NOT_IN_PLAN', "Cloud Sync isn't included in this pharmacy's plan."));
         } else if (cloud.join === 'error') {
           res.status(504).send('<html>Gateway timeout</html>');
+        } else if (cloud.join === 'limited') {
+          res.status(429).set('Retry-After', '60').json(refusalBody('TOO_MANY_REQUESTS', 'Too many requests came from this address. Try again in a minute.'));
         } else {
           // The connection drops before any answer
           req.socket.destroy();
@@ -324,6 +326,36 @@ describe('Joining the cloud from the main PC', { skip: sqliteOnly("the main PC's
     // join's own audit entry is recorded after it)
     assert.equal(queryUpload(cloud.uploads.at(-1), "SELECT COUNT(*) AS n FROM customers WHERE full_name = 'Esi Owusu'")[0].n, 1);
     assert.deepEqual(await t.db('sync_outbox').pluck('table_name'), ['audit_logs']);
+  });
+
+  it("the cloud's limit on requests (429) is never a refusal: a PC joining stays joining and keeps recording", async () => {
+    cloud.join = 'drop';
+    assert.equal((await join()).body.error.code, 'CLOUD_JOIN_UNSURE');
+    await t.request('POST', '/customers', { body: { full_name: 'Yaw Mensah', phone: '0244000004' } });
+    const recorded = await outbox();
+    assert.ok(recorded >= 1);
+
+    // Turned away when asking about the invite again: the cloud may have it
+    cloud.check = { status: 429, body: refusalBody('TOO_MANY_JOIN_TRIES', "Too many codes that didn't work came from this address. Try again in 15 minutes.") };
+    const asked = await join(null);
+    assert.equal(asked.status, 429);
+    assert.equal(asked.body.error.code, 'TOO_MANY_JOIN_TRIES');
+    assert.match(asked.body.error.message, /Try again in 15 minutes/);
+    assert.equal((await overview()).state, 'joining');
+    assert.equal(await capture(), 1);
+    assert.equal(await outbox(), recorded);
+
+    // Turned away when sending the copy: said as it is (not "the answer didn't arrive"), still joining
+    cloud.check = { status: 200, body: okBody({ pharmacyCode: pharmacy.code, name: pharmacy.name, expiresAt: '2099-01-01T00:00:00.000Z', joined: false }) };
+    cloud.join = 'limited';
+    const sent = await join(null);
+    assert.equal(sent.status, 429);
+    assert.equal(sent.body.error.code, 'TOO_MANY_REQUESTS');
+    assert.equal((await overview()).state, 'joining');
+    assert.equal(await capture(), 1);
+
+    cloud.join = 'ok';
+    assert.equal((await join(null)).body.data.state, 'joined');
   });
 
   it('a kept invite the cloud now refuses stops the join; so does giving up', async () => {
