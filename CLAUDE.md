@@ -17,7 +17,7 @@ npm run build                            # Vite build -> dist/
 npm run build:cloud                      # the cloud's web build -> dist-cloud/ (.env.cloud), served by npm run cloud
 npm run electron:dist:win                # installer -> release/ (needs Node 22, see Gotchas)
 cd backend && npm run dev                # backend alone (node --watch), 127.0.0.1:3001
-cd backend && npm run cloud              # the cloud server (DB_CLIENT=postgres, PHARMACY_DIRECTORY_URL, DATA_DIR; see Gotchas)
+cd backend && npm run cloud              # the cloud server (DB_CLIENT=postgres, PHARMACY_DIRECTORY_URL, DATA_DIR, TRUST_PROXY; see Gotchas)
 cd backend && npm run cloud:pharmacy -- add --code <code> --from <backup.db>   # also list, suspend, activate, update
 ```
 
@@ -609,6 +609,22 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   The other cloud tests try each part alone, mostly against a stand-in; a change to joining,
   sync, files or copies must keep this one passing, and a new part of the cloud gets a step.
   It waits by syncing (`syncUntil`, at most 40 Sync Nows), never by sleeping for a fixed time.
+- The cloud's proxy and limits on requests (phase 5, `backend/src/middleware/requestLimits.js`,
+  `addRequestLimits`, the first thing `createCloudApp` adds, before the body parsers and the
+  request log): `TRUST_PROXY` is the proxies in front (a number, `1` on Render, or their
+  addresses, `loopback` behind Caddy; unset: none; `true` and an unreadable address stop the
+  start), so `req.ip` (audit entries, the log, the limits) is the visitor's;
+  `/api/v1/health` answers `ip` to check it, and a request with X-Forwarded-For while none is
+  trusted logs one warning. Per address, in the process's memory (no Redis: one process; several
+  would each count their own): every request `RATE_LIMIT_PER_MINUTE` (1200), failed sign-ins
+  `SIGN_IN_FAILURES_PER_15_MIN` (20, `/api/v1/auth/login` answered 400+), failed joins with a
+  code `JOIN_FAILURES_PER_15_MIN` (30, `/api/v1/join`): 429 `TOO_MANY_REQUESTS`,
+  `TOO_MANY_SIGN_INS`, `TOO_MANY_JOIN_TRIES` with Retry-After, one warning per address and
+  window. Only the every-request limit sends the RateLimit header. A PC takes a 429 as "not
+  sure", never a refusal (`isLimited` / `isRefusal` in services/cloudLink.js): a join stays
+  joining and recording. Tests (`test/requestLimits.test.js`) give `createCloudApp` small
+  `limits` and `trustProxy`; a cloud test making more than 1200 requests a minute, or more than
+  20 failed sign-ins or 30 failed joins, from 127.0.0.1 passes `limits` too.
 - A new branch's PC joining from the cloud (cloud phase 3 step 5; owner's decisions
   2026-12-08, roadmap section 8). The cloud's side: on the cloud, Settings > Branches
   (`components/branches/BranchesSettings.jsx`, administrators, the cloud only) adds and edits

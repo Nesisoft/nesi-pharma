@@ -874,6 +874,13 @@ accepted):
     read better.
   - Then step 5: hosting quotes, the cloud's address in the app (`electron/cloudServer.js`),
     release.
+  - Step 5, first part (done, 2026-12-18): the proxy in front and limits on requests
+    (`backend/src/middleware/requestLimits.js`; no Redis: one cloud process counts in its own
+    memory, owner's question answered 2026-12-18). Set `TRUST_PROXY` on the host: `1` on
+    Render, `loopback` behind Caddy on the same server; `/api/v1/health` answers the address
+    it sees, which should be your own. Still to do: the host (the owner's choice between a VPS
+    and Render, with quotes), its setup and backups, the address in the app and the CSP,
+    the admin platform's `CLOUD_URL` and keys, release.
 
 ## 9. Electron vs Tauri vs Kotlin
 

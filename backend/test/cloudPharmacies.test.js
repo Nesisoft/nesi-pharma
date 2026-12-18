@@ -333,7 +333,10 @@ describe('The cloud server', { skip: postgresOnly('the cloud server runs on Post
   it('answers its health without a code, and has no desktop-only routes', async () => {
     const health = await fetch(`${baseUrl}/health`);
     assert.equal(health.status, 200);
-    assert.deepEqual(Object.keys(await health.json()).filter((key) => key !== 'timestamp'), ['success', 'cloud', 'message']);
+    // ip: the caller's address as the cloud sees it (TRUST_PROXY, middleware/requestLimits.js)
+    const body = await health.json();
+    assert.deepEqual(Object.keys(body).filter((key) => key !== 'timestamp'), ['success', 'cloud', 'message', 'ip']);
+    assert.match(body.ip, /127\.0\.0\.1$/);
     for (const route of ['/backups', '/network/status']) {
       const answer = await call('GET', route, { code: 'alpha', token: tokens.alpha });
       assert.equal(answer.status, 404, route);

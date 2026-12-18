@@ -44,6 +44,7 @@ import {
   cloudError,
   answerOf,
   isRefusal,
+  isLimited,
   readBranchJoin,
   writeBranchJoin,
   clearBranchJoin,
@@ -119,7 +120,7 @@ export async function joinForToken(url, codes) {
     return answerOf(await cloudRequest(url, '/join/branch/again', { method: 'POST', json: { ...codes, deviceId, name } }));
   }
   const sent = await cloudRequest(url, '/join/branch', { method: 'POST', json: { ...codes, deviceId, name, schema: lastMigrationName() } });
-  if (isRefusal(sent)) throw cloudError(sent.status, sent.body);
+  if (isRefusal(sent) || isLimited(sent)) throw cloudError(sent.status, sent.body);
   if (sent.error || sent.status !== 201 || !sent.body?.success) {
     log.warn({ status: sent.status, err: sent.error }, "Asked to join the cloud as a branch's PC, but no answer came");
     throw new ApiError(
