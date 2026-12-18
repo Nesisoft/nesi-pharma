@@ -738,6 +738,11 @@ breaks the test. It starts the app with `NETWORK_HOST=127.0.0.1`, so Windows' fi
   0xC0000005) on a PC's first install, silent or interactive (5 of 5 fresh installs on a
   Windows 11 25H2 PC; intermittent elsewhere). Test a new installer with a fresh install,
   not only an upgrade: upgrades skip that code path.
+- package.json `overrides` gives `semver@~7.7.3` 7.8.6 or newer (2026-12-18, GHSA-rfgr-cjwv-66j6,
+  a ReDoS fixed in 7.8.6): electron-updater (in the installed app) and electron-builder's
+  app-builder-lib pin `~7.7.3` in every version so far. The key's range keeps the override off
+  the copies that ask for semver 5 or 6. Remove it once both allow 7.8.6 (`npm view
+  electron-updater dependencies.semver`), then check `npm ls semver`.
 - `VITE_LICENSE_API_URL` is baked in at build time: `.env.production` sets
   `https://adurofie.nesisoft.com` (the admin platform's site, which forwards `/api` to its
   server) for every `vite build`; `npm run dev` uses `.env` (default

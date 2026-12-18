@@ -92,6 +92,9 @@
         "vitest": "^4.1.0",
         "wait-on": "^8.0.1"
     },
+    "overrides": {
+        "semver@~7.7.3": "^7.8.6"
+    },
     "build": {
         "appId": "com.nesisoft.adurofiepms",
         "productName": "Adurofie PMS",
